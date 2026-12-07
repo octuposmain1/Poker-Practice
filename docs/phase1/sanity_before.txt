@@ -1,0 +1,194 @@
+
+== 1. Trash (72o/83o/93o) never auto-profits preflop: best raise/jam EV minus max(fold 0, call/check), bb ==
+PASS 1 strict rfi: 0/1056 spots over +0.05bb; worst MTT+ante 6p 30bb 9s BTN RFI Raise to 3bb -0.05 | MTT+ante 6p 40bb 9s BTN RFI Raise to 3bb -0.05 | MTT+ante 6p 41bb 9s BTN RFI Raise to 3bb -0.05
+PASS 1 strict rfi-jam: 0/396 spots over +0.05bb; worst cash 2p 22bb 9s BTN RFI All-in 22bb -0.20 | cash 6p 22bb 9s SB RFI All-in 22bb -0.20 | cash 9p 22bb 9s SB RFI All-in 22bb -0.20
+FAIL 1 strict 3bet: 1562/4638 spots over +0.05bb; worst MTT+ante 6p 14bb 9s BB vs CO 2.5bb Raise to 10bb +1.98 | MTT+ante 9p 14bb 9s BB vs CO 2.5bb Raise to 10bb +1.98 | MTT+ante 6p 14bb 8d BB vs CO 2.5bb Raise to 10bb +1.90
+FAIL 1 strict 4bet: 463/1104 spots over +0.05bb; worst MTT+ante 6p 24.5bb 9s BTN 2.5bb vs BB 3-bet Raise to 22bb +4.73 | MTT+ante 9p 24.5bb 9s BTN 2.5bb vs BB 3-bet Raise to 22bb +4.73 | MTT+ante 6p 24.5bb 8d BTN 2.5bb vs BB 3-bet Raise to 22bb +4.47
+PASS 1 strict custom-open: 0/792 spots over +0.05bb; worst MTT+ante 6p 30bb 9s BTN RFI custom 15bb -0.52 | MTT+ante 9p 30bb 9s BTN RFI custom 15bb -0.52 | MTT+ante 6p 30bb 8d BTN RFI custom 15bb -0.66
+PASS 1 strict 5bet: 0/63 spots over +0.05bb; worst cash 2p 100bb 9s BB 3-bet vs BTN 4-bet All-in 100bb -12.46 | cash 2p 100bb 8d BB 3-bet vs BTN 4-bet All-in 100bb -13.54 | cash 2p 100bb 7h BB 3-bet vs BTN 4-bet All-in 100bb -13.60
+PASS 1 bvb rfi: 0/288 spots over +0.35bb (71 over +0.05); worst MTT+ante 2p 30bb 9s BTN RFI Raise to 3bb +0.20 | MTT+ante 2p 40bb 9s BTN RFI Raise to 3bb +0.20 | MTT+ante 2p 41bb 9s BTN RFI Raise to 3bb +0.20
+PASS 1 bvb rfi-jam: 0/108 spots over +0.35bb (0 over +0.05); worst MTT+ante 6p 24.5bb 9s SB RFI All-in 24.5bb -0.36 | MTT+ante 9p 24.5bb 9s SB RFI All-in 24.5bb -0.36 | MTT+ante 6p 22bb 9s SB RFI All-in 22bb -0.38
+FAIL 1 bvb 3bet: 149/321 spots over +0.35bb (150 over +0.05); worst MTT+ante 2p 24.5bb 9s BB vs BTN 3bb All-in 23.5bb +2.67 | MTT+ante 2p 24.5bb 8d BB vs BTN 3bb All-in 23.5bb +2.60 | MTT+ante 2p 24.5bb 7h BB vs BTN 3bb All-in 23.5bb +2.51
+FAIL 1 bvb 4bet: 75/156 spots over +0.35bb (78 over +0.05); worst MTT+ante 2p 24.5bb 9s BTN 2.5bb vs BB 3-bet Raise to 22bb +4.73 | MTT+ante 2p 24.5bb 8d BTN 2.5bb vs BB 3-bet Raise to 22bb +4.59 | MTT+ante 2p 24.5bb 7h BTN 2.5bb vs BB 3-bet Raise to 22bb +4.33
+PASS 1 bvb custom-open: 0/216 spots over +0.35bb (0 over +0.05); worst MTT+ante 2p 30bb 9s BTN RFI custom 15bb -0.14 | MTT+ante 2p 30bb 8d BTN RFI custom 15bb -0.20 | MTT+ante 2p 40bb 9s BTN RFI custom 20bb -0.28
+PASS 1 bvb 5bet: 0/15 spots over +0.35bb (0 over +0.05); worst MTT+ante 2p 100bb 9s BB 3-bet vs BTN 4-bet All-in 99bb -10.49 | MTT+ante 2p 100bb 8d BB 3-bet vs BTN 4-bet All-in 99bb -11.95 | MTT+ante 2p 100bb 7h BB 3-bet vs BTN 4-bet All-in 99bb -12.33
+INFO 1 icm rfi: 4/576 spots over +0.05bb; worst 6-handed FT 6p 22bb 9s SB RFI Raise to 2bb +0.10 | 4-handed bubble 4p 22bb 9s SB RFI Raise to 2bb +0.09 | 6-handed FT 6p 22bb 8d SB RFI Raise to 2bb +0.05
+INFO 1 icm rfi-jam: 44/216 spots over +0.05bb; worst 4-handed bubble 4p 22bb 9s SB RFI All-in 22bb +0.77 | 4-handed bubble 4p 24.5bb 9s SB RFI All-in 24.5bb +0.75 | 4-handed bubble 4p 22bb 8d SB RFI All-in 22bb +0.71
+INFO 1 icm 3bet: 714/2046 spots over +0.05bb; worst 4-handed bubble 4p 22bb 9s BB vs CO 3bb All-in 21bb +1.82 | 4-handed bubble 4p 22bb 8d BB vs CO 3bb All-in 21bb +1.76 | 4-handed bubble 4p 22bb 7h BB vs CO 3bb All-in 21bb +1.75
+INFO 1 icm 4bet: 148/474 spots over +0.05bb; worst 6-handed FT 6p 60bb 7h CO 2.5bb vs BTN 3-bet Raise to 16.5bb +2.61 | 4-handed bubble 4p 41bb 7h CO 2.5bb vs BTN 3-bet All-in 41bb +2.59 | 6-handed FT 6p 55bb 7h CO 2.5bb vs BTN 3-bet Raise to 16.5bb +2.58
+INFO 1 icm custom-open: 0/432 spots over +0.05bb; worst 6-handed FT 6p 41bb 9s SB RFI custom 15bb -1.27 | 6-handed FT 6p 40bb 9s SB RFI custom 15bb -1.27 | 6-handed FT 6p 55bb 9s SB RFI custom 15bb -1.28
+INFO 1 icm 5bet: 0/24 spots over +0.05bb; worst 4-handed bubble 4p 100bb 7h BB 3-bet vs BTN 4-bet All-in 99bb -12.45 | 4-handed bubble 4p 100bb 8d BB 3-bet vs BTN 4-bet All-in 99bb -12.69 | 4-handed bubble 4p 100bb 9s BB 3-bet vs BTN 4-bet All-in 99bb -13.27
+FAIL 1 repro cash 9-max 24.5bb CO 2bb, SB 8c3s: best Raise to 6bb +0.28 (Fold +0.00, Call 1.5bb -1.04, Raise to 6bb +0.28, Raise to 8bb +0.24, All-in 24.5bb -3.29)
+FAIL 1 repro MTT+ante 9-max 24.5bb CO 2bb, SB 8c3s: best Raise to 8bb +0.96 (Fold +0.00, Call 1.5bb -0.97, Raise to 6bb +0.94, Raise to 8bb +0.96, All-in 24.5bb -4.92)
+   (12921 options checked, 2.3s)
+
+== 2. AA/KK at 55bb+: the best non-jam raise beats the jam (margin in bb) ==
+FAIL 2 jam best in 38/372 spots; closest MTT+ante 6p 55bb As BB vs CO 2.5bb: raise +10.24 vs jam +13.74 | MTT+ante 9p 55bb As BB vs CO 2.5bb: raise +10.24 vs jam +13.74 | MTT+ante 6p 55bb Ks BB vs CO 2.5bb: raise +7.35 vs jam +10.63
+   (2.5s)
+
+== 3. Depth cliffs: bot fold/call/raise shares of its range, 10-100bb in 1bb steps (max change in points per 1bb) ==
+   push/fold zone excluded: pairs below 16bb, and depths where the bet faced is over half the stack
+PASS 3 cash 6p nR0 UTG RFI: max 0.0 pts at n/a | continue 16:17.0% 22:17.0% 23:17.0% 30:17.0% 40:17.0% 41:17.0% 45:17.0% 60:17.0% 61:17.0% 100:17.0%
+PASS 3 cash 6p nR0 BTN RFI: max 0.0 pts at n/a | continue 16:43.0% 22:43.0% 23:43.0% 30:43.0% 40:43.0% 41:43.0% 45:43.0% 60:43.0% 61:43.0% 100:43.0%
+PASS 3 cash 6p nR0 SB RFI: max 0.0 pts at n/a | continue 16:46.0% 22:46.0% 23:46.0% 30:46.0% 40:46.0% 41:46.0% 45:46.0% 60:46.0% 61:46.0% 100:46.0%
+PASS 3 cash 6p nR1 BTN vs CO 2.5bb: max 1.6 pts at 22->23bb (f/c/r 80.2%/10.0%/9.8% -> 79.4%/11.7%/8.9%) | continue 16:18.8% 22:19.8% 23:20.6% 30:20.6% 40:20.6% 41:20.6% 45:20.6% 60:20.6% 61:20.6% 100:20.6%
+PASS 3 cash 6p nR1 BB vs CO 2.5bb: max 3.6 pts at 22->23bb (f/c/r 54.0%/36.2%/9.8% -> 56.7%/32.7%/10.6%) | continue 16:46.0% 22:46.0% 23:43.3% 30:43.3% 40:43.3% 41:43.3% 45:43.3% 60:43.3% 61:43.3% 100:43.3%
+FAIL 3 cash 6p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 24.3 pts at 40->41bb (f/c/r 68.7%/16.6%/14.7% -> 47.9%/40.9%/11.3%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:52.1% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+FAIL 3 cash 6p nR2 CO 2.5bb vs BTN 3-bet 7.5bb: max 24.3 pts at 40->41bb (f/c/r 70.1%/12.8%/17.0% -> 49.8%/37.1%/13.1%) | continue 16:29.9% 22:29.9% 23:29.9% 30:29.9% 40:29.9% 41:50.2% 45:50.2% 60:50.2% 61:50.2% 100:50.2%
+FAIL 3 cash 6p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 16.0 pts at 60->61bb (f/c/r 62.7%/7.4%/29.9% -> 46.7%/23.3%/29.9%) | continue 16:99.9% 22:95.4% 23:37.3% 30:37.3% 40:37.3% 41:37.3% 45:37.3% 60:37.3% 61:53.3% 100:53.3%
+PASS 3 MTT+ante 9p nR0 UTG RFI: max 0.0 pts at n/a | continue 16:12.3% 22:12.3% 23:12.3% 30:12.3% 40:12.3% 41:12.3% 45:12.3% 60:12.3% 61:12.3% 100:12.3%
+PASS 3 MTT+ante 9p nR0 BTN RFI: max 0.0 pts at n/a | continue 16:48.2% 22:48.2% 23:48.2% 30:48.2% 40:48.2% 41:48.2% 45:48.2% 60:48.2% 61:48.2% 100:48.2%
+PASS 3 MTT+ante 9p nR0 SB RFI: max 0.0 pts at n/a | continue 16:51.5% 22:51.5% 23:51.5% 30:51.5% 40:51.5% 41:51.5% 45:51.5% 60:51.5% 61:51.5% 100:51.5%
+PASS 3 MTT+ante 9p nR1 BTN vs CO 2.5bb: max 1.8 pts at 22->23bb (f/c/r 78.9%/10.5%/10.6% -> 78.1%/12.3%/9.6%) | continue 16:20.4% 22:21.1% 23:21.9% 30:21.9% 40:21.9% 41:21.9% 45:21.9% 60:21.9% 61:21.9% 100:21.9%
+PASS 3 MTT+ante 9p nR1 BB vs CO 2.5bb: max 2.9 pts at 23->24bb (f/c/r 51.8%/37.6%/10.6% -> 54.3%/34.7%/11.0%) | continue 16:48.2% 22:48.2% 23:48.2% 30:45.7% 40:45.7% 41:45.7% 45:45.7% 60:45.7% 61:45.7% 100:45.7%
+FAIL 3 MTT+ante 9p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 24.1 pts at 41->42bb (f/c/r 68.7%/17.1%/14.2% -> 47.9%/41.3%/10.9%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:31.3% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+FAIL 3 MTT+ante 9p nR2 CO 2.5bb vs BTN 3-bet 7.5bb: max 23.7 pts at 40->41bb (f/c/r 70.1%/13.5%/16.3% -> 50.2%/37.2%/12.5%) | continue 16:29.9% 22:29.9% 23:29.9% 30:29.9% 40:29.9% 41:49.8% 45:49.8% 60:49.8% 61:49.8% 100:49.8%
+FAIL 3 MTT+ante 9p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 16.3 pts at 61->62bb (f/c/r 62.6%/7.4%/30.0% -> 46.4%/23.7%/30.0%) | continue 16:100.0% 22:97.9% 23:96.8% 30:37.4% 40:37.4% 41:37.4% 45:37.4% 60:37.4% 61:37.4% 100:53.6%
+PASS 3 cash 2p nR0 BTN RFI: max 0.0 pts at n/a | continue 16:80.0% 22:80.0% 23:80.0% 30:80.0% 40:80.0% 41:80.0% 45:80.0% 60:80.0% 61:80.0% 100:80.0%
+PASS 3 cash 2p nR1 BB vs BTN 2.5bb: max 6.6 pts at 22->23bb (f/c/r 25.0%/52.0%/23.0% -> 28.0%/55.6%/16.4%) | continue 16:75.0% 22:75.0% 23:72.0% 30:72.0% 40:72.0% 41:72.0% 45:72.0% 60:72.0% 61:72.0% 100:72.0%
+FAIL 3 cash 2p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 23.7 pts at 40->41bb (f/c/r 68.7%/18.9%/12.4% -> 47.9%/42.6%/9.5%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:52.1% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+FAIL 3 cash 2p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 17.2 pts at 60->61bb (f/c/r 62.5%/7.5%/30.0% -> 45.3%/24.7%/30.0%) | continue 16:100.0% 22:98.1% 23:37.5% 30:37.5% 40:37.5% 41:37.5% 45:37.5% 60:37.5% 61:54.7% 100:54.7%
+PASS 3 4-handed bubble 4p nR0 CO RFI: max 0.0 pts at n/a | continue 16:30.2% 22:30.2% 23:30.2% 30:30.2% 40:30.2% 41:30.2% 45:30.2% 60:30.2% 61:30.2% 100:30.2%
+PASS 3 4-handed bubble 4p nR0 BTN RFI: max 0.0 pts at n/a | continue 16:48.2% 22:48.2% 23:48.2% 30:48.2% 40:48.2% 41:48.2% 45:48.2% 60:48.2% 61:48.2% 100:48.2%
+PASS 3 4-handed bubble 4p nR0 SB RFI: max 0.0 pts at n/a | continue 16:51.5% 22:51.5% 23:51.5% 30:51.5% 40:51.5% 41:51.5% 45:51.5% 60:51.5% 61:51.5% 100:51.5%
+PASS 3 4-handed bubble 4p nR1 BTN vs CO 2.5bb: max 1.8 pts at 22->23bb (f/c/r 79.2%/10.5%/10.3% -> 78.1%/12.3%/9.6%) | continue 16:19.8% 22:20.8% 23:21.9% 30:21.9% 40:21.9% 41:21.9% 45:21.9% 60:21.9% 61:21.9% 100:21.9%
+PASS 3 4-handed bubble 4p nR1 BB vs CO 2.5bb: max 3.1 pts at 23->24bb (f/c/r 51.8%/37.8%/10.4% -> 54.3%/34.7%/11.0%) | continue 16:48.2% 22:48.2% 23:48.2% 30:45.7% 40:45.7% 41:45.7% 45:45.7% 60:45.7% 61:45.7% 100:45.7%
+FAIL 3 4-handed bubble 4p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 24.1 pts at 41->42bb (f/c/r 68.7%/17.1%/14.2% -> 47.9%/41.3%/10.9%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:31.3% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+FAIL 3 4-handed bubble 4p nR2 CO 2.5bb vs BTN 3-bet 7.5bb: max 23.7 pts at 40->41bb (f/c/r 70.1%/13.5%/16.3% -> 50.2%/37.2%/12.5%) | continue 16:29.9% 22:29.9% 23:29.9% 30:29.9% 40:29.9% 41:49.8% 45:49.8% 60:49.8% 61:49.8% 100:49.8%
+FAIL 3 4-handed bubble 4p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 16.3 pts at 61->62bb (f/c/r 62.6%/7.4%/30.0% -> 46.4%/23.7%/30.0%) | continue 16:99.9% 22:81.7% 23:75.1% 30:37.4% 40:37.4% 41:37.4% 45:37.4% 60:37.4% 61:37.4% 100:53.6%
+   (2.8s)
+
+== 4. Pure air never auto-profits: bluff EV minus the best passive option, as a share of the pot ==
+FAIL 4 river bluff bet (IP, checked to): 17/22 textures over 1.0% of pot; worst KhQd8c4s4h 2s3s All-in 89.7bb 4.9% | QcJs9d6h2c 3s4s All-in 85.5bb 3.9% | AdQc7s5d3c 2s6s All-in 89.7bb 3.5%; median 1.7%
+PASS 4 river bluff raise (OOP, facing a bet): 0/22 textures over 1.0% of pot; worst Tc6d5s3h9h 2s7s All-in 89.7bb 0.9% | 8h6c4d2sTs 3s7s All-in 85.5bb 0.9% | Td9c4h2s6d 3s7s All-in 89.7bb 0.2%; median -1.4%
+FAIL 4 turn overbet 1x pot+, a zero-equity bluff with the air hand's blockers (IP, checked to): 10/22 textures over 1.5% of pot; worst 7d7h2c9s 3s4s Bet 9.1bb (100%) folds 51.9% vs break-even 50.0% 3.9% | Ac7d7s4c 2s6s Bet 13.7bb (151%) folds 61.5% vs break-even 60.1% 3.6% | Jh9d3c3s 2s4s Bet 9.1bb (100%) folds 51.6% vs break-even 50.0% 3.2%; median 0.7%
+   info: the same spots with the air hand's own outs: best overbet minus check 7d7h2c9s 3s4s Bet 9.1bb (100%) 5.0% | KcKd6s3h 2s7s Bet 9.1bb (100%) 4.3% | Ac7d7s4c 2s6s Bet 9.1bb (100%) 2.4%; median -1.3%
+FAIL 4 river bluffShare(f) never falls with size: 0.5x 25.0% 1x 33.3% 1.5x 37.5% 2x 40.0% 2.5x 35.8% 3x 32.7% 4x 28.3% 6x 23.1% (balanced f/(1+2f): 3x 42.9%, 6x 46.2%)
+FAIL 4 defFloor turn 0.97 river 0.97 (both full MDF against a heads-up bet)
+   (5.9s)
+
+== 5. Exact unequal-stack checks ==
+PASS 5 2s2h CO 60bb jam, BTN 60bb + BB 12bb behind: risk billed 30.499bb = expected 30.499bb
+PASS 5 AhKc CO 60bb jam, BTN 60bb + BB 12bb behind: risk billed 29.731bb = expected 29.731bb
+PASS 5 only the 12bb BB can call: billed 12bb (expected 12)
+PASS 5 everyone covers: billed 60.00bb (expected 60)
+PASS 5 call of a 10bb jam, 100bb behind: billed 10.00bb (expected 10)
+FAIL 5 FT CO 30bb jam: per-caller bubble-factor risk BTN 30bb (want 12), SB 30bb (want 20), BB 30bb (want 30)
+PASS 5 HU 60bb vs 20bb: raise to 20bb reads 33.0% = jam 33.0%, EV +0.51 = +0.51
+   (5.9s)
+
+== 6. ICM ==
+   reference ICM: EV(fold) 0.1550 EV(win) 0.3833 EV(lose) 0.0000 -> BF 2.036, e* 40.4%
+FAIL 6 bfAt(hero, villain, lose 10bb, win 30bb) = 1.317 (want 2.04)
+FAIL 6 evaluate on that call: BF 1.317, need 30.5% (want 2.04 / 40.4%), pot 30bb, call 10bb
+FAIL 6 BTN 20bb open 4-handed: bubble 48.2% vs chip-EV 48.2% (ratio 1.00, want <= 0.92)
+PASS 6 BB calls a BTN 20bb shove: bubble 5.6% vs chip-EV 18.9% (ratio 0.30, want <= 0.80)
+FAIL 6 BB defends a river bet 4-handed 40bb: bubble 55.8% vs chip-EV 55.8% (want ratio <= 0.92)
+FAIL 6 heads-up final: bfAt 1.0000000000000016, 1, 1, 1, evaluate BF 1 (all must be exactly 1)
+INFO 6 bubble SB 14bb shove: bots' BB calls 15.3% vs ICM Nash 14.2% (Nash SB pushes 99.6%); ratio 1.08, hero 72o shove +0.28bb (<= 15bb: solved exactly by the Phase 3 push/fold module)
+PASS 6 bubble SB 18bb shove: bots' BB calls 9.7% vs ICM Nash 11.3% (Nash SB pushes 99.4%); ratio 0.85, hero 72o shove +0.57bb (want 0.7-1.3)
+PASS 6 bubble SB 22bb shove: bots' BB calls 7.2% vs ICM Nash 9.8% (Nash SB pushes 99.2%); ratio 0.73, hero 72o shove +0.66bb (want 0.7-1.3)
+   (6.2s)
+
+== 7. Squeeze cold-caller, cold 4-bet defence, 16bb limper ==
+PASS 7 cash 6p 100bb BB squeeze 72o over CO 2.5bb + BTN call: best Raise to 10bb edge -0.48bb
+FAIL 7 cash 6p 100bb BTN cold-caller vs BB squeeze to 12.5bb: continues 2.6% of its range (call 2.3%, 4-bet 0.4%); opener 44.7%; want 25-70%
+PASS 7 cash 6p 100bb SB squeeze 72o over CO 2.5bb + BTN call: best Raise to 10bb edge -1.09bb
+FAIL 7 cash 6p 100bb BTN cold-caller vs SB squeeze to 12.5bb: continues 2.6% of its range (call 2.3%, 4-bet 0.4%); opener 44.6%; want 25-70%
+FAIL 7 cash 6p 100bb BTN unacted facing a cold 4-bet (UTG open, HJ 3-bet, CO 4-bet 18bb): continues 5.5% of hands (want ~1.5-2.5%)
+FAIL 7 MTT+ante 9p 40bb BB squeeze 72o over CO 2.5bb + BTN call: best Raise to 10bb edge +2.84bb
+FAIL 7 MTT+ante 9p 40bb BTN cold-caller vs BB squeeze to 12.5bb: continues 1.8% of its range (call 1.6%, 4-bet 0.2%); opener 26.2%; want 25-70%
+FAIL 7 MTT+ante 9p 40bb SB squeeze 72o over CO 2.5bb + BTN call: best Raise to 10bb edge +2.19bb
+FAIL 7 MTT+ante 9p 40bb BTN cold-caller vs SB squeeze to 12.5bb: continues 1.8% of its range (call 1.6%, 4-bet 0.2%); opener 26.2%; want 25-70%
+FAIL 7 MTT+ante 9p 40bb BTN unacted facing a cold 4-bet (UTG open, UTG+1 3-bet, CO 4-bet 18bb): continues 3.8% of hands (want ~1.5-2.5%)
+FAIL 7 MTT+ante 9p 16bb BB iso 72o over a BTN limp: best Raise to 3bb edge +2.02bb over check
+FAIL 7 MTT+ante 9p 16bb BTN limper vs BB Raise to 3bb: continues 15.3% of its limp range (call 3.7%, raise 11.5%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 MTT+ante 9p 16bb BTN limper vs BB Raise to 4bb: continues 15.3% of its limp range (call 3.7%, raise 11.5%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 MTT+ante 9p 16bb BTN limper vs BB Raise to 5bb: continues 15.3% of its limp range (call 3.7%, raise 11.5%); want 30-90% (PF.limpHi caps it at 88%)
+PASS 7 MTT+ante 9p 16bb BTN limper vs BB All-in 15bb: continues 42.2% of its limp range (call 42.2%, raise 0.0%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 cash 6p 16bb BB iso 72o over a BTN limp: best Raise to 3bb edge +1.35bb over check
+FAIL 7 cash 6p 16bb BTN limper vs BB Raise to 3bb: continues 15.5% of its limp range (call 4.5%, raise 11.0%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 cash 6p 16bb BTN limper vs BB Raise to 4bb: continues 15.5% of its limp range (call 4.5%, raise 11.0%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 cash 6p 16bb BTN limper vs BB Raise to 5bb: continues 15.5% of its limp range (call 4.5%, raise 11.0%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 cash 6p 16bb BTN limper vs BB All-in 16bb: continues 24.6% of its limp range (call 24.6%, raise 0.0%); want 30-90% (PF.limpHi caps it at 88%)
+FAIL 7 4-bet bluff share of the opener's 4-bets, 30 spots: 0.0% (cash UTG vs BB 40bb) to 13.1% (cash HU BTN vs BB 60bb); want 25-35%
+   (6.2s)
+
+== 8. Hostile backup input and UI guards ==
+PASS 8 non-objects, path-like ids and empty decision lists are rejected
+PASS 8 seat counts capped at 9: n 9, facts.n 9, icm 9
+FAIL 8 prizes capped at 9 places (got 10)
+PASS 8 junk prizes cleaned to [0, 1, 0.3]
+PASS 8 12-seat hand data is dropped
+PASS 8 hero index, Infinity / negative stacks and long names clamped (hero 8, stacks 10000/1, name 24)
+PASS 8 long notes, labels, action and decision lists capped and cleaned
+PASS 8 __proto__ / constructor keys do not leak through
+PASS 8 run caps: size 9, seats 9, btn 8, payouts 200, status ended, players 1000
+FAIL 8 handText / rowHTML strip the "Street: " prefix from d.ctx (raw prefix in handText: true, rowHTML: true)
+FAIL 8 note autosave debounce 1200ms (want 500), flushed on pagehide: true
+PASS 8 typing a note never toasts (only the change event confirms)
+
+== 9. Calibration bands and the existing suites ==
+PASS 9 BB vs BTN 2.5bb defends 52.9% (45-65%)
+PASS 9 BB vs UTG 2.5bb defends 29.7% (24-40%)
+PASS 9 SB vs BTN 2.5bb continues 17.5% (12-25%)
+PASS 9 RFI vs targets (+-4 pts): UTG 19.6%/17.0% HJ 23.4%/21.0% CO 28.2%/27.0% BTN 43.9%/43.0% SB 49.6%/46.0%
+PASS 9 t_runs (bot replays): exit 0, mismatches 0 (2.2s)
+PASS 9 t_runs eval: exit 0, mismatches 0 (7.0s)
+PASS 9 t_post: exit 0, 11 spots (0.4s)
+PASS 9 t_stress 300 hands: errors {}, chip mismatches 0 (13.8s)
+PASS 9 assert_p3.js: exit 0 15 passed, 0 failed (0.2s)
+PASS 9 assert_p4.js: exit 0 7 passed, 0 failed (0.4s)
+PASS 9 assert_p6.js: exit 0 29 passed, 0 failed (0.1s)
+
+58 passed, 49 failed (31.3s)
+Failures:
+  - 1 strict 3bet: 1562/4638 spots over +0.05bb; worst MTT+ante 6p 14bb 9s BB vs CO 2.5bb Raise to 10bb +1.98 | MTT+ante 9p 14bb 9s BB vs CO 2.5bb Raise to 10bb +1.98 | MTT+ante 6p 14bb 8d BB vs CO 2.5bb Raise to 10bb +1.90
+  - 1 strict 4bet: 463/1104 spots over +0.05bb; worst MTT+ante 6p 24.5bb 9s BTN 2.5bb vs BB 3-bet Raise to 22bb +4.73 | MTT+ante 9p 24.5bb 9s BTN 2.5bb vs BB 3-bet Raise to 22bb +4.73 | MTT+ante 6p 24.5bb 8d BTN 2.5bb vs BB 
+  - 1 bvb 3bet: 149/321 spots over +0.35bb (150 over +0.05); worst MTT+ante 2p 24.5bb 9s BB vs BTN 3bb All-in 23.5bb +2.67 | MTT+ante 2p 24.5bb 8d BB vs BTN 3bb All-in 23.5bb +2.60 | MTT+ante 2p 24.5bb 7h BB vs BTN 3bb All-i
+  - 1 bvb 4bet: 75/156 spots over +0.35bb (78 over +0.05); worst MTT+ante 2p 24.5bb 9s BTN 2.5bb vs BB 3-bet Raise to 22bb +4.73 | MTT+ante 2p 24.5bb 8d BTN 2.5bb vs BB 3-bet Raise to 22bb +4.59 | MTT+ante 2p 24.5bb 7h BTN 2
+  - 1 repro cash 9-max 24.5bb CO 2bb, SB 8c3s: best Raise to 6bb +0.28 (Fold +0.00, Call 1.5bb -1.04, Raise to 6bb +0.28, Raise to 8bb +0.24, All-in 24.5bb -3.29)
+  - 1 repro MTT+ante 9-max 24.5bb CO 2bb, SB 8c3s: best Raise to 8bb +0.96 (Fold +0.00, Call 1.5bb -0.97, Raise to 6bb +0.94, Raise to 8bb +0.96, All-in 24.5bb -4.92)
+  - 2 jam best in 38/372 spots; closest MTT+ante 6p 55bb As BB vs CO 2.5bb: raise +10.24 vs jam +13.74 | MTT+ante 9p 55bb As BB vs CO 2.5bb: raise +10.24 vs jam +13.74 | MTT+ante 6p 55bb Ks BB vs CO 2.5bb: raise +7.35 vs jam
+  - 3 cash 6p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 24.3 pts at 40->41bb (f/c/r 68.7%/16.6%/14.7% -> 47.9%/40.9%/11.3%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:52.1% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+  - 3 cash 6p nR2 CO 2.5bb vs BTN 3-bet 7.5bb: max 24.3 pts at 40->41bb (f/c/r 70.1%/12.8%/17.0% -> 49.8%/37.1%/13.1%) | continue 16:29.9% 22:29.9% 23:29.9% 30:29.9% 40:29.9% 41:50.2% 45:50.2% 60:50.2% 61:50.2% 100:50.2%
+  - 3 cash 6p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 16.0 pts at 60->61bb (f/c/r 62.7%/7.4%/29.9% -> 46.7%/23.3%/29.9%) | continue 16:99.9% 22:95.4% 23:37.3% 30:37.3% 40:37.3% 41:37.3% 45:37.3% 60:37.3% 61:53.3% 100:53.3%
+  - 3 MTT+ante 9p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 24.1 pts at 41->42bb (f/c/r 68.7%/17.1%/14.2% -> 47.9%/41.3%/10.9%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:31.3% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+  - 3 MTT+ante 9p nR2 CO 2.5bb vs BTN 3-bet 7.5bb: max 23.7 pts at 40->41bb (f/c/r 70.1%/13.5%/16.3% -> 50.2%/37.2%/12.5%) | continue 16:29.9% 22:29.9% 23:29.9% 30:29.9% 40:29.9% 41:49.8% 45:49.8% 60:49.8% 61:49.8% 100:49.8%
+  - 3 MTT+ante 9p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 16.3 pts at 61->62bb (f/c/r 62.6%/7.4%/30.0% -> 46.4%/23.7%/30.0%) | continue 16:100.0% 22:97.9% 23:96.8% 30:37.4% 40:37.4% 41:37.4% 45:37.4% 60:37.4% 61:37.4% 100:5
+  - 3 cash 2p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 23.7 pts at 40->41bb (f/c/r 68.7%/18.9%/12.4% -> 47.9%/42.6%/9.5%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:52.1% 45:52.1% 60:52.1% 61:52.1% 100:52.1%
+  - 3 cash 2p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 17.2 pts at 60->61bb (f/c/r 62.5%/7.5%/30.0% -> 45.3%/24.7%/30.0%) | continue 16:100.0% 22:98.1% 23:37.5% 30:37.5% 40:37.5% 41:37.5% 45:37.5% 60:37.5% 61:54.7% 100:54.7%
+  - 3 4-handed bubble 4p nR2 BTN 2.5bb vs BB 3-bet 10bb: max 24.1 pts at 41->42bb (f/c/r 68.7%/17.1%/14.2% -> 47.9%/41.3%/10.9%) | continue 16:31.3% 22:31.3% 23:31.3% 30:31.3% 40:31.3% 41:31.3% 45:52.1% 60:52.1% 61:52.1% 100
+  - 3 4-handed bubble 4p nR2 CO 2.5bb vs BTN 3-bet 7.5bb: max 23.7 pts at 40->41bb (f/c/r 70.1%/13.5%/16.3% -> 50.2%/37.2%/12.5%) | continue 16:29.9% 22:29.9% 23:29.9% 30:29.9% 40:29.9% 41:49.8% 45:49.8% 60:49.8% 61:49.8% 10
+  - 3 4-handed bubble 4p nR3 BB 3-bet 10bb vs BTN 4-bet 22bb: max 16.3 pts at 61->62bb (f/c/r 62.6%/7.4%/30.0% -> 46.4%/23.7%/30.0%) | continue 16:99.9% 22:81.7% 23:75.1% 30:37.4% 40:37.4% 41:37.4% 45:37.4% 60:37.4% 61:37.4%
+  - 4 river bluff bet (IP, checked to): 17/22 textures over 1.0% of pot; worst KhQd8c4s4h 2s3s All-in 89.7bb 4.9% | QcJs9d6h2c 3s4s All-in 85.5bb 3.9% | AdQc7s5d3c 2s6s All-in 89.7bb 3.5%; median 1.7%
+  - 4 turn overbet 1x pot+, a zero-equity bluff with the air hand's blockers (IP, checked to): 10/22 textures over 1.5% of pot; worst 7d7h2c9s 3s4s Bet 9.1bb (100%) folds 51.9% vs break-even 50.0% 3.9% | Ac7d7s4c 2s6s Bet 13
+  - 4 river bluffShare(f) never falls with size: 0.5x 25.0% 1x 33.3% 1.5x 37.5% 2x 40.0% 2.5x 35.8% 3x 32.7% 4x 28.3% 6x 23.1% (balanced f/(1+2f): 3x 42.9%, 6x 46.2%)
+  - 4 defFloor turn 0.97 river 0.97 (both full MDF against a heads-up bet)
+  - 5 FT CO 30bb jam: per-caller bubble-factor risk BTN 30bb (want 12), SB 30bb (want 20), BB 30bb (want 30)
+  - 6 bfAt(hero, villain, lose 10bb, win 30bb) = 1.317 (want 2.04)
+  - 6 evaluate on that call: BF 1.317, need 30.5% (want 2.04 / 40.4%), pot 30bb, call 10bb
+  - 6 BTN 20bb open 4-handed: bubble 48.2% vs chip-EV 48.2% (ratio 1.00, want <= 0.92)
+  - 6 BB defends a river bet 4-handed 40bb: bubble 55.8% vs chip-EV 55.8% (want ratio <= 0.92)
+  - 6 heads-up final: bfAt 1.0000000000000016, 1, 1, 1, evaluate BF 1 (all must be exactly 1)
+  - 7 cash 6p 100bb BTN cold-caller vs BB squeeze to 12.5bb: continues 2.6% of its range (call 2.3%, 4-bet 0.4%); opener 44.7%; want 25-70%
+  - 7 cash 6p 100bb BTN cold-caller vs SB squeeze to 12.5bb: continues 2.6% of its range (call 2.3%, 4-bet 0.4%); opener 44.6%; want 25-70%
+  - 7 cash 6p 100bb BTN unacted facing a cold 4-bet (UTG open, HJ 3-bet, CO 4-bet 18bb): continues 5.5% of hands (want ~1.5-2.5%)
+  - 7 MTT+ante 9p 40bb BB squeeze 72o over CO 2.5bb + BTN call: best Raise to 10bb edge +2.84bb
+  - 7 MTT+ante 9p 40bb BTN cold-caller vs BB squeeze to 12.5bb: continues 1.8% of its range (call 1.6%, 4-bet 0.2%); opener 26.2%; want 25-70%
+  - 7 MTT+ante 9p 40bb SB squeeze 72o over CO 2.5bb + BTN call: best Raise to 10bb edge +2.19bb
+  - 7 MTT+ante 9p 40bb BTN cold-caller vs SB squeeze to 12.5bb: continues 1.8% of its range (call 1.6%, 4-bet 0.2%); opener 26.2%; want 25-70%
+  - 7 MTT+ante 9p 40bb BTN unacted facing a cold 4-bet (UTG open, UTG+1 3-bet, CO 4-bet 18bb): continues 3.8% of hands (want ~1.5-2.5%)
+  - 7 MTT+ante 9p 16bb BB iso 72o over a BTN limp: best Raise to 3bb edge +2.02bb over check
+  - 7 MTT+ante 9p 16bb BTN limper vs BB Raise to 3bb: continues 15.3% of its limp range (call 3.7%, raise 11.5%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 MTT+ante 9p 16bb BTN limper vs BB Raise to 4bb: continues 15.3% of its limp range (call 3.7%, raise 11.5%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 MTT+ante 9p 16bb BTN limper vs BB Raise to 5bb: continues 15.3% of its limp range (call 3.7%, raise 11.5%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 cash 6p 16bb BB iso 72o over a BTN limp: best Raise to 3bb edge +1.35bb over check
+  - 7 cash 6p 16bb BTN limper vs BB Raise to 3bb: continues 15.5% of its limp range (call 4.5%, raise 11.0%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 cash 6p 16bb BTN limper vs BB Raise to 4bb: continues 15.5% of its limp range (call 4.5%, raise 11.0%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 cash 6p 16bb BTN limper vs BB Raise to 5bb: continues 15.5% of its limp range (call 4.5%, raise 11.0%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 cash 6p 16bb BTN limper vs BB All-in 16bb: continues 24.6% of its limp range (call 24.6%, raise 0.0%); want 30-90% (PF.limpHi caps it at 88%)
+  - 7 4-bet bluff share of the opener's 4-bets, 30 spots: 0.0% (cash UTG vs BB 40bb) to 13.1% (cash HU BTN vs BB 60bb); want 25-35%
+  - 8 prizes capped at 9 places (got 10)
+  - 8 handText / rowHTML strip the "Street: " prefix from d.ctx (raw prefix in handText: true, rowHTML: true)
+  - 8 note autosave debounce 1200ms (want 500), flushed on pagehide: true

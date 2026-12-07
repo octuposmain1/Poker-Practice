@@ -1,0 +1,103 @@
+PASS 1 / serves index.html (200, text/html; charset=utf-8)
+PASS 1 COOP/COEP/CORP on every route, 404s included: /index.html 200, /js/core.js 200, /js/worker.js 200, /js/storage.js 200, /js/coach.js 200, /js/solver.js 200, /_headers 200, /nope.txt 404, /js/ 404
+PASS 1 js served as text/javascript; charset=utf-8
+PASS 1 MIME table: wasm, woff2, mjs, json
+PASS 1 HEAD: 200, no body, content-length 7756
+PASS 1 traversal and bad paths refused: /../server.js 404, /%2e%2e/server.js 404, /js/..%2f..%2fserver.js 404, /..%5cserver.js 404, /%00 400, /%E0%A4%A 400
+PASS 1 POST / DELETE → 405
+PASS 1 headers exported for reuse
+PASS 1 /api/coach streams SSE {text} deltas: "Fold is best.", isolation headers kept
+PASS 1 proxy calls <base>/chat/completions with the server-side key, model and prompt
+PASS 1 proxy rejects bad JSON (400) and a missing prompt (400)
+PASS 2 before init: opening, not marked, boot list from localStorage (420)
+PASS 2 migration: mode idb, 420 hands, 2 runs, migrated {"h":420,"r":2}
+PASS 2 localStorage keys renamed to *-migrated, marker pdt-store=idb
+PASS 2 every hand back in order, starred flag intact, no _s field leaks out
+PASS 2 schema: hands indexes t,run,mode,star, runs index t, meta store
+PASS 2 star index holds only starred hands (h7), meta schema v1 + migration record
+PASS 2 no 300-hand cap with IndexedDB (420 kept)
+PASS 2 reload: marked, boot list empty (no stale localStorage copy shown)
+PASS 2 reload loads 420 hands from IndexedDB, no second migration
+PASS 2 sync: deletes (h10,h11), adds (new1), put keeps the edit (star on h3)
+PASS 2 run update saved; star index follows the star toggle (2 starred)
+PASS 2 leftover localStorage merges in: newer edit wins, older edit loses, new id added, key renamed
+PASS 2 a write queued while opening lands after the migration (newer copy kept)
+PASS 2 no IndexedDB: local mode, 1 hand from localStorage, label "localStorage (no IndexedDB)"
+PASS 2 marked but IndexedDB gone: boot list falls back to the *-migrated copy (2)
+IndexedDB unavailable, history stays in localStorage: Error: SecurityError: IndexedDB blocked
+    at factory.open (C:\Users\jacob\poker-trainer-standalone\tests\lib\idb_mock.js:91:32)
+    at C:\Users\jacob\poker-trainer-standalone\public\js\storage.js:43:22
+    at new Promise (<anonymous>)
+    at open (C:\Users\jacob\poker-trainer-standalone\public\js\storage.js:41:12)
+    at Object.init (C:\Users\jacob\poker-trainer-standalone\public\js\storage.js:108:24)
+    at C:\Users\jacob\poker-trainer-standalone\tests\t_phase2.js:196:91
+PASS 2 open throws: local mode with the migrated copy (2), label "localStorage (IndexedDB failed to open)"
+IndexedDB unavailable, history stays in localStorage: Error: UnknownError: could not open
+    at Timeout._onTimeout (C:\Users\jacob\poker-trainer-standalone\tests\lib\idb_mock.js:96:39)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+PASS 2 open fails (error event): local mode
+IndexedDB unavailable, history stays in localStorage: Error: migration check failed for hands k2
+    at migrate (C:\Users\jacob\poker-trainer-standalone\public\js\storage.js:96:106)
+    at async Object.init (C:\Users\jacob\poker-trainer-standalone\public\js\storage.js:111:20)
+    at async C:\Users\jacob\poker-trainer-standalone\tests\t_phase2.js:203:95
+PASS 2 unverified migration (a lost write): stays on localStorage, nothing renamed, no marker
+Could not save to IndexedDB: Error: QuotaExceededError
+    at Timeout._onTimeout (C:\Users\jacob\poker-trainer-standalone\tests\lib\idb_mock.js:48:43)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+PASS 2 failed commit: onerror called once (1), still in IndexedDB mode
+PASS 2 two tabs: tab A deleting its own hand leaves tab B's (t2,t3)
+PASS 3 worker loads the engine and reports ready (5.8 ms)
+PASS 3 seeded worker results identical to the main thread: 24/24 spots (by street 7/6/5/6; 6 heads-up river spots solved by River CFR), slowest 293.7 ms
+PASS 3 custom size 683 → 683 (Raise to 6.8bb): same option and rows as evalCustom on the main thread
+PASS 3 river custom size 4617 → Raise to 46.2bb: re-solved, the worker returns the whole evaluation (6 options) and it matches the main thread
+PASS 3 custom for an evaluation the worker no longer keeps → error "stale"
+PASS 3 queued evaluates: only the newest live one runs (503 dropped, 504 result, 505 cancelled → dropped)
+PASS 3 drop forgets the kept evaluation
+PASS 3 an engine exception comes back as an error (Cannot read properties of undefined (reading 'comm), the worker keeps running
+PASS 3 client starts in mode "starting"
+PASS 3 client evaluate: answered by the worker (21.3 ms compute, 217.5 ms round trip), same as main thread
+PASS 3 client custom: option appended to E with the worker's rows (Raise to 6.8bb)
+PASS 3 grade() on the worker E needs no closures and matches the main thread (loss 0.048)
+PASS 3 asking for the same size again reuses it
+PASS 3 cancel(): pending requests settle with StaleError, nothing left pending
+PASS 3 the worker keeps serving after a cancel
+PASS 3 custom after the worker dropped E: computed on the main thread instead (Raise to 11.3bb)
+Engine runs on the main thread: test crash
+PASS 3 worker crash: mode main, the pending request answered on the main thread
+PASS 3 Worker constructor throws (file://, blocked): main-thread evaluate
+PASS 3 no Worker at all: main thread, E keeps its closures, custom sizes use evalCustom directly
+Engine runs on the main thread: worker did not start in time
+PASS 3 worker never says ready: times out, the request runs on the main thread
+PASS 4 SSE parser joins split chunks, CRLF, skips comments: ["{\"text\":\"a\"}","line1\nline2","[DONE]"]
+PASS 4 delta formats: proxy {text}, OpenAI chunk, [DONE], plain text, role-only chunk
+PASS 4 base URL joins /chat/completions once
+PASS 4 unconfigured: not ready, hint points to Settings ("The AI coach is not set up. Choose Claud…")
+PASS 4 ask() unconfigured → code unconfigured
+PASS 4 proxy: POST {prompt, level}, streamed "Call is fine." in 2 steps
+PASS 4 proxy: text/plain chunks and a JSON {text} body work too
+PASS 4 OpenAI-compatible: streamed "Raise small.", bearer key, model, stream:true, CORS mode
+PASS 4 key kept in sessionStorage by default, never in the saved settings
+PASS 4 "remember" moves the key to localStorage (and out of sessionStorage)
+PASS 4 un-ticking moves it back and clears localStorage
+PASS 4 an empty key clears it
+PASS 4 no key → no Authorization header
+PASS 4 error codes: 401 auth:401, 429 rate_limited:429, 500 http:500, fetch failure network, JSON without text bad_response
+PASS 4 abort mid-stream: stops with AbortError after "Part"
+PASS 4 auto inside claude.ai: Claude answers (sample, modelTier default)
+PASS 4 auto without Claude: a configured OpenAI-compatible API
+PASS 4 auto never assumes the default /api/coach exists (static hosts have none); a typed proxy URL is used
+PASS 4 Claude access refused: denied, coach off, hint says so
+PASS 5 index.html loads nothing from another origin (external src/href 0, CSS url/@import 0)
+PASS 5 script order: js/core.js → js/eqdata.js → js/strategy.js → js/game.js → js/river_cfr.js → js/street_cfr.js → js/cfvn_leaf.js → js/pushfold_cfr.js → js/preflop_data.js → js/evaluate.js → js/session.js → js/runs.js → js/storage.js → js/coach.js → js/solver.js → js/app.js → js/views.js
+PASS 5 worker importScripts files exist ('core.js', 'eqdata.js', 'strategy.js', 'game.js', 'river_cfr.js', 'street_cfr.js', 'cfvn_leaf.js', 'pushfold_cfr.js', 'preflop_data.js', 'evaluate.js', 'session.js', 'wasm_solver.js')
+PASS 5 engine files the worker loads do not touch document/window
+PASS 5 public/_headers: isolation headers on /*, wasm content type
+PASS 5 vercel.json: output public/, isolation headers on every route, wasm content type
+PASS 5 no API key written into the page, coach or proxy source
+PASS 5 the page evaluates through SOLVER (no direct PT.evaluate on the main thread)
+PASS 5 backup download: Blob + <a download> + revokeObjectURL, dated file name, Copy backup kept
+PASS 5 the 250-hand warning and the 300 cap apply only without IndexedDB
+
+80 passed, 0 failed (12.2s)

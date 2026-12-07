@@ -1,0 +1,500 @@
+/* Evaluation: expected value (in big blinds) of each hero option, against the balanced baseline ("base")
+   and against the opponents' actual styles ("act"). One-step lookahead with range tracking,
+   equity vs each opponent combo, fold equity from opponent policies, realization for future streets,
+   and ICM bubble factors in tournaments. */
+(function (G) {
+'use strict';
+const PT = G.PT, BB = 100;
+
+function cloneG(G) {
+  const c = Object.assign({}, G);
+  c.players = G.players.map(p => Object.assign({}, p));
+  c.history = G.history.slice(); c.board = G.board.slice();
+  c.trk = { base: G.trk.base.slice(), act: G.trk.act.slice() };
+  c.hypo = true; c.roundOver = false; c.handOver = false;
+  return c;
+}
+function hypoAct(G, h, kind, to) {
+  const c = cloneG(G);
+  if (kind !== 'fold') { c.trk.base[h] = G.trk.base[h].slice(); PT.trackFn(c, h, kind, to); }
+  PT.act(c, h, kind, to);
+  return c;
+}
+function respondersOf(c, h) {
+  if (c.roundOver || c.toAct < 0) return [];
+  const ord = c.street === 0 ? [...Array(c.n).keys()] : c.postOrd, out = [];
+  const s = ord.indexOf(c.toAct);
+  for (let k = 0; k < c.n; k++) {
+    const q = c.players[ord[(s + k) % c.n]];
+    if (q.i === h || q.folded || q.allIn) continue;
+    if (!q.acted || q.committed < c.curBet) out.push(q.i);
+  }
+  return out;
+}
+function isIP(G, h, js) { const r = G.postOrd.indexOf(h); return js.every(j => G.postOrd.indexOf(j) < r); }
+
+/* ---------- Options ---------- */
+const r10 = x => Math.round(x / 10) * 10;
+function fmtBB(chips) { const b = chips / BB; return (Math.abs(b - Math.round(b)) < 0.05 ? Math.round(b) : b.toFixed(1)) + 'bb'; }
+function heroOptions(G, h) {
+  const p = G.players[h], L = PT.legal(G, h), pot = PT.effPot(G, h), opts = [];
+  if (L.toCall > 0) opts.push({ kind: 'fold', label: 'Fold' });
+  else opts.push({ kind: 'check', label: 'Check' });
+  if (L.toCall > 0) {
+    const lbl = G.street === 0 && G.nRaises === 0 ? (p.committed === BB / 2 && G.n > 2 && h === PT.sbIdx(G.n) ? 'Complete' : 'Limp') : 'Call';
+    opts.push({ kind: 'call', label: (L.callAmt >= p.stack ? 'Call all-in ' : lbl + ' ') + fmtBB(L.callAmt) });
+  }
+  if (L.canRaise) {
+    const tos = [];
+    if (G.street === 0) {
+      const eff = PT.effStack(G, h);
+      if (G.nRaises === 0) {
+        let lim = 0; for (const q of G.players) if (q !== p && !q.folded && q.acted && q.committed === G.curBet && q.i !== PT.bbIdx(G.n)) lim++;
+        const isSB = G.n > 2 && h === PT.sbIdx(G.n);
+        let sizes = isSB ? [2.5, 3, 3.5] : [2, 2.5, 3];
+        if (eff <= 25) sizes = [2, 2.2];
+        if (eff <= 12) sizes = [2];
+        if (L.toCall === 0) sizes = [3, 4, 5].map(x => x + lim - 1);
+        for (const s of sizes) tos.push(r10((s + (L.toCall === 0 ? 0 : lim)) * BB));
+      } else if (G.nRaises === 1) {
+        let callers = 0; for (const q of G.players) if (q !== p && !q.folded && q.acted && q.committed === G.curBet && q.i !== G.aggressor) callers++;
+        for (const m of [3, 4]) tos.push(r10(G.curBet * m + callers * G.curBet));
+      } else if (G.nRaises === 2) { tos.push(r10(G.curBet * 2.2), r10(G.curBet * 2.6)); }
+    } else {
+      if (L.toCall === 0) { for (const f of [0.33, 0.5, 0.75, 1, 1.5]) tos.push(p.committed + Math.max(BB, r10(f * pot))); }
+      else { tos.push(r10(G.curBet * 2.5), r10(G.curBet * 3.5)); }
+    }
+    for (let to of tos) {
+      if (to < L.minTo) to = L.minTo;
+      if (to >= L.maxTo * 0.9) to = L.maxTo;
+      if (to <= p.committed + L.toCall) continue;
+      if (!opts.some(o => o.kind === 'raise' && o.to === to)) opts.push({ kind: 'raise', to });
+    }
+    if (!opts.some(o => o.kind === 'raise' && o.to === L.maxTo)) opts.push({ kind: 'raise', to: L.maxTo });
+    for (const o of opts) if (o.kind === 'raise') o.label = raiseLabel(G, h, o.to);
+  }
+  opts.forEach(o => o.key = o.kind + (o.kind === 'raise' ? ':' + o.to : ''));
+  return opts;
+}
+function raiseLabel(G, h, to) {
+  const p = G.players[h], L = PT.legal(G, h);
+  if (to >= L.maxTo) return 'All-in ' + fmtBB(to);
+  if (G.street > 0 && G.curBet === 0) { const pct = Math.round(100 * (to - p.committed) / PT.effPot(G, h)); return 'Bet ' + fmtBB(to) + ' (' + pct + '%)'; }
+  return (G.street === 0 && G.nRaises === 0 ? 'Raise to ' : G.street > 0 && G.nRaises === 0 ? 'Bet ' : 'Raise to ') + fmtBB(to);
+}
+
+/* ---------- Postflop equity vs every opponent combo ---------- */
+const MC_WORK = 330000; // flop: combo evaluations allowed per hero decision
+function comboEquities(G, h, vis) {
+  const hero = G.players[h].hand, board = G.board, st = G.street;
+  const dead = new Uint8Array(52); dead[hero[0]] = dead[hero[1]] = 1; for (const c of board) dead[c] = 1;
+  const deck = []; for (let c = 0; c < 52; c++) if (!dead[c]) deck.push(c);
+  const lists = vis.map(j => {
+    const a = G.trk.base[j], b = G.trk.act[j];
+    let mx = 0; for (let k = 0; k < PT.NC; k++) { const x = Math.max(a[k], b ? b[k] : 0); if (x > mx) mx = x; }
+    const out = [];
+    for (let k = 0; k < PT.NC; k++) { if (dead[PT.CA[k]] || dead[PT.CB[k]]) continue; if (Math.max(a[k], b ? b[k] : 0) > mx * 2e-3) out.push(k); }
+    return out;
+  });
+  let runouts = [];
+  if (st === 3) runouts = [[]];
+  else if (st === 2) runouts = deck.map(c => [c]);
+  else {
+    /* Flop: a stratified sample of the turn+river pairs, without replacement. With the 47 live cards in a shuffled
+       ring, offset d pairs each card with the one d places on; offsets 1..23 cover all 1,081 pairs exactly once and
+       every offset uses each card exactly twice. D offsets cost about 47*D*combos evaluations; small ranges get
+       the exact enumeration. */
+    const tot = lists.reduce((s, l) => s + l.length, 0), m = deck.length, half = (m - 1) >> 1;
+    const D = Math.max(Math.min(6, half), Math.min(half, Math.floor(MC_WORK / (m * Math.max(tot, 1)))));
+    const ring = deck.slice();
+    for (let i = m - 1; i > 0; i--) { const j = PT.rint(i + 1); const t = ring[i]; ring[i] = ring[j]; ring[j] = t; }
+    const offs = []; for (let d = 1; d <= half; d++) offs.push(d);
+    for (let i = offs.length - 1; i > 0; i--) { const j = PT.rint(i + 1); const t = offs[i]; offs[i] = offs[j]; offs[j] = t; }
+    for (let q = 0; q < D; q++) { const d = offs[q]; for (let i = 0; i < m; i++) runouts.push([ring[i], ring[(i + d) % m]]); }
+  }
+  const eq = vis.map(() => new Float32Array(PT.NC)), cnt = vis.map(() => new Float32Array(PT.NC));
+  const full = board.slice();
+  for (const ro of runouts) {
+    full.length = board.length; for (const c of ro) full.push(c);
+    const hs = PT.eval2b(hero[0], hero[1], full);
+    for (let vi = 0; vi < vis.length; vi++) {
+      const E = eq[vi], C = cnt[vi];
+      for (const k of lists[vi]) {
+        const a = PT.CA[k], b = PT.CB[k];
+        if (ro.length && (a === ro[0] || b === ro[0] || a === ro[1] || b === ro[1])) continue;
+        const vs = PT.eval2b(a, b, full);
+        E[k] += hs > vs ? 1 : hs === vs ? 0.5 : 0; C[k]++;
+      }
+    }
+  }
+  for (let vi = 0; vi < vis.length; vi++) for (let k = 0; k < PT.NC; k++) eq[vi][k] = cnt[vi][k] > 0 ? eq[vi][k] / cnt[vi][k] : 0.5;
+  return { eq, dead };
+}
+
+/* ---------- Opponent response summaries ---------- */
+function villainsPre(c, h, asm, ctx) {
+  const V = [], resp = respondersOf(c, h);
+  for (const q of c.players) {
+    if (q.i === h || q.folded) continue;
+    const w = PT.rangeOf(c, q.i, asm);
+    if (!resp.includes(q.i)) { V.push({ q, resp: false, eqAll: PT.eqComboVsRange(ctx.cls, ctx.av, w), callAdd: 0 }); continue; }
+    const pol = PT.policyFor(c, q.i, asm);
+    let sf = 0, sc = 0, sr = 0, tot = 0;
+    const cw = new Float32Array(169), rw = new Float32Array(169);
+    for (let k = 0; k < 169; k++) {
+      const x = w[k] * ctx.av[k]; if (!x) continue;
+      tot += x; sf += x * pol.p[k * 3]; sc += x * pol.p[k * 3 + 1]; sr += x * pol.p[k * 3 + 2];
+      cw[k] = w[k] * pol.p[k * 3 + 1]; rw[k] = w[k] * pol.p[k * 3 + 2];
+    }
+    tot = tot || 1;
+    V.push({ q, resp: true, pf: sf / tot, pc: sc / tot, pr: sr / tot, eqCall: PT.eqComboVsRange(ctx.cls, ctx.av, cw), eqRaise: PT.eqComboVsRange(ctx.cls, ctx.av, rw), rw, callAdd: Math.min(c.curBet - q.committed, q.stack), raiseTo: pol.raiseTo, order: resp.indexOf(q.i) });
+  }
+  return V.sort((a, b) => (a.resp ? a.order : -1) - (b.resp ? b.order : -1));
+}
+function villainsPost(c, h, asm, ctx) {
+  const V = [], resp = respondersOf(c, h), dead = ctx.dead, bi = PT.boardInfo(c.board);
+  for (const q of c.players) {
+    if (q.i === h || q.folded) continue;
+    const w = PT.rangeOf(c, q.i, asm), E = ctx.eqC[q.i];
+    if (!resp.includes(q.i)) {
+      let s = 0, t = 0;
+      for (const k of bi.live) { if (dead[PT.CA[k]] || dead[PT.CB[k]] || !w[k]) continue; s += w[k] * E[k]; t += w[k]; }
+      V.push({ q, resp: false, eqAll: t ? s / t : 0.5, callAdd: 0 }); continue;
+    }
+    const pol = PT.policyFor(c, q.i, asm, w);
+    let sf = 0, sc = 0, sr = 0, tot = 0, ec = 0, er = 0;
+    for (const k of bi.live) {
+      if (dead[PT.CA[k]] || dead[PT.CB[k]]) continue;
+      const x = w[k]; if (!x) continue;
+      const pf = pol.p[k * 3], pc = pol.p[k * 3 + 1], pr = pol.p[k * 3 + 2];
+      tot += x; sf += x * pf; sc += x * pc; sr += x * pr; ec += x * pc * E[k]; er += x * pr * E[k];
+    }
+    tot = tot || 1;
+    V.push({ q, resp: true, pf: sf / tot, pc: sc / tot, pr: sr / tot, eqCall: sc > 0 ? ec / sc : 0.5, eqRaise: sr > 0 ? er / sr : 0.3, callAdd: Math.min(c.curBet - q.committed, q.stack), raiseTo: pol.raiseTo, order: resp.indexOf(q.i) });
+  }
+  return V.sort((a, b) => (a.resp ? a.order : -1) - (b.resp ? b.order : -1));
+}
+
+/* ---------- Combine responses into EV ---------- */
+/* ICM: losses are scaled by the bubble factor against the opponent who would win the chips (ctx.bf(j, lose, win); 1 in
+   cash games), for what the hero would lose to that caller (its own capped risk) and win from it. When several may call,
+   the factors are weighted by how often each continues. */
+function combine(G, h, c, A, V, ctx, role) {
+  const hp = c.players[h], heroMax = hp.total + hp.stack;
+  /* Uncalled chips. When the hero covers everyone left, the part of its bet beyond the biggest opponent stack always
+     comes back: it is neither at risk nor in the pot. When the hero is covered, each opponent's chips beyond the hero's
+     own most go to a side pot the hero can't win. (The two can't happen at once.) */
+  let maxOppT = 0; for (const q of c.players) if (q.i !== h && !q.folded) maxOppT = Math.max(maxOppT, q.total + q.stack);
+  const excess = Math.max(0, hp.total - maxOppT);
+  A -= excess;
+  let potNow = c.deadAnte + hp.total - excess;
+  for (const q of c.players) if (q.i !== h) potNow += Math.min(q.total, heroMax);
+  const callAdd = v => Math.max(0, Math.min(v.q.total + v.callAdd, heroMax) - Math.min(v.q.total, heroMax));
+  const outB = (BF, pw, win, lose) => pw * win - BF * (1 - pw) * lose;
+  let maxOpp = 0; for (const v of V) maxOpp = Math.max(maxOpp, v.q.stack + v.q.committed - hp.committed);
+  let PnoR = 1; for (const v of V) if (v.resp) PnoR *= 1 - v.pr;
+  const h0 = G.players[h].total, capOf = v => v.q.total + (v.resp ? v.callAdd : 0), others = potNow - (hp.total - excess);
+  let P0 = 1, Eprod = 1, add = 0, nexp = 0, bfW = 0, bfS = 0;
+  for (const v of V) {
+    const den = v.resp ? v.pc + v.pf : 1, qq = v.resp ? (den > 1e-9 ? v.pc / den : 0) : 1, e = v.resp ? v.eqCall : v.eqAll;
+    P0 *= 1 - qq; Eprod *= qq * e + 1 - qq; add += qq * callAdd(v); nexp += qq;
+    if (ctx.icm && qq > 0) { bfS += qq * ctx.bf(v.q.i, Math.max(0, Math.min(hp.total, capOf(v)) - h0), others + h0 + callAdd(v)); bfW += qq; }
+  }
+  const BFc = bfW > 0 ? bfS / bfW : 1;
+  const out = (pw, win, lose) => outB(BFc, pw, win, lose);
+  /* Chips lost when called: only up to the biggest stack among those who call (the rest of the hero's bet comes back).
+     Callers in order of how much they can put in; each sets the risk when no bigger one calls. Expected over who calls,
+     given that someone does. */
+  let expRisk = 0, pAbove = 1;
+  for (const v of V.slice().sort((a, b) => capOf(b) - capOf(a))) {
+    const den = v.resp ? v.pc + v.pf : 1, qq = v.resp ? (den > 1e-9 ? v.pc / den : 0) : 1;
+    expRisk += pAbove * qq * Math.max(0, Math.min(hp.total, capOf(v)) - h0); pAbove *= 1 - qq;
+  }
+  const Ac = P0 < 0.99999 ? expRisk / (1 - P0) : A;
+  // probability that, given someone continues, nobody with position on the hero is among them
+  let noIP = 1;
+  for (const v of V) {
+    if (isIP(c, h, [v.q.i])) continue;
+    const den = v.resp ? v.pc + v.pf : 1, qq = v.resp ? (den > 1e-9 ? v.pc / den : 0) : 1;
+    noIP *= 1 - qq;
+  }
+  let EVnoR, share = 1, potCalled = potNow, R = 1;
+  if (P0 >= 0.99999) EVnoR = potNow - A;
+  else {
+    share = (Eprod - P0) / (1 - P0); potCalled = potNow + add / (1 - P0);
+    const pIP = Math.max(0, Math.min(1, (noIP - P0) / (1 - P0)));
+    const nOpp = nexp / (1 - P0), effBehind = Math.min(hp.stack, Math.max(0, maxOpp - (c.curBet - hp.committed)));
+    const spr = effBehind / potCalled;
+    R = hp.allIn || effBehind <= 0 || V.every(v => v.q.allIn) ? 1 : pIP * ctx.R(share, spr, nOpp, true, role) + (1 - pIP) * ctx.R(share, spr, nOpp, false, role);
+    /* A call that leaves a small SPR behind commits everyone (the bots answer such raises on equity too, blending in
+       between PF.cmHi and PF.cmLo): the rest goes in later, so before the river the called branch is played as an all-in
+       for the remaining stacks, by the same weight. */
+    const F = PT.PF, live = effBehind > 0 && G.street < 3 && !hp.allIn;
+    /* Preflop, a hand ahead of the callers' range also wins chips from the stack behind on later streets, which the
+       one-step lookahead doesn't see: X chips more go in when called, X = PF.impW of the stack behind but at most
+       PF.impSpr pots, for a share above one half (fully from PF.impFull). Valued like the rest of the called pot. */
+    let EVn = P0 * (potNow - A) + (1 - P0) * out(Math.min(1, R * share), potCalled - A, Ac);
+    if (live && G.street === 0 && share > 0.5) {
+      const X = F.impW * Math.min(effBehind, F.impSpr * potCalled) * Math.min(1, (share - 0.5) / (F.impFull - 0.5));
+      EVn += (1 - P0) * Math.max(0, out(share, X * nOpp, X));
+    }
+    const cw = live ? Math.max(0, Math.min(1, (F.cmHi - spr) / (F.cmHi - F.cmLo))) : 0;
+    EVnoR = cw > 0 ? (1 - cw) * EVn + cw * (P0 * (potNow - A) + (1 - P0) * out(Math.min(1, share), potCalled + effBehind * nOpp - A, Ac + effBehind)) : EVn;
+  }
+  let EVr = 0, prev = 1;
+  const raises = [];
+  for (const v of V) {
+    if (!v.resp) continue;
+    const Pf = prev * v.pr; prev *= 1 - v.pr;
+    if (Pf < 1e-5) continue;
+    const q = v.q, qMax = q.committed + q.stack;
+    const Y = Math.min(Math.max(v.raiseTo, c.curBet), qMax), heroStreetMax = hp.committed + hp.stack;
+    const heroCall = Math.min(Y, heroStreetMax) - hp.committed, qAdd = Math.min(Y, heroStreetMax) - q.committed;
+    const pot2 = potNow + (Y - q.committed), potF = potNow + qAdd + heroCall;
+    const allin2 = heroCall >= hp.stack || Y >= qMax;
+    const R2 = allin2 ? 1 : ctx.R(v.eqRaise, Math.min(hp.stack - heroCall, qMax - Y) / potF, 1, isIP(c, h, [q.i]), role === 'limp' ? 'limp' : 'call');
+    const bfQ = ctx.icm ? ctx.bf(q.i, A + heroCall, potF - A - heroCall) : 1, bfF = ctx.icm ? ctx.bf(q.i, A, potNow - A) : 1;
+    const evFold = outB(bfF, 0, 0, A), evCall = outB(bfQ, Math.min(1, R2 * v.eqRaise), potF - A - heroCall, A + heroCall);
+    const evJam = ctx.street === 0 && role === 'agg' && !allin2 && v.rw && PT.PF.reJam ? jamOverRaise(c, h, q, Y, potNow, A, v.rw, ctx) : -Infinity;
+    const best = Math.max(evFold, evCall, evJam);
+    raises.push({ name: q.name, i: q.i, p: Pf, to: Y, eq: v.eqRaise, resp: best === evFold ? 'fold' : best === evCall ? 'call' : 'jam', ev: best });
+    EVr += Pf * best;
+  }
+  const ev = PnoR * EVnoR + EVr;
+  return { ev: ev / BB, pAllFold: PnoR * P0, pNoRaise: PnoR, share, R, potCalled, raises, nResp: V.filter(v => v.resp).length, A, excess, lose: Ac };
+}
+
+/* Preflop, after raising, the hero may also answer a re-raise by moving all in (limp- or call-then-jam lines are not
+   modelled: they need a trapping range the one-step read doesn't have). The re-raiser then calls with the part of its raising
+   range that has the price against how the jam is read (the same read and air as an actual hero jam); the rest folds. */
+function jamOverRaise(c, h, q, Y, potNow, A, rw, ctx) {
+  const hp = c.players[h], heroMax = hp.committed + hp.stack, qMax = q.committed + q.stack;
+  const callTo = Math.min(heroMax, qMax), heroAdd = callTo - hp.committed, cost = callTo - Y;
+  if (heroAdd <= 0 || cost <= 0) return -Infinity;
+  const pot2 = potNow + (Y - q.committed), potJ = pot2 + heroAdd + cost;
+  const eff = callTo / BB, jw = PT.jamWidth(eff, 0, !!c.cfg.ante, true), wh = c.trk.base[h];
+  const tau = eff > 13 ? PT.jamAir(wh, jw, 1, true) : 2e-4, pw = new Float32Array(169);
+  for (let k = 0; k < 169; k++) pw[k] = wh[k] * (PT.softPct(k, jw) + tau);
+  const T = PT.typeFor(c, q.i, ctx.asm), bfV = c.prizes ? PT.bfAt(c, q.i, h, cost, pot2 + heroAdd) : 1;
+  // only the classes that carry real weight in the re-raising range need an equity read
+  let mx = 0; for (let k = 0; k < 169; k++) { const x = rw[k] * ctx.av[k]; if (x > mx) mx = x; }
+  const only = new Uint8Array(169); for (let k = 0; k < 169; k++) if (rw[k] * ctx.av[k] >= mx * 1e-3) only[k] = 1;
+  const need = bfV * cost / (pot2 + heroAdd + bfV * cost), eqv = PT.eqVsRangeAll(pw, only);
+  const cw = new Float32Array(169); let sc = 0, st = 0;
+  for (let k = 0; k < 169; k++) { const x = rw[k] * ctx.av[k]; if (!x || !only[k]) continue; const kc = PT.sig((eqv[k] - need - T.jamAdj) / 0.018); cw[k] = rw[k] * kc; st += x; sc += x * kc; }
+  if (!st) return -Infinity;
+  const pc = sc / st, eq = pc > 1e-6 ? PT.eqComboVsRange(ctx.cls, ctx.av, cw) : 0;
+  const bfJ = ctx.icm ? ctx.bf(q.i, A + heroAdd, potJ - A - heroAdd) : 1;
+  return (1 - pc) * (pot2 - A) + pc * (eq * (potJ - A - heroAdd) - bfJ * (1 - eq) * (A + heroAdd));
+}
+function evOption(G, h, o, asm, ctx) {
+  ctx.asm = asm;
+  if (o.kind === 'fold') return { ev: 0, pAllFold: 0, raises: [] };
+  const c = hypoAct(G, h, o.kind, o.to);
+  const A = c.players[h].total - G.players[h].total;
+  const V = G.street === 0 ? villainsPre(c, h, asm, ctx) : villainsPost(c, h, asm, ctx);
+  // 'limp' (the realization penalty for a passive entry) only for a voluntary preflop limp; checking an option is 'check'
+  const role = o.kind === 'raise' ? 'agg' : o.kind === 'check' ? 'check' : G.street === 0 && G.nRaises === 0 ? 'limp' : 'call';
+  return combine(G, h, c, A, V, ctx, role);
+}
+
+/* ---------- Heads-up solvers: the river exactly (river_cfr.js), the flop and turn one street deep (street_cfr.js) ---------- */
+const RIVER_BUDGET = { maxMs: 120, maxIter: 600, target: 0.002, lockMs: 60 };
+/* The opponent left in a heads-up spot, or −1 */
+function soleOpponent(G, h) {
+  const vis = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
+  return vis.length === 1 ? vis[0] : -1;
+}
+/* Rows for the hero's options from a solver decision D (riverDecision or streetDecision), or null when an option has
+   no action on the solver's tree. EVs are big blinds from this point with folding worth 0; the act rows best-respond
+   to the opponent's style locked into its equilibrium strategy. */
+function rowsFromDecision(G, h, opts, D, asmsLook, v, b, extra) {
+  const acts = D.v.acts, eff = D.spec.eff;
+  // each option's action on the tree; a bet beyond what the opponent can match plays as the all-in for their stack
+  const at = opts.map(o => o.kind === 'raise' ? acts.findIndex(a => (a.kind === 'bet' || a.kind === 'raise') && a.to === Math.round(Math.min(o.to, eff))) : acts.findIndex(a => a.kind === o.kind));
+  if (at.some(j => j < 0)) return null;
+  const rowsOf = vv => {
+    const bb = D.toBB(vv.vals), seen = new Set();
+    return at.map((j, i) => {
+      const o = opts[i], agg = o.kind === 'raise';
+      const row = { ev: o.kind === 'fold' ? 0 : bb[j], raw: bb[j], freq: seen.has(j) ? 0 : vv.freq[j], pAllFold: agg ? vv.pFold[j] : 0, share: agg ? vv.share[j] : vv.eq, R: 1, raises: [], solver: true };
+      if (D.spec.icm) row.pp = D.spec.icm.refs[D.spec.hp].e0 + D.spec.icm.refs[D.spec.hp].m * vv.vals[j]; // prize equity
+      seen.add(j);
+      return row;
+    });
+  };
+  const res = { base: rowsOf(D.v) };
+  if (asmsLook.includes('act')) res.act = D.lv ? rowsOf(D.lv) : res.base.map(r => Object.assign({}, r));
+  const info = Object.assign({ iters: D.sol.iters, bestAt: D.sol.bestAt, stop: D.sol.stop, N: D.sol.N, nodes: D.sol.nodes, rerooted: D.rerooted, ms: D.sol.ms + (D.lockSol ? D.lockSol.ms : 0),
+    engine: D.sol.engine || 'js',
+    lock: D.lockSol ? { type: G.players[v].type, iters: D.lockSol.iters, expl: D.lockSol.exploitPct } : null,
+    prizeTotal: D.spec.icm ? D.spec.icm.total : null }, extra || {});
+  return { res, asms: Object.keys(res), expl: D.sol.exploitPct, eq: D.v.eq, info, budget: b };
+}
+const lockTypeFor = (G, v, asmsLook) => { const T = PT.typeFor(G, v, 'act'); return asmsLook.includes('act') && T !== PT.TYPES.reg ? T : null; };
+/* River rows, or null when the solver can't take the spot (then the lookahead's rows stand).
+   budget: { maxMs, maxIter, target, lockMs } for the solves. */
+function riverRows(G, h, opts, budget, asmsLook) {
+  if (!PT.riverDecision || G.street !== 3 || !G.riverStart) return null;
+  const v = soleOpponent(G, h);
+  if (v < 0) return null;
+  const b = Object.assign({}, RIVER_BUDGET, budget || {}), solve = { maxMs: b.maxMs, maxIter: b.maxIter, target: b.target };
+  const D = PT.riverDecision(G, h, 'base', opts.filter(o => o.kind === 'raise').map(o => o.to), { lockType: lockTypeFor(G, v, asmsLook), solve, lockSolve: Object.assign({}, solve, { maxMs: Math.min(b.maxMs, b.lockMs) }) });
+  return D ? rowsFromDecision(G, h, opts, D, asmsLook, v, b) : null;
+}
+/* Flop and turn rows from the one-street solver, or null. budget: { maxMs (setup and both solves), maxIter, target,
+   lockMs } (PT.STREET_BUDGET by default). t0 (Date.now()): when the evaluation started; the time already spent comes
+   off maxMs, so the answer is ready within maxMs of the request. */
+function streetRows(G, h, opts, budget, asmsLook, t0) {
+  if (!PT.streetDecision || (G.street !== 1 && G.street !== 2) || !G.streetStart) return null;
+  const v = soleOpponent(G, h);
+  if (v < 0) return null;
+  const b = Object.assign({}, PT.STREET_BUDGET, budget || {}), spent = t0 ? Math.max(0, Date.now() - t0) : 0;
+  const D = PT.streetDecision(G, h, 'base', opts.filter(o => o.kind === 'raise').map(o => o.to), { lockType: lockTypeFor(G, v, asmsLook), budget: Object.assign({}, b, { maxMs: Math.max(20, b.maxMs - spent) }) });
+  if (!D) return null;
+  const pre = D.pre;
+  return rowsFromDecision(G, h, opts, D, asmsLook, v, b, { ms: D.ms, setup: { ms: pre.ms }, buckets: [pre.BO, pre.BI], runouts: pre.runouts, exact: pre.exact, leaf: D.spec.leaf.describe(), leafKind: D.spec.leaf.kind });
+}
+/* Replace a lookahead evaluation's rows with a heads-up solver's, when one takes the spot */
+function useSolver(G, h, E, budget, t0) {
+  const R = G.street === 3 ? riverRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms)
+    : G.street === 1 || G.street === 2 ? streetRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms, t0 || Date.now()) : null;
+  if (!R) return false;
+  if (E.lazy) { if (!E.lookAsms) E.lookAsms = E.asms; } else if (!E.look) { E.look = E.res; E.lookAsms = E.asms; E.lookEq = E.eqNow; }
+  // the chips each option puts in (A) and the part no one can match (excess) describe the option, not its value
+  const risk = E.opts.map(o => riskOf(G, h, o));
+  for (const a of R.asms) R.res[a].forEach((r, i) => { if (risk[i]) { r.A = risk[i].A; r.excess = risk[i].excess; } });
+  E.res = R.res; E.asms = R.asms; E.method = G.street === 3 ? 'River CFR' : 'Street CFR'; E.expl = R.expl; E.eqNow = R.eq; E.cfr = R.info; E.budget = R.budget;
+  return true;
+}
+const SOLVED = { 'River CFR': 1, 'Street CFR': 1 };
+/* An option's chips in, as the lookahead bills them: what the hero adds (A) less what no opponent can match (excess) */
+function riskOf(G, h, o) {
+  if (o.kind === 'fold') return null;
+  const c = hypoAct(G, h, o.kind, o.to), hp = c.players[h];
+  let maxOppT = 0; for (const q of c.players) if (q.i !== h && !q.folded) maxOppT = Math.max(maxOppT, q.total + q.stack);
+  const excess = Math.max(0, hp.total - maxOppT);
+  return { A: hp.total - G.players[h].total - excess, excess };
+}
+
+/* ---------- Public: evaluate a decision ---------- */
+/* o.budget: the heads-up solvers' limits (defaults RIVER_BUDGET on the river, PT.STREET_BUDGET on the flop and turn);
+   tests pass an iteration cap with no time limit so that two machines (or a worker and the page) give identical answers.
+   o.mode: 'dcfr' (default) solves heads-up flops, turns and rivers; 'fast' keeps the one-step lookahead there (for slow
+   devices; short-stack push/fold, a table lookup and a 2 ms solve, stays). o.look: where a solver answers, also compute
+   the lookahead's rows and keep them in E.look (tests compare the two; the app skips them to save the time). */
+function evaluate(G, h, o) {
+  const t0 = Date.now(), p = G.players[h], L = PT.legal(G, h), opts = heroOptions(G, h);
+  const vis = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
+  const ctx = { street: G.street, vis, icm: !!G.prizes, bf: (j, lose, win) => PT.bfAt(G, h, j, lose, win) };
+  /* the bubble factor shown with a call: against the player whose bet is faced, for the chips the call risks and the pot
+     it can win; otherwise the largest against anyone left, for the stack the hero could get in against them */
+  const BF = !G.prizes ? 1 : L.toCall > 0 && G.aggressor >= 0 && G.aggressor !== h ? PT.bfAt(G, h, G.aggressor, L.callAmt, PT.effPot(G, h))
+    : vis.reduce((m, j) => { const r = Math.min(p.stack, G.players[j].stack + G.players[j].committed - p.committed); return r > 0 ? Math.max(m, PT.bfAt(G, h, j, r, PT.potOf(G) + r)) : m; }, 1);
+  const asms = ['base'];
+  if (vis.some(j => G.trk.act[j])) asms.push('act');
+  // the pot the hero can actually win (a bet bigger than the hero's stack is only partly in play)
+  const pot = PT.effPot(G, h), potRaw = PT.potOf(G);
+  const need = L.toCall > 0 ? BF * L.callAmt / (pot + BF * L.callAmt) : 0;
+  const E = { opts, res: null, asms, ctx, h, eqNow: null, need, pot, potRaw, toCall: L.callAmt, BF, street: G.street, ms: 0, nOpp: vis.length, method: 'Lookahead' };
+  E.mode = o && o.mode === 'fast' ? 'fast' : 'dcfr';
+  /* A heads-up solver answers first; the lookahead runs only when no solver takes the spot (or when o.look asks for
+     its rows too, kept in E.look), so the solver's budget is the whole wait */
+  const solvable = E.mode === 'dcfr' && G.street > 0 && vis.length === 1;
+  if (solvable && !(o && o.look)) { E.lazy = true; E.look = null; }
+  if (!(E.lazy && useSolver(G, h, E, o && o.budget, t0))) {
+    const tried = E.lazy;
+    E.lazy = false; delete E.look;
+    lookahead(G, h, E);
+    if (solvable && !tried) useSolver(G, h, E, o && o.budget, t0);
+  }
+  if (G.street === 0 && PT.pushFoldRows) PT.pushFoldRows(G, h, E);
+  E.ms = Date.now() - t0;
+  return E;
+}
+/* The one-step lookahead's rows for every option (and its context and equity now) */
+function lookahead(G, h, E) {
+  const p = G.players[h], ctx = E.ctx, vis = ctx.vis, opts = E.opts;
+  if (G.street === 0) {
+    ctx.cls = PT.classOf(p.hand[0], p.hand[1]);
+    ctx.av = PT.availCounts(p.hand[0], p.hand[1]);
+    ctx.R = (share, spr, nOpp, ip, role) => PT.rPre(ctx.cls, ip, share, spr, nOpp, role);
+  } else {
+    const ce = comboEquities(G, h, vis);
+    ctx.eqC = {}; vis.forEach((j, vi) => ctx.eqC[j] = ce.eq[vi]); ctx.dead = ce.dead;
+    ctx.R = (share, spr, nOpp, ip, role) => PT.rPost(G.street, ip, share, spr, nOpp, role);
+  }
+  const res = {};
+  for (const a of E.asms) res[a] = opts.map(o => evOption(G, h, o, a, ctx));
+  // equity now vs current ranges (baseline), multiway approximated by product
+  let eqNow = 1;
+  for (const j of vis) {
+    const w = G.trk.base[j];
+    if (G.street === 0) eqNow *= PT.eqComboVsRange(ctx.cls, ctx.av, w);
+    else { const bi = PT.boardInfo(G.board), Q = ctx.eqC[j]; let s = 0, t = 0; for (const k of bi.live) { if (ctx.dead[PT.CA[k]] || ctx.dead[PT.CB[k]] || !w[k]) continue; s += w[k] * Q[k]; t += w[k]; } eqNow *= t ? s / t : 0.5; }
+  }
+  E.res = res; E.eqNow = eqNow;
+  return E;
+}
+function evalCustom(G, h, E, to) {
+  to = Math.round(to);
+  const L = PT.legal(G, h);
+  to = Math.max(L.minTo, Math.min(L.maxTo, to));
+  let o = E.opts.find(x => x.kind === 'raise' && x.to === to);
+  if (o) return o;
+  o = { kind: 'raise', to, label: raiseLabel(G, h, to), custom: true }; o.key = 'raise:' + to;
+  E.opts.push(o);
+  if (SOLVED[E.method]) {
+    // the solver re-solves with the new size on the tree: every row changes
+    if (E.look) E.look = E.lookAsms.reduce((m, a) => (m[a] = E.look[a].concat([evOption(G, h, o, a, E.ctx)]), m), {});
+    if (useSolver(G, h, E, E.budget)) return o;
+    // not solvable with this size (should not happen): back to the lookahead for every option, so rows stay comparable
+    if (E.look) { E.res = E.look; E.asms = E.lookAsms; E.eqNow = E.lookEq; } else { E.asms = E.lookAsms || E.asms; lookahead(G, h, E); }
+    E.method = 'Lookahead'; E.expl = null; E.cfr = null; E.lazy = false;
+    return o;
+  }
+  for (const a of E.asms) E.res[a].push(evOption(G, h, o, a, E.ctx));
+  return o;
+}
+function grade(G, h, E, chosen) {
+  let idx = E.opts.findIndex(o => !o.custom && o.kind === chosen.kind && (o.kind !== 'raise' || o.to === chosen.to));
+  if (idx < 0) idx = chosen.kind === 'raise' ? E.opts.indexOf(evalCustom(G, h, E, chosen.to)) : Math.max(0, E.opts.findIndex(o => o.kind === chosen.kind));
+  const cand = E.opts.map((o, i) => i).filter(i => !E.opts[i].custom || i === idx);
+  const top = arr => cand.reduce((b, i) => arr[i].ev > arr[b].ev + 1e-9 ? i : b, cand[0]);
+  const base = E.res.base, bestI = top(base);
+  const loss = Math.max(0, base[bestI].ev - base[idx].ev);
+  let exploit = null;
+  if (E.res.act) {
+    const act = E.res.act, aI = top(act), gain = act[aI].ev - act[bestI].ev;
+    if (aI !== bestI && gain >= 0.15) exploit = { idx: aI, gain, evAct: act[aI].ev, chosenAct: act[idx].ev, lossAct: Math.max(0, act[aI].ev - act[idx].ev) };
+  }
+  return { idx, bestI, loss, exploit, chosenEV: base[idx].ev, bestEV: base[bestI].ev };
+}
+
+/* ---------- Classification for the leak report ---------- */
+function context(G, h) {
+  const L = PT.legal(G, h);
+  if (G.street === 0) {
+    const v = PT.preView(G, h);
+    if (L.toCall > 0 && (v.facingAllIn || L.toCall >= G.players[h].stack)) return 'Preflop: facing an all-in';
+    if (G.nRaises === 0) return L.toCall === 0 ? 'Preflop: limped pot, BB option' : v.eff <= 13 ? 'Preflop: push or fold' : (v.nLimpers ? 'Preflop: vs limpers' : 'Preflop: open first in');
+    if (G.nRaises === 1) return v.isBB ? 'Preflop: BB vs open' : v.nCallers ? 'Preflop: squeeze spot' : 'Preflop: facing an open';
+    if (G.nRaises === 2) return 'Preflop: facing a 3-bet';
+    return 'Preflop: facing a 4-bet+';
+  }
+  const st = ['', 'Flop', 'Turn', 'River'][G.street];
+  if (L.toCall === 0) return st + ': ' + (G.lastAgg === h ? 'betting as the aggressor' : 'first in or checked to');
+  return st + ': ' + (G.nRaises >= 2 ? 'facing a raise' : 'facing a bet');
+}
+function errorType(a, b) {
+  if (a.kind === b.kind) return a.kind === 'raise' ? 'Bet sizing' : null;
+  if (a.kind === 'fold') return 'Folding too much';
+  if (a.kind === 'call' && b.kind === 'fold') return 'Calling too loosely';
+  if (a.kind === 'raise' && b.kind === 'fold') return 'Raising when you should fold';
+  if (a.kind === 'raise') return 'Too aggressive';
+  if (b.kind === 'raise') return 'Too passive';
+  return 'Other';
+}
+
+Object.assign(PT, { evaluate, evalCustom, riverRows, streetRows, RIVER_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
+})(typeof window !== 'undefined' ? window : globalThis);

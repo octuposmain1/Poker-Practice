@@ -1,0 +1,108 @@
+
+== 1. Clairvoyance toy game ==
+PASS 1 pot-size bet: value bets 100.0% (want 100%), bluffs per value bet 0.5000 (want B/(P+B) = 0.5000), calls 0.5000 (want P/(P+B) = 0.5000), exploitability 0.0019% pot (want < 0.05%), 6350 iterations, 32.9 ms
+PASS 1 pot-size bet: indifference: air bet vs check differ by 0.007% pot, catcher call vs fold by 0.000% pot (want < 0.2%)
+PASS 1 2x pot: value bets 100.0% (want 100%), bluffs per value bet 0.6667 (want B/(P+B) = 0.6667), calls 0.3333 (want P/(P+B) = 0.3333), exploitability 0.0018% pot (want < 0.05%), 5675 iterations, 38.4 ms
+PASS 1 2x pot: indifference: air bet vs check differ by 0.007% pot, catcher call vs fold by 0.001% pot (want < 0.2%)
+PASS 1 half pot: value bets 100.0% (want 100%), bluffs per value bet 0.3332 (want B/(P+B) = 0.3333), calls 0.6667 (want P/(P+B) = 0.6667), exploitability 0.0018% pot (want < 0.05%), 1650 iterations, 7.4 ms
+PASS 1 half pot: indifference: air bet vs check differ by 0.000% pot, catcher call vs fold by 0.013% pot (want < 0.2%)
+PASS 1 third pot: value bets 100.0% (want 100%), bluffs per value bet 0.2480 (want B/(P+B) = 0.2481), calls 0.7520 (want P/(P+B) = 0.7519), exploitability 0.0018% pot (want < 0.05%), 750 iterations, 3.1 ms
+PASS 1 third pot: indifference: air bet vs check differ by 0.016% pot, catcher call vs fold by 0.008% pot (want < 0.2%)
+
+== 2. Real NLHE rivers ==
+   #31000 2-handed cash N 1081 nodes 39: budget run 50 it 135 ms 0.19% pot | to 0.2%: 50 it 54 ms (target, 0.19%) | node gain 65% of the bound, average gap 0.25% pot, own combo 1.05% | Check +1.32@0% Bet 8.9bb (33%) +3.63@0% Bet 13.5bb (50%) +4.29@1% Bet 20.3bb (75%) +4.63@32% All-in 26.5bb +4.91@67%
+   #31001 6-handed cash N 739 nodes 102: budget run 65 it 230 ms 1.51% pot | to 0.2%: 150 it 257 ms (target, 0.15%) | node gain 50% of the bound, average gap 0.15% pot, own combo 0.83% | Check +0.09@0% Bet 7bb (33%) +4.33@9% Bet 10.6bb (50%) +3.88@12% Bet 15.8bb (75%) +3.54@23% Bet 21.1bb (100%) +4.20@18% Bet 31.7bb (150%) +3.87@27% All-in 89.7bb +4.38@11%
+   #31002 2-handed cash N 1081 nodes 123: budget run 48 it 246 ms 2.52% pot | to 0.2%: 225 it 717 ms (target, 0.17%) | node gain 30% of the bound, average gap 0.12% pot, own combo 0.18% | Check +7.46@28% Bet 6.4bb (33%) +8.16@24% Bet 9.7bb (50%) +8.22@16% Bet 14.6bb (75%) +8.19@7% Bet 19.4bb (100%) +8.62@14% Bet 29.1bb (150%) +8.19@11% All-in 190.3bb +6.64@0%
+   #31003 6-handed cash N 688 nodes 33: budget run 50 it 89 ms 0.12% pot | to 0.2%: 50 it 30 ms (target, 0.12%) | node gain 63% of the bound, average gap 0.15% pot, own combo 0.93% | Check +25.61@0% Bet 9.7bb (33%) +31.36@0% Bet 14.8bb (50%) +31.90@0% Bet 22.1bb (75%) +32.90@6% All-in 25.5bb +33.18@94%
+   #31004 2-handed cash N 1081 nodes 99: budget run 57 it 246 ms 0.57% pot | to 0.2%: 125 it 305 ms (target, 0.20%) | node gain 48% of the bound, average gap 0.19% pot, own combo 0.00% | Check +19.00@91% Bet 8.9bb (33%) +17.93@5% Bet 13.5bb (50%) +17.49@4% Bet 20.3bb (75%) +16.31@0% Bet 27bb (100%) +15.83@0% Bet 40.5bb (150%) +15.68@0% All-in 86.5bb +5.82@0%
+   #31005 6-handed cash N 649 nodes 120: budget run 69 it 169 ms 2.46% pot | to 0.2%: 225 it 428 ms (target, 0.20%) | node gain 36% of the bound, average gap 0.14% pot, own combo 0.64% | Check +1.62@12% Bet 9.7bb (33%) +2.44@24% Bet 14.8bb (50%) +1.18@26% Bet 22.1bb (75%) +1.18@12% Bet 29.5bb (100%) +1.28@10% Bet 44.3bb (150%) +1.39@16% All-in 185.5bb -0.86@0%
+   #31006 2-handed cash N 1081 nodes 39: budget run 100 it 154 ms 0.10% pot | to 0.2%: 100 it 92 ms (target, 0.10%) | node gain 39% of the bound, average gap 0.08% pot, own combo 0.66% | Check +3.17@0% Bet 8.9bb (33%) +2.82@0% Bet 13.5bb (50%) +3.28@1% Bet 20.3bb (75%) +3.58@34% All-in 26.5bb +3.40@65%
+   #31007 6-handed cash N 977 nodes 93: budget run 51 it 243 ms 0.64% pot | to 0.2%: 125 it 274 ms (target, 0.16%) | node gain 41% of the bound, average gap 0.13% pot, own combo 0.10% | Check +25.98@0% Bet 9.7bb (33%) +26.97@0% Bet 14.8bb (50%) +27.49@14% Bet 22.1bb (75%) +27.86@30% Bet 29.5bb (100%) +27.88@36% Bet 44.3bb (150%) +27.60@19% All-in 85.5bb +26.64@1%
+   #31008 2-handed cash N 1081 nodes 123: budget run 41 it 236 ms 4.43% pot | to 0.2%: 300 it 854 ms (target, 0.17%) | node gain 40% of the bound, average gap 0.15% pot, own combo 0.00% | Check +11.04@98% Bet 6.4bb (33%) +9.81@2% Bet 9.7bb (50%) +9.31@0% Bet 14.6bb (75%) +7.81@0% Bet 19.4bb (100%) +7.46@0% Bet 29.1bb (150%) +7.49@0% All-in 190.3bb +3.71@0%
+   #31009 6-handed cash N 589 nodes 33: budget run 50 it 59 ms 0.18% pot | to 0.2%: 50 it 21 ms (target, 0.18%) | node gain 58% of the bound, average gap 0.21% pot, own combo 1.29% | Check +28.99@0% Bet 9.7bb (33%) +37.70@0% Bet 14.8bb (50%) +39.70@0% Bet 22.1bb (75%) +40.62@19% All-in 25.5bb +41.00@81%
+   #31010 2-handed cash N 1081 nodes 99: budget run 46 it 252 ms 0.78% pot | to 0.2%: 125 it 317 ms (target, 0.19%) | node gain 29% of the bound, average gap 0.12% pot, own combo 0.37% | Check +23.27@0% Bet 8.9bb (33%) +23.19@0% Bet 13.5bb (50%) +24.28@17% Bet 20.3bb (75%) +24.46@44% Bet 27bb (100%) +24.51@31% Bet 40.5bb (150%) +23.46@7% All-in 86.5bb +21.84@0%
+   #31011 6-handed cash N 637 nodes 120: budget run 53 it 242 ms 1.03% pot | to 0.2%: 150 it 272 ms (target, 0.15%) | node gain 35% of the bound, average gap 0.12% pot, own combo 0.27% | Check +27.09@43% Bet 9.7bb (33%) +27.13@20% Bet 14.8bb (50%) +27.17@22% Bet 22.1bb (75%) +26.95@11% Bet 29.5bb (100%) +26.98@4% Bet 44.3bb (150%) +26.44@0% All-in 185.5bb +24.43@0%
+PASS 2 chip EV: 12/12 heads-up rivers solved by the river solver; no NaN, frequencies sum to 1, fold = 0.00bb in 12/12
+FAIL 2 chip EV: spec target <0.2% pot in <60 ms: 3/12 spots; time to 0.2% median 274 ms, p95 854 ms, max 854 ms; iterations median 125
+PASS 2 chip EV: every spot reaches 0.2% pot given time (12/12)
+PASS 2 chip EV: best-response consistency after the deep solve: at the hero's node the range gains at most 65% of what the exploitability allows (want ≤ 100%); average gap per hand ≤ 0.25% pot; valuesAt and nodeValues agree in 12/12
+   chip EV at the shipped budget (120 ms + lock): exploitability median 0.78%, p95 4.43%, max 4.43% pot; evaluate() median 236 ms, p95 252 ms
+   #47002 4-handed mtt ICM N 715 nodes 15: budget run 50 it 28 ms 0.05% pot | to 0.2%: 50 it 10 ms (target, 0.05%) | node gain 33% of the bound, average gap 0.07% pot, own combo 0.01% | Check +0.69@0% Bet 9.7bb (33%) +4.75@42% All-in 11.1bb +4.75@58%
+   #47005 4-handed mtt ICM N 702 nodes 27: budget run 75 it 51 ms 0.17% pot | to 0.2%: 75 it 33 ms (target, 0.17%) | node gain 20% of the bound, average gap 0.09% pot, own combo 0.00% | Check +5.57@100% Bet 9.7bb (33%) +4.26@0% Bet 14.7bb (50%) +4.07@0% All-in 20.1bb +3.03@0%
+   #47006 4-handed mtt ICM N 840 nodes 15: budget run 25 it 55 ms 0.05% pot | to 0.2%: 25 it 5 ms (target, 0.05%) | node gain 35% of the bound, average gap 0.07% pot, own combo 0.17% | Check +16.86@0% Bet 8.9bb (33%) +17.15@40% All-in 10.5bb +17.19@60%
+   #47007 4-handed mtt ICM N 719 nodes 21: budget run 50 it 40 ms 0.07% pot | to 0.2%: 50 it 17 ms (target, 0.07%) | node gain 4% of the bound, average gap 0.01% pot, own combo 0.00% | Fold +0.00@0% Call all-in 11.9bb +4.68@100%
+   #47010 4-handed mtt ICM N 576 nodes 3 (rerooted): budget run 25 it 29 ms 0.00% pot | to 0.2%: 25 it 2 ms (target, 0.00%) | node gain 0% of the bound, average gap 0.00% pot, own combo 0.00% | Fold +0.00@0% Call all-in 20.1bb +32.27@100%
+   #47012 4-handed mtt ICM N 672 nodes 9: budget run 25 it 15 ms 0.08% pot | to 0.2%: 25 it 4 ms (target, 0.08%) | node gain 12% of the bound, average gap 0.05% pot, own combo 0.13% | Check +7.21@43% All-in 6.2bb +7.26@57%
+   #47015 4-handed mtt ICM N 757 nodes 9: budget run 25 it 18 ms 0.11% pot | to 0.2%: 25 it 5 ms (target, 0.11%) | node gain 22% of the bound, average gap 0.10% pot, own combo 3.88% | Check +0.00@9% All-in 6.2bb +1.05@91%
+   #47016 4-handed mtt ICM N 739 nodes 21: budget run 50 it 41 ms 0.19% pot | to 0.2%: 50 it 19 ms (target, 0.19%) | node gain 0% of the bound, average gap 1.78% pot, own combo 0.00% | Fold +0.00@100% Call 13.1bb -12.98@0%
+PASS 2 ICM 4-handed bubble: 8/8 heads-up rivers solved by the river solver; no NaN, frequencies sum to 1, fold = 0.00bb in 8/8
+PASS 2 ICM 4-handed bubble: spec target <0.2% pot in <60 ms: 8/8 spots; time to 0.2% median 10 ms, p95 33 ms, max 33 ms; iterations median 50
+PASS 2 ICM 4-handed bubble: every spot reaches 0.2% pot given time (8/8)
+PASS 2 ICM 4-handed bubble: best-response consistency after the deep solve: at the hero's node the range gains at most 35% of what the exploitability allows (want ≤ 100%); average gap per hand ≤ 1.78% pot; valuesAt and nodeValues agree in 8/8
+   ICM 4-handed bubble at the shipped budget (120 ms + lock): exploitability median 0.08%, p95 0.19%, max 0.19% pot; evaluate() median 40 ms, p95 55 ms
+
+== 3. Stops on powers of 4 and on the clock ==
+PASS 3 chip #31000 2-handed cash: stop at 1 iteration: 1 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 37.62% pot
+PASS 3 chip #31000 2-handed cash: stop at 4 iterations: 4 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 41.19% pot
+PASS 3 chip #31000 2-handed cash: stop at 16 iterations: 16 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 3.31% pot
+PASS 3 chip #31000 2-handed cash: stop at 64 iterations: 64 run, every combo's strategy sums to 1 (worst error 3.3e-16), 0 bad values, exploitability 0.14% pot
+PASS 3 chip #31000 2-handed cash: stop at 256 iterations: 256 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 0.01% pot
+PASS 3 chip: exploitability falls with iterations: 37.62% → 41.19% → 3.31% → 0.14% → 0.01%
+PASS 3 chip: 0 ms budget stops after 1 iteration(s) (time) with normalised strategies (worst 2.2e-16)
+PASS 3 chip: 5 ms budget stops after 1 iteration(s) (time) with normalised strategies (worst 2.2e-16)
+PASS 3 ICM #47002 4-handed mtt ICM: stop at 1 iteration: 1 run, every combo's strategy sums to 1 (worst error 1.1e-16), 0 bad values, exploitability 12.62% pot
+PASS 3 ICM #47002 4-handed mtt ICM: stop at 4 iterations: 4 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 3.51% pot
+PASS 3 ICM #47002 4-handed mtt ICM: stop at 16 iterations: 16 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 3.37% pot
+PASS 3 ICM #47002 4-handed mtt ICM: stop at 64 iterations: 64 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 0.12% pot
+PASS 3 ICM #47002 4-handed mtt ICM: stop at 256 iterations: 256 run, every combo's strategy sums to 1 (worst error 2.2e-16), 0 bad values, exploitability 0.01% pot
+PASS 3 ICM: exploitability falls with iterations: 12.62% → 3.51% → 3.37% → 0.12% → 0.01%
+PASS 3 ICM: 0 ms budget stops after 1 iteration(s) (time) with normalised strategies (worst 1.1e-16)
+PASS 3 ICM: 5 ms budget stops after 9 iteration(s) (time) with normalised strategies (worst 2.2e-16)
+
+== 4. evaluate() ==
+PASS 4 #31000 2-handed cash: the grade's mix line: "67% All-in 26.5bb / 32% Bet 20.3bb (75%)" (99% shown; options under 1% are left out)
+PASS 4 custom size Bet 13.9bb (51%): re-solved with it on the tree (River CFR), its row +5.18bb @0.0%, all 6 rows valid, frequencies sum to 1.000000
+PASS 4 3+ way rivers stay on the lookahead: 3 players → Lookahead; 4 players → Lookahead; 6 players → Lookahead
+PASS 4 heads-up 10bb preflop: Push/fold CFR, mix "100% All-in 10bb"
+
+== 5. Nodelocking a calling station ==
+   #61000 2-handed cash OOP: air (equity < 15%) bets 100.0% → 74.1% against the station; thin value (50-75%) bets 45.6% → 44.5%; lock solve 25 it, 0.01% pot
+   #61001 2-handed cash OOP: air (equity < 15%) bets 4.8% → 0.0% against the station; thin value (50-75%) bets 2.0% → 11.0%; lock solve 25 it, 0.00% pot
+   #61002 2-handed cash OOP: air (equity < 15%) bets 100.0% → 3.7% against the station; thin value (50-75%) bets 43.7% → 36.1%; lock solve 25 it, 0.01% pot
+   #61003 2-handed cash OOP: air (equity < 15%) bets 30.8% → 0.0% against the station; thin value (50-75%) bets 84.4% → 50.4%; lock solve 25 it, 0.00% pot
+   #61004 2-handed cash OOP: air (equity < 15%) bets 0.0% → 0.0% against the station; thin value (50-75%) bets 0.0% → 46.5%; lock solve 25 it, 0.00% pot
+   #61005 2-handed cash OOP: air (equity < 15%) bets 0.0% → 0.0% against the station; thin value (50-75%) bets 0.0% → 100.0%; lock solve 25 it, 0.00% pot
+PASS 5 pure bluffs drop against a station: air bets 38.3% in equilibrium → 4.9% locked (6 spots)
+PASS 5 thinner value against a station: hands with 50-75% equity bet 35.7% → 45.1%
+
+== 6. Push/fold ==
+PASS 6 10bb heads-up chip EV: small blind pushes 57.4% (want 55-65%), big blind calls 35.7% (want 35-42%), exploitability 0.0011bb (want < 0.005), 10 iterations
+PASS 6 solve time 1.90 ms median of 5 (want < 5 ms); one-off table setup (PAIR_CNT, equity table) 8 ms per session
+PASS 6 3bb: push 78.7%, call 93.3%, 0.0003bb, 1.62 ms
+PASS 6 6bb: push 66.6%, call 52.6%, 0.0009bb, 1.14 ms
+PASS 6 15bb: push 45.1%, call 26.7%, 0.0013bb, 1.57 ms
+PASS 6 bots: the small blind's policy at 10bb is the solved push range (largest difference 2.9e-8), shoving to 10bb
+PASS 6 range reads: after the shove every pushing class keeps at least 154x the weight of any folding class
+PASS 6 grade: K7o facing the shove: Push/fold CFR, call +0.55bb at the solver's 100.0% (solved 100.0%), fold 0
+PASS 6 ICM bubble (4 left, 3 paid, 10bb each): big blind calls 18.8% vs 55.2% chip EV; small blind pushes 100.0% vs 72.8%; exploitability 0.0000bb, 10 iterations
+PASS 6 ICM solve time 4.47 ms median of 5 (want < 5 ms); the first ICM solve in a session 7.14 ms (compiling the ICM path)
+PASS 6 fade into the regular policy: solved weight 1 / 0.5 / 0 at 15 / 20 / 25bb
+
+== 7. Preflop table ==
+PASS 7 encoding: 338 bytes per node (452 base64 characters), worst error on random 3-action shares 0.00256 (want ≤ 2/3 of a 1/250 step = 0.00267), fold + call never over 250
+PASS 7 shipped table: 80 nodes valid; 80 baseline nodes (heads-up push / call, 4 formats x 10 depths) match fresh push/fold solves within 0.00200 (want ≤ 1/500)
+PASS 7 lookup: exact at 10bb, 9bb half-way between 8 and 10 (largest deviation 3.0e-8), null at 40bb, at 1.5bb and for a spot with no chart
+PASS 7 keys: first in mtt+ante|2|BTN|rfi at 9bb (the big blind paid a 1bb ante), facing the shove mtt+ante|2|BB|vsJam@BTN
+PASS 7 fallback: CO first in at 100bb has no chart, so the bots play prePolicy unchanged (difference 0)
+PASS 7 import: the copy: 82 nodes (2 imported)
+PASS 7 imported chart in play: CO first in at 100bb follows it (largest difference 0.0000), raising to prePolicy's 2.5bb
+PASS 7 75bb interpolates the 50bb (JSON, mixed percent / fraction rows: error 0.0000) and 100bb charts (deviation 3.0e-8)
+PASS 7 bots follow the chart: AA raises 40/40, T2o folds 40/40
+PASS 7 a styled player (station) keeps its own read under "vs. Table"; balanced play uses the chart
+PASS 7 rebuild keeps the 2 imported charts; --drop-imports leaves 0
+PASS 7 the importer refuses a missing class, a class listed twice, a position that does not exist, shares not summing to 1, an unknown hand, a bad situation, a missing column, broken JSON, the big blind first in
+PASS 7 a refused import leaves the table file untouched
+
+61 passed, 1 failed (14.5s)
+Failures:
+  - 2 chip EV: spec target <0.2% pot in <60 ms: 3/12 spots; time to 0.2% median 274 ms, p95 854 ms, max 854 ms; iterations median 125

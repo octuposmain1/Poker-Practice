@@ -1,0 +1,64 @@
+
+== 1. Bundles and fallback ==
+PASS 1 pkg-st loads in Node (215 KB): features "simd128"
+PASS 1 pkg-mt (346 KB): imports a shared memory (flags 3, max 16384 pages = 1024 MB), uses atomics, exports initThreadPool, ships its worker helper
+PASS 1 no bundle and no cross-origin isolation: status not ready ("mt: not cross-origin isolated; st: A dynamic import callback was not specified."), the river solver runs in JS (engine js, same exploitability as a JS solve)
+PASS 1 worker.js loads wasm_solver.js and reports the WebAssembly status ({ type: 'wasm' })
+PASS 1 wasmUse(null) unloads (engine js), wasmUse(module) loads (engine wasm-st)
+
+== 2. River parity: river_cfr.js and WebAssembly, same iterations ==
+   #31000 2-handed cash N 1081: 8 it, exploitability 9.732% vs 9.731% (rel Δ 3.5e-6), max |Δstrategy| 3.7e-5, max |ΔEV| 6.8e-5bb, 7.7 ms JS / 2.3 ms wasm-st
+   #31001 6-handed cash N 739: 8 it, exploitability 14.136% vs 14.135% (rel Δ 6.6e-5), max |Δstrategy| 3.8e-4, max |ΔEV| 2.4e-3bb, 19.4 ms JS / 6.3 ms wasm-st
+   #31002 2-handed cash N 1081: 8 it, exploitability 32.336% vs 32.335% (rel Δ 1.2e-6), max |Δstrategy| 7.0e-4, max |ΔEV| 1.1e-2bb, 36.8 ms JS / 8.7 ms wasm-st
+   #31003 6-handed cash N 688: 8 it, exploitability 5.405% vs 5.405% (rel Δ 2.1e-6), max |Δstrategy| 4.3e-6, max |ΔEV| 3.4e-5bb, 6.3 ms JS / 2.0 ms wasm-st
+   #31004 2-handed cash N 1081: 8 it, exploitability 17.516% vs 17.517% (rel Δ 2.8e-5), max |Δstrategy| 1.7e-3, max |ΔEV| 1.5e-3bb, 21.4 ms JS / 6.2 ms wasm-st
+   #31005 6-handed cash N 649: 8 it, exploitability 35.252% vs 35.252% (rel Δ 2.8e-6), max |Δstrategy| 8.6e-4, max |ΔEV| 4.0e-3bb, 13.3 ms JS / 6.4 ms wasm-st
+   #47002 4-handed mtt ICM N 715: 8 it, exploitability 1.802% vs 1.802% (rel Δ 6.7e-6), max |Δstrategy| 3.2e-5, max |ΔEV| 5.8e-5bb, 2.2 ms JS / 0.9 ms wasm-st
+   #47005 4-handed mtt ICM N 702: 8 it, exploitability 8.358% vs 8.358% (rel Δ 4.5e-6), max |Δstrategy| 3.9e-5, max |ΔEV| 7.1e-5bb, 3.8 ms JS / 1.3 ms wasm-st
+   #47006 4-handed mtt ICM N 840: 8 it, exploitability 1.774% vs 1.774% (rel Δ 1.9e-7), max |Δstrategy| 5.3e-6, max |ΔEV| 6.6e-6bb, 2.3 ms JS / 1.1 ms wasm-st
+PASS 2 every solve ran in WebAssembly (18 solves)
+PASS 2 9 spots (6 chip EV, 3 ICM) after 1 and 8 iterations: exploitability within 6.6e-5 relative (want < 1e-3), strategies within 1.7e-3 (want < 1e-2)
+PASS 2 every hand's action values at the hero's node: max |ΔEV| 0.0106bb (want < 0.02bb)
+
+== 3. River convergence: both to 0.2% pot ==
+   #31000 2-handed cash N 1081: JS 50 it 43 ms 0.189% | wasm 50 it 11.5 ms 0.189%, re-measured in JS 0.189% (rel Δ 4.4e-5) | range value Δ 0.0000bb, played actions max |ΔEV| 0.0001bb
+   #31001 6-handed cash N 739: JS 150 it 187 ms 0.152% | wasm 150 it 38.4 ms 0.158%, re-measured in JS 0.158% (rel Δ 1.8e-5) | range value Δ 0.0002bb, played actions max |ΔEV| 0.0960bb
+   #31002 2-handed cash N 1081: JS 225 it 522 ms 0.170% | wasm 200 it 85.1 ms 0.197%, re-measured in JS 0.197% (rel Δ 1.6e-5) | range value Δ 0.0035bb, played actions max |ΔEV| 0.2334bb
+   #31003 6-handed cash N 688: JS 50 it 18 ms 0.122% | wasm 50 it 4.4 ms 0.122%, re-measured in JS 0.122% (rel Δ 1.4e-5) | range value Δ 0.0000bb, played actions max |ΔEV| 0.0000bb
+   #31004 2-handed cash N 1081: JS 125 it 266 ms 0.198% | wasm 125 it 42.6 ms 0.193%, re-measured in JS 0.193% (rel Δ 7.8e-6) | range value Δ 0.0001bb, played actions max |ΔEV| 0.0831bb
+   #31005 6-handed cash N 649: JS 225 it 291 ms 0.198% | wasm 225 it 79.7 ms 0.191%, re-measured in JS 0.191% (rel Δ 1.7e-6) | range value Δ 0.0017bb, played actions max |ΔEV| 0.2280bb
+   #47002 4-handed mtt ICM N 715: JS 50 it 16 ms 0.050% | wasm 50 it 2.9 ms 0.050%, re-measured in JS 0.050% (rel Δ 2.2e-5) | range value Δ 0.0000bb, played actions max |ΔEV| 0.0001bb
+   #47005 4-handed mtt ICM N 702: JS 75 it 35 ms 0.172% | wasm 75 it 12.3 ms 0.172%, re-measured in JS 0.172% (rel Δ 6.1e-6) | range value Δ 0.0000bb, played actions max |ΔEV| 0.0002bb
+   #47006 4-handed mtt ICM N 840: JS 25 it 9 ms 0.055% | wasm 25 it 3.2 ms 0.055%, re-measured in JS 0.055% (rel Δ 4.0e-5) | range value Δ 0.0000bb, played actions max |ΔEV| 0.0000bb
+PASS 3 both reach 0.2% pot on every spot: JS max 0.198%, WebAssembly max 0.197%
+PASS 3 the JS reference re-measures the WebAssembly strategies: max 0.197% pot, within 4.4e-5 of the solver's own measurement
+PASS 3 range value at the hero's node, JS against WebAssembly: max |Δ| 0.0035bb (want < 0.02bb)
+   two different ε-equilibria: a single hand's played-action value differs by up to 0.2334bb (each within its own solve's exploitability)
+   time to 0.2% pot, WebAssembly single-threaded: median 12.3 ms, max 85.1 ms, 7/9 under 60 ms; per iteration 4.1× faster than JS (median)
+
+== 4. Turn parity: exact turn→river solve and the JS reference, same iterations ==
+   #52000 2-handed cash N 1128, 240 nodes, river cards solved 48/48 (symmetry 1): 1 it: exploitability rel Δ 6.1e-7, max |ΔEV| 0.0000bb (hands that never reach the node 0.0000bb) | 3 it: exploitability 69.716% vs 69.717% (rel Δ 1.7e-5) | 8 it: 25.273% vs 25.213% (rel Δ 2.4e-3); JS reference 1.4 s for iterations 2–3
+      after 3 it, hand by hand: max |Δstrategy| 1.1e-4, max |ΔEV| 0.0253bb; the reference with f32 regrets against itself 3.1e-7, 0.0000bb; hands that never reach the node 1.8e-6, 0.0020bb
+   #52001 6-handed cash N 1128, 396 nodes, river cards solved 35/48 (symmetry 2): 1 it: exploitability rel Δ 7.8e-8, max |ΔEV| 0.0001bb (hands that never reach the node 0.0000bb) | 3 it: exploitability 251.552% vs 251.659% (rel Δ 4.3e-4) | 8 it: 55.329% vs 55.298% (rel Δ 5.5e-4); JS reference 2.6 s for iterations 2–3
+      after 3 it, hand by hand: max |Δstrategy| 2.9e-2, max |ΔEV| 0.1713bb; the reference with f32 regrets against itself 2.0e-2, 0.0582bb; hands that never reach the node 1.4e-1, 0.0000bb
+   #52004 4-handed mtt ICM N 1128, 240 nodes, river cards solved 48/48 (symmetry 1): 1 it: exploitability rel Δ 1.7e-7, max |ΔEV| 0.0000bb (hands that never reach the node 0.0000bb) | 3 it: exploitability 82.748% vs 82.749% (rel Δ 1.1e-5) | 8 it: 29.785% vs 29.879% (rel Δ 3.1e-3); JS reference 1.1 s for iterations 2–3
+      after 3 it, hand by hand: max |Δstrategy| 1.9e-3, max |ΔEV| 0.0043bb; the reference with f32 regrets against itself 3.1e-7, 0.0032bb; hands that never reach the node 2.7e-3, 0.0000bb
+PASS 4 3 real turn spots (2 chip EV, 1 ICM) after 1 iteration: every hand that reaches the hero's node within 0.0001bb on every action (want < 0.02bb); exploitability within 6.1e-7 relative (want < 1e-4)
+PASS 4 the same after 3 and 8 iterations: exploitability within 4.3e-4 relative (want < 1e-3) and 3.1e-3 (want < 1e-2); hand by hand max |ΔEV| 0.1713bb after 3 (shown above, against the solvers' own rounding spread)
+PASS 4 suit isomorphism on #52001 6-handed cash: 35 river cards solved instead of 48 (group of 2), 317 ms against 434 ms for 3 iterations; after 1 iteration every hand that reaches the node within 0.0000bb (want < 0.001bb), exploitability within 1.2e-9 relative (want < 1e-5); after 3, exploitability within 2.8e-5 (want < 1e-4), hand by hand 3.7e-2 strategy, 0.1930bb (summing order alone; solver-wasm/tests/native.rs compares them converged)
+
+== 5. Turn convergence and timing ==
+   narrow chip EV (A♥ … ranges, 1 size): N 365: JS reference 100 it to 0.194% in 8.3 s | WebAssembly 100 it to 0.195% in 672 ms | range value Δ 0.0000bb, played actions max |ΔEV| 0.0074bb
+   #52006 4-handed mtt ICM (short stacks): N 1128: JS reference 50 it to 0.056% in 3.6 s | WebAssembly 50 it to 0.056% in 541 ms | range value Δ 0.0000bb, played actions max |ΔEV| 0.0012bb
+   #52000 2-handed cash (shipped trees): N 1128: JS reference 175 it to 0.160% in 119.3 s | WebAssembly 125 it to 0.171% in 8529 ms | range value Δ 0.0027bb, played actions max |ΔEV| 0.2377bb
+PASS 5 the exact turn solve and the JS reference reach 0.2% pot: 0.195% in 100 it / 0.194% in 100 it, 0.056% in 50 it / 0.056% in 50 it, 0.171% in 125 it / 0.160% in 175 it
+PASS 5 range values at the root, WebAssembly against the reference: max |Δ| 0.0027bb (want < 0.02bb)
+   exact turn #52006 4-handed mtt ICM: N 1128, 36 nodes, 48 river cards: 50 it to 0.056% pot in 0.48 s single-threaded, 23 MB
+   exact turn #52004 4-handed mtt ICM: N 1128, 240 nodes, 48 river cards: 125 it to 0.189% pot in 8.28 s single-threaded, 202 MB
+   exact turn #52000 2-handed cash: N 1128, 240 nodes, 48 river cards: 125 it to 0.171% pot in 8.72 s single-threaded, 202 MB
+PASS 5 exact turn solves on 3 real spots reach 0.2% pot: 0.5 s, 8.3 s, 8.7 s single-threaded (pkg-mt in the browser: docs/phase5/README.md)
+
+== 6. Determinism ==
+PASS 6 the same river solve twice: identical exploitability (0.6278198145632521) and strategies
+
+18 passed, 0 failed (223.3s)

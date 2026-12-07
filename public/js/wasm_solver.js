@@ -1,0 +1,297 @@
+/* The WebAssembly solver (solver-wasm/, built into pkg-st/ and pkg-mt/): loading with fallback, and the glue that runs
+   the solvers' iterations in it. Works in browsers, in the engine worker and in Node (tests hand it a module).
+
+   PT.wasmLoad({ base, mt, threads })  → Promise<status>. Loads pkg-mt/ (multi-threaded) when the page is cross-origin
+                                     isolated and SharedArrayBuffer exists, else pkg-st/; a bundle that fails to load
+                                     falls through to the next, and without either the pure-JS solvers stay in use.
+                                     base: URL of the folder holding pkg-st/ and pkg-mt/. threads: pkg-mt's pool size
+                                     (default: hardware threads − 2, at most 6; more stops paying off on rivers).
+   PT.wasmWarm()                     a short river solve, so the first real one runs on fully compiled code and a
+                                     started thread pool → its time in ms, or null with no module loaded
+   PT.wasmUse(mod, kind, threads)    use an already-initialised module (Node tests); null goes back to the JS solvers
+   PT.wasmStatus()                   → { ready, kind ('st' | 'mt'), threads, features, error, ms (load time) }
+   PT.wasmRiver(spec, R)             riverSolve's hook: runs the DCFR loop of a river solve in WebAssembly with
+                                     riverSolve's stopping rules and keep-best, and writes each decision node's average
+                                     strategy back into R.dec; null when no module is loaded or the spot is not
+                                     supported (the JS loop then runs). spec.engine 'js' keeps a solve in JS.
+   PT.wasmTurnGame(spec)             the flat two-street game of a turn spot (below), for the solver and for tests
+   PT.wasmTurnSpec(G, h, asm, sizes) a heads-up turn decision's spot (as riverSpec, river_cfr.js, makes a river's):
+                                     the ranges as the turn began, every combo, the trees of TURN_TREES
+   PT.wasmTurn(spec)                 → an exact turn solve (the turn's betting, every river card, the river's betting),
+                                     or null with no module loaded. The caller frees it: sol.free().
+
+   Turn spots. spec: { combos: { a, b }, w: [w0, w1], P0, eff, board (the four turn cards), tree (the turn's betting,
+   as PT.riverTree takes it: line, extra, exactEnd, start included), riverTree (the river's betting; default: the
+   turn's sizes), pay (c0, c1, outcome) → [pay0, pay1] as riverSolve takes it, with c0 / c1 the chips put in since
+   the turn began, iso (true: merge suit-isomorphic river cards, exactly), compressed (false: 16-bit storage),
+   maxIter (1000), maxMs (2000), target (0.002 of P0), checkEvery (25), minIter (0), keepBest (true) }.
+   Where the turn's betting ends without a fold the river is dealt (a chance node: every card that can come, each
+   pair of hands seeing the 44 their cards and the board leave); after an all-in it goes straight to the showdown.
+   The solution: { iters, bestAt, ms, expl, exploitPct, stop, engine, N, nodes, decisions, sumPairs, hands, dealt,
+   solved, symmetry, memory, storage, tree (the turn's nodes: type 0 decision, 1 fold, 3 river dealt), nodeAt(line),
+   strategyAt(id), reachAt(id), nodeValues(id), free() }; nodeValues as riverSolve's (values in chips relative to the
+   start of the turn, or the pay units), from the solver while it is not freed.
+
+   The WebAssembly solve is the same algorithm as river_cfr.js (tree, schedule, update order, exploitability) in f32
+   with SIMD; tests/t_wasm.js checks the two against each other. */
+(function (G0) {
+'use strict';
+const PT = G0.PT || (G0.PT = {});
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const W = { mod: null, kind: null, threads: 1, features: '', error: null, loading: null, ms: null, lastError: null };
+
+function status() {
+  return { ready: !!W.mod, kind: W.kind, threads: W.threads, features: W.features, error: W.error, ms: W.ms, lastError: W.lastError };
+}
+function use(mod, kind, threads) {
+  if (!mod) { Object.assign(W, { mod: null, kind: null, threads: 1, features: '' }); return status(); } // unload: JS solvers
+  W.mod = mod; W.kind = kind || 'st'; W.threads = threads || 1;
+  W.features = typeof mod.features === 'function' ? mod.features() : '';
+  W.error = null;
+  return status();
+}
+/* pkg-mt needs cross-origin isolation (COOP/COEP headers) for SharedArrayBuffer; its thread pool starts module
+   workers (wasm-bindgen-rayon), so a browser without nested module workers falls back to pkg-st */
+function load(opt) {
+  if (W.loading) return W.loading;
+  opt = opt || {};
+  W.loading = (async () => {
+    const t0 = now(), errs = [];
+    const isolated = !!(G0.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined');
+    const kinds = isolated && opt.mt !== false ? ['mt', 'st'] : ['st'];
+    if (!isolated && opt.mt !== false) errs.push('mt: not cross-origin isolated');
+    for (const kind of kinds) {
+      try {
+        const mod = await import(new URL(`pkg-${kind}/solver_wasm.js`, opt.base).href);
+        await mod.default();
+        let threads = 1;
+        if (kind === 'mt') {
+          const hc = (G0.navigator && G0.navigator.hardwareConcurrency) || 4;
+          threads = Math.max(1, Math.min(opt.threads || Math.min(6, hc - 2), hc));
+          await mod.initThreadPool(threads);
+        }
+        use(mod, kind, threads);
+        if (errs.length) W.error = errs.join('; ');
+        W.ms = now() - t0;
+        return status();
+      } catch (e) { errs.push(kind + ': ' + ((e && e.message) || e)); }
+    }
+    W.error = errs.join('; '); W.ms = now() - t0;
+    return status();
+  })();
+  return W.loading;
+}
+
+/* ---------- the flat game ---------- */
+/* river_cfr.js nodes → [kind, player, first child, child count] per node, the children, and six payoffs per node
+   (fold: value to OOP, to IP; showdown: the river solver's sv layout) */
+function flatTree(nodes) {
+  const n = nodes.length, F = new Int32Array(4 * n), pay = new Float64Array(6 * n), kids = [];
+  for (let x = 0; x < n; x++) {
+    const nd = nodes[x];
+    if (nd.type === 0) { F[4 * x] = 0; F[4 * x + 1] = nd.p; F[4 * x + 2] = kids.length; F[4 * x + 3] = nd.kids.length; for (const c of nd.kids) kids.push(c); }
+    else if (nd.type === 1) { F[4 * x] = 1; F[4 * x + 1] = nd.p; pay[6 * x] = nd.fv[0]; pay[6 * x + 1] = nd.fv[1]; }
+    else if (nd.type === 2) { F[4 * x] = 2; pay.set(nd.sv, 6 * x); }
+    else { F[4 * x] = 3; F[4 * x + 2] = kids.length; F[4 * x + 3] = 1; kids.push(nd.kids[0]); }
+  }
+  return { nodes: F, kids: Int32Array.from(kids), pay };
+}
+/* A five-card board for a river solve: the spot's own, or (for games on made-up cards, like the clairvoyance test)
+   any five cards no hand uses; null if there are none */
+function riverBoard(spec, ca, cb) {
+  const used = new Uint8Array(52);
+  for (let i = 0; i < ca.length; i++) { if (ca[i] >= 52 || cb[i] >= 52) return null; used[ca[i]] = 1; used[cb[i]] = 1; }
+  if (spec.board && spec.board.length === 5 && spec.board.every(c => !used[c])) return Uint8Array.from(spec.board);
+  const b = [];
+  for (let c = 0; c < 52 && b.length < 5; c++) if (!used[c]) b.push(c);
+  return b.length === 5 ? Uint8Array.from(b) : null;
+}
+/* riverSolve's loop with the module doing the iterations: the same checks, clock and keep-best (river_cfr.js).
+   Iterations run in chunks up to the next check (one call into the module, and one wake-up of its thread pool, per
+   chunk); once an iteration's time is known a chunk is also cut short where riverSolve's clock rule would stop, so
+   the time budget is kept as in JS. */
+function runLoop(S, o) {
+  const { maxIter, maxMs, target, every, minIter, keepBest, t0 } = o;
+  let t = 0, expl = Infinity, stop = 'iterations', tExpl = 0, checkedAt = -1, best = Infinity, bestAt = 0, snapped = false, tIt = 0;
+  while (t < maxIter) {
+    let n = Math.min((Math.floor(t / every) + 1) * every, maxIter) - t;
+    if (!tIt) n = Math.min(n, 2); // measure first
+    else {
+      const room = Math.floor((maxMs - (now() - t0) - (tExpl || 2 * tIt)) / tIt);
+      n = Math.min(n, Math.max(1, minIter - t, room));
+    }
+    const ti = now(); S.iterate(n); tIt = (now() - ti) / n;
+    t += n;
+    if (t % every === 0 || t === maxIter) {
+      if (t >= minIter) {
+        const te = now(); expl = S.exploitability(); tExpl = now() - te; checkedAt = t;
+        if (expl <= target) { stop = 'target'; break; }
+        if (keepBest && expl < best) { best = expl; bestAt = t; S.snapshot(); snapped = true; }
+      }
+    }
+    if (t >= minIter && t < maxIter && now() - t0 + tIt + (checkedAt === t ? 0 : tExpl || 2 * tIt) > maxMs) { stop = 'time'; break; }
+  }
+  if (checkedAt !== t) expl = S.exploitability();
+  if (snapped && best < expl) { S.restore(); expl = best; } else bestAt = t;
+  return { iters: t, expl, stop, bestAt };
+}
+/* R: riverSolve's internals { nodes, dec, N, ca, cb, sc, W0, lock, maxIter, maxMs, target, every, minIter, keepBest, t0 } */
+function river(spec, R) {
+  if (!W.mod) return null;
+  const board = riverBoard(spec, R.ca, R.cb);
+  if (!board) return null;
+  const N = R.N, T = flatTree(R.nodes), cards = new Uint8Array(2 * N);
+  for (let i = 0; i < N; i++) { cards[2 * i] = R.ca[i]; cards[2 * i + 1] = R.cb[i]; }
+  let lp = -1, lockArr = new Float64Array(0);
+  if (R.lock) {
+    lp = R.lock.player;
+    const parts = R.dec.filter(nd => nd.p === lp).map(nd => nd.lock);
+    lockArr = new Float64Array(parts.reduce((s, x) => s + x.length, 0));
+    let o = 0; for (const x of parts) { lockArr.set(x, o); o += x.length; }
+  }
+  let S;
+  try { S = new W.mod.Solver(T.nodes, T.kids, T.pay, cards, Int32Array.from(R.sc), Float64Array.from(R.W0[0]), Float64Array.from(R.W0[1]), board, false, false, lp, lockArr); }
+  catch (e) { W.lastError = (e && e.message) || String(e); return null; }
+  try {
+    const res = runLoop(S, R);
+    const avg = S.average();
+    let o = 0;
+    for (const nd of R.dec) { const len = nd.k * N; nd.avg.set(avg.subarray(o, o + len)); o += len; }
+    res.engine = 'wasm-' + W.kind;
+    res.memory = S.memory_bytes();
+    return res;
+  } finally { S.free(); }
+}
+
+/* Every hand on a fixed dry board, a bet-raise-all-in tree, 40 iterations */
+function warm() {
+  if (!W.mod || typeof PT.riverSolve !== 'function' || typeof PT.eval2b !== 'function') return null;
+  const board = [12 * 4, 11 * 4 + 1, 5 * 4 + 2, 2 * 4 + 3, 0], used = new Set(board), a = [], b = [], score = [];
+  for (let x = 0; x < 52; x++) for (let y = x + 1; y < 52; y++) if (!used.has(x) && !used.has(y)) { a.push(x); b.push(y); score.push(PT.eval2b(x, y, board)); }
+  const w = a.map(() => 1), t0 = now();
+  PT.riverSolve({ combos: { a, b, score }, w: [w, w], P0: 10, eff: 40, board, tree: { bets: [0.66], raises: [3], allIn: true, maxRaises: 2 },
+    maxIter: 40, maxMs: 1e9, target: 0, keepBest: false });
+  return now() - t0;
+}
+
+/* ---------- turn games ---------- */
+const isAgg = k => k === 'bet' || k === 'raise';
+const sameAct = (x, a) => (isAgg(x.kind) && isAgg(a.kind) ? Math.round(x.to) === a.to : x.kind === a.kind);
+function turnGame(spec) {
+  const P0 = spec.P0, eff = Math.max(0, spec.eff), pay = spec.pay || null, T = spec.tree || {};
+  const rOpt = spec.riverTree || { bets: T.bets, raises: T.raises, allIn: T.allIn, maxRaises: T.maxRaises };
+  for (const k of Object.keys(rOpt)) if (rOpt[k] === undefined) delete rOpt[k];
+  // c0 / c1: chips put in since the turn began
+  const foldPay = (p, c0, c1) => Float64Array.from(pay ? pay(c0, c1, 'f' + p) : p === 0 ? [-c0, P0 + c0] : [P0 + c1, -c1]);
+  const sdPay = (c0, c1) => {
+    let w0, w1, tt;
+    if (pay) { w0 = pay(c0, c1, 'w0'); w1 = pay(c0, c1, 'w1'); tt = pay(c0, c1, 't'); }
+    else { const x = c0; w0 = [P0 + x, -x]; w1 = [-x, P0 + x]; tt = [P0 / 2, P0 / 2]; }
+    return Float64Array.from([w0[0], w1[0], tt[0], w1[1], w0[1], tt[1]]);
+  };
+  // the turn's nodes keep riverTree's ids; a showdown there (the betting closed) becomes the river's chance node
+  const turn = PT.riverTree(P0, eff, spec.tree);
+  const nodes = turn.map(nd => ({ type: nd.type === 2 ? 3 : nd.type, p: nd.p || 0, c0: nd.c0, c1: nd.c1, acts: nd.acts || null, kids: nd.kids ? nd.kids.slice() : [], street: 0 }));
+  for (let x = 0; x < turn.length; x++) {
+    const nd = nodes[x];
+    if (nd.type === 1) nd.pay = foldPay(nd.p, nd.c0, nd.c1);
+    if (nd.type !== 3) continue;
+    const effR = eff - Math.max(nd.c0, nd.c1), base = nodes.length;
+    if (effR <= 0) { nodes.push({ type: 2, p: 0, c0: nd.c0, c1: nd.c1, acts: null, kids: [], street: 1, pay: sdPay(nd.c0, nd.c1) }); nd.kids = [base]; continue; }
+    for (const r of PT.riverTree(P0 + nd.c0 + nd.c1, effR, rOpt)) {
+      const c0 = nd.c0 + r.c0, c1 = nd.c1 + r.c1;
+      nodes.push({ type: r.type, p: r.p || 0, c0, c1, acts: r.acts || null, kids: r.kids ? r.kids.map(k => k + base) : [], street: 1,
+        pay: r.type === 1 ? foldPay(r.p, c0, c1) : r.type === 2 ? sdPay(c0, c1) : null });
+    }
+    nd.kids = [base];
+  }
+  const n = nodes.length, F = new Int32Array(4 * n), P = new Float64Array(6 * n), kids = [];
+  nodes.forEach((nd, x) => {
+    F[4 * x] = nd.type; F[4 * x + 1] = nd.p; F[4 * x + 2] = kids.length; F[4 * x + 3] = nd.kids.length;
+    for (const c of nd.kids) kids.push(c);
+    if (nd.pay) P.set(nd.pay, 6 * x);
+  });
+  return { nodes, turnNodes: turn.length, flat: { nodes: F, kids: Int32Array.from(kids), pay: P }, P0, eff };
+}
+/* The exact turn solve's betting: fewer sizes than a river solve's, since every river card has its own river tree */
+const TURN_TREES = { turn: { bets: [0.33, 0.75], raises: [2.5], allIn: true, maxRaises: 2 }, river: { bets: [0.75], raises: [], allIn: true, maxRaises: 2 } };
+function turnSpec(G, h, asm, sizes) {
+  const S = G.streetStart;
+  if (!S || S.street !== 2 || G.street !== 2 || typeof PT.cfrSpotMoney !== 'function') return null;
+  const M = PT.cfrSpotMoney(G, h, S, false);
+  if (!M) return null;
+  const rng = [(asm === 'act' && S.act[0]) || S.base[0], (asm === 'act' && S.act[1]) || S.base[1]];
+  const dead = new Uint8Array(52); for (const c of G.board) dead[c] = 1;
+  const hh = G.players[h].hand, heroK = hh ? PT.CIDX[hh[0] * 52 + hh[1]] : -1;
+  const mx = rng.map(w => { let m = 0; for (let k = 0; k < PT.NC; k++) if (w[k] > m) m = w[k]; return m; });
+  const keep = [];
+  for (let k = 0; k < PT.NC; k++) { if (dead[PT.CA[k]] || dead[PT.CB[k]]) continue; if (rng[0][k] > mx[0] * 1e-4 || rng[1][k] > mx[1] * 1e-4 || k === heroK) keep.push(k); }
+  const n = keep.length, a = new Uint8Array(n), b = new Uint8Array(n), w0 = new Float64Array(n), w1 = new Float64Array(n);
+  keep.forEach((k, i) => { a[i] = PT.CA[k]; b[i] = PT.CB[k]; w0[i] = rng[0][k] > mx[0] * 1e-4 ? rng[0][k] : 0; w1[i] = rng[1][k] > mx[1] * 1e-4 ? rng[1][k] : 0; });
+  const spec = { combos: { a, b }, w: [w0, w1], P0: M.P0, eff: M.eff, keep, heroIdx: keep.indexOf(heroK), hp: M.hp, seats: M.seats, board: G.board.slice(),
+    tree: Object.assign({}, TURN_TREES.turn, { line: M.line, extra: sizes || [], exactEnd: !!(sizes && sizes.length), start: M.start }), riverTree: Object.assign({}, TURN_TREES.river) };
+  if (M.pay) { spec.pay = M.pay; spec.icm = M.icm; }
+  return spec;
+}
+function turnSolve(spec) {
+  if (!W.mod) return null;
+  const t0 = now();
+  const N = spec.combos.a.length, G = turnGame(spec), cards = new Uint8Array(2 * N);
+  for (let i = 0; i < N; i++) { cards[2 * i] = spec.combos.a[i]; cards[2 * i + 1] = spec.combos.b[i]; }
+  const w0 = Float64Array.from(spec.w[0], x => +x || 0), w1 = Float64Array.from(spec.w[1], x => +x || 0);
+  let S;
+  try { S = new W.mod.Solver(G.flat.nodes, G.flat.kids, G.flat.pay, cards, new Int32Array(0), w0, w1, Uint8Array.from(spec.board), !!spec.compressed, spec.iso !== false, -1, new Float64Array(0)); }
+  catch (e) { W.lastError = (e && e.message) || String(e); throw e; }
+  const P0 = spec.P0;
+  let res;
+  try {
+    res = runLoop(S, { maxIter: spec.maxIter || 1000, maxMs: spec.maxMs == null ? 2000 : spec.maxMs, target: (spec.target == null ? 0.002 : spec.target) * P0,
+      every: spec.checkEvery || 25, minIter: spec.minIter || 0, keepBest: spec.keepBest !== false, t0 });
+  } catch (e) { S.free(); throw e; }
+  const turnNodes = G.nodes.slice(0, G.turnNodes), dec = [], avg = S.average();
+  let o = 0;
+  turnNodes.forEach((nd, id) => { if (nd.type !== 0) return; nd.k = nd.kids.length; nd.avg = Float64Array.from(avg.subarray(o, o + nd.k * N)); o += nd.k * N; dec.push(id); });
+  const ms = now() - t0;
+  function nodeAt(line) {
+    let id = 0;
+    for (const x of line) {
+      const nd = turnNodes[id]; if (!nd || nd.type !== 0) return -1;
+      const j = nd.acts.findIndex(a => sameAct(x, a)); if (j < 0) return -1;
+      id = nd.kids[j];
+    }
+    return id;
+  }
+  function pathTo(id) {
+    const acc = [];
+    (function find(x) { if (x === id) return true; const nd = turnNodes[x]; if (!nd || nd.type !== 0) return false; for (let a = 0; a < nd.k; a++) { acc.push([x, a]); if (find(nd.kids[a])) return true; acc.pop(); } return false; })(0);
+    return acc;
+  }
+  function reachAt(id) {
+    const r = [Float64Array.from(w0), Float64Array.from(w1)];
+    for (const [x, a] of pathTo(id)) { const nd = turnNodes[x], rr = r[nd.p]; for (let i = 0; i < N; i++) rr[i] *= nd.avg[a * N + i]; }
+    return r;
+  }
+  function strategyAt(id) { const nd = turnNodes[id]; return nd && nd.type === 0 ? Float64Array.from(nd.avg) : null; }
+  let alive = true;
+  function nodeValues(id) {
+    const nd = turnNodes[id]; if (!nd || nd.type !== 0) return null;
+    if (!alive) throw new Error('turn solve already freed');
+    const v = S.node_values(id), p = nd.p, r = reachAt(id), ro = r[1 - p], card = new Float64Array(52);
+    let tot = 0; for (let j = 0; j < N; j++) { const x = ro[j]; if (!x) continue; tot += x; card[cards[2 * j]] += x; card[cards[2 * j + 1]] += x; }
+    const mass = new Float64Array(N), vals = new Float64Array(nd.k * N);
+    for (let i = 0; i < N; i++) { const m = tot - card[cards[2 * i]] - card[cards[2 * i + 1]] + ro[i]; mass[i] = m > tot * 1e-12 ? m : 0; }
+    for (let a = 0; a < nd.k; a++) for (let i = 0; i < N; i++) vals[a * N + i] = mass[i] > 0 ? v[a * N + i] / mass[i] : NaN;
+    return { p, acts: nd.acts.map(a => Object.assign({}, a)), vals, strat: strategyAt(id), mass, reach: r[p] };
+  }
+  return {
+    iters: res.iters, bestAt: res.bestAt, ms, expl: res.expl, exploitPct: P0 > 0 ? res.expl / P0 : 0, stop: res.stop, engine: 'wasm-' + W.kind,
+    N, nodes: G.nodes.length, decisions: dec.length, sumPairs: S.sum_pairs(), hands: S.hands(), dealt: S.dealt_cards(), solved: S.solved_cards(),
+    symmetry: S.symmetry(), memory: S.memory_bytes(), storage: S.storage_bytes(),
+    tree: turnNodes.map(nd => ({ type: nd.type, p: nd.p, c0: nd.c0, c1: nd.c1, acts: nd.acts ? nd.acts.map(a => Object.assign({}, a)) : null, kids: nd.type === 0 ? nd.kids.slice() : null })),
+    nodeAt, strategyAt, reachAt, nodeValues,
+    free() { if (alive) { alive = false; S.free(); } }
+  };
+}
+
+Object.assign(PT, { wasmLoad: load, wasmUse: use, wasmStatus: status, wasmRiver: river, wasmWarm: warm, wasmTurnGame: turnGame, wasmTurn: turnSolve, wasmTurnSpec: turnSpec, WASM_TURN_TREES: TURN_TREES, wasmFlatTree: flatTree, wasmRunLoop: runLoop, _wasm: W });
+})(typeof window !== 'undefined' ? window : globalThis);

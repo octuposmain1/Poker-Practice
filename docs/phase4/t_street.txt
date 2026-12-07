@@ -1,0 +1,141 @@
+
+== 1. Leaf and precompute ==
+PASS 1 turn 7dAh2cTh: 28+28 buckets (≤ 126 with the probe), every river card (48), 24748 evaluations, 19 ms
+PASS 1 turn bucket equities and compatible fractions equal a brute-force pair-by-pair count (5 bucket pairs, worst |Δeq| 1.1e-15, |ΔF| 1.3e-15)
+PASS 1 the hero's own combo (the probe) against its opponent's buckets: exact (worst |Δ| 1.1e-16)
+PASS 1 leaf shares are constant-sum: OOP + IP counterfactual values = pot × compatible pairs (worst relative gap 1.2e-15)
+PASS 1 realization factors of 1 give plain equity (worst 0.0e+0 pot), and an all-in leaf is pure equity whatever the factors (worst 0.0e+0 pot)
+PASS 1 flop Jc8dTd: 98 stratified turn+river runouts (2 ring offsets, every card equally often), the same sample on a re-run, the game's random stream untouched; 50 ms
+   bucket 14 (catcher) vs 14 (catcher), 766 combo pairs: sample 0.4985, exact over all 1176 runouts 0.4989
+   bucket 2 (air) vs 26 (value), 650 combo pairs: sample 0.0734, exact over all 1176 runouts 0.0829
+   bucket 26 (value) vs 3 (air), 697 combo pairs: sample 0.8962, exact over all 1176 runouts 0.8853
+PASS 1 flop sample close to exact enumeration of every turn+river pair (3 bucket pairs, worst |Δeq| 0.0109)
+PASS 1 keep-best: capped at 75 iterations, the solve returns its iteration-50 average (1.11% pot, the same strategy as a 50-iteration solve: true); the last average would be 11.07%
+   (0.4s)
+
+== 2. Neural leaf stub (cfvn_leaf.js) ==
+PASS 2 no model by default (available() false); contract (boardFeatures [1,64], pot, effStack, oopBuckets/ipBuckets [1,128]) → (oopCFV, ipCFV [1,128]) float32
+PASS 2 board features for Ah7h2c9h: 4 cards one-hot, street "turn→river", three to a flush, unpaired
+PASS 2 fixed buckets: every live combo in 0..127, blocked combos −1
+PASS 2 the solver runs unchanged on the neural leaf: 3990 model calls, inputs always in contract (0 bad), values finite, exploitability 0.00% pot
+PASS 2 adapter: shares of 0.5 give each player half the pot over the compatible pairs (relative gap 5.1e-16)
+PASS 2 register(model) makes a model available (a model without runSync is refused); register(null) removes it, and the adapter then returns null
+   (0.5s)
+
+== 3. Twenty heads-up flop and turn spots through PT.evaluate (shipped budget) ==
+PASS 3 spots found: 20 (10 flop, 10 turn)
+   #21000 flop cash6   Jc8dTd   hero 6c4d IP  facing a bet                  63 ms 125 it 0.27% | 100% Fold
+        EV Fold +0.00 | Call 4bb -2.32 | Raise to 10bb -2.56 | Raise to 14bb -2.47 | All-in 97bb -4.54
+        weakest 6s3s (8.4% equity): zero-equity bluff over passive solver -32.31% pot (Raise to 10bb), lookahead -76.95% (Raise to 10bb); best bet over passive solver -29.35%, lookahead -60.76%; solver bets it 0.0% | air deviation gain 0.01% pot avg, 0% of the bound
+   #21001 flop cash6   Ad3cTd   hero Ah4d IP  facing a bet                  87 ms 125 it 0.30% | 100% Call 4bb
+        EV Fold +0.00 | Call 4bb +6.31 | Raise to 10bb +5.95 | Raise to 14bb +5.78 | All-in 97bb +1.13
+        weakest 8s5s (10.5% equity): zero-equity bluff over passive solver -27.79% pot (Raise to 10bb), lookahead -36.99% (Raise to 10bb); best bet over passive solver -25.50%, lookahead -26.88%; solver bets it 0.0% | air deviation gain 0.00% pot avg, 0% of the bound
+   #21002 flop cash6   9d7c5h   hero Td7h IP  first in or checked to        57 ms 125 it 0.23% | 40% Bet 3bb (50%) / 36% Bet 4.5bb (75%) / 12% Bet 2bb (33%) / 11% Bet 6bb (100%) / 1% Check
+        EV Check +4.48 | Bet 2bb (33%) +4.53 | Bet 3bb (50%) +4.60 | Bet 4.5bb (75%) +4.60 | Bet 6bb (100%) +4.57 | Bet 9bb (150%) +4.48 | All-in 97bb +2.96
+        weakest Js2s (19.7% equity): zero-equity bluff over passive solver -16.66% pot (Bet 3bb (50%)), lookahead -30.08% (All-in 97bb); best bet over passive solver +1.39%, lookahead -2.92%; solver bets it 52.7% | air deviation gain 0.28% pot avg, 5% of the bound
+   #21100 flop HU      Jd7d3c   hero Kh2s OOP first in or checked to        82 ms 150 it 0.21% | 100% Check
+        EV Check +0.85 | Bet 1.7bb (34%) +0.51 | Bet 2.5bb (50%) +0.44 | Bet 3.8bb (76%) +0.17 | Bet 5bb (100%) -0.04 | Bet 7.5bb (150%) -0.21 | All-in 97.5bb -5.10
+        weakest 5h2h (14.4% equity): zero-equity bluff over passive solver -20.67% pot (Bet 3.8bb (76%)), lookahead -0.97% (Bet 3.8bb (76%)); best bet over passive solver -11.54%, lookahead +9.27%; solver bets it 0.0% | air deviation gain 0.23% pot avg, 6% of the bound
+   #21101 flop HU      5hKhQs   hero TcTs OOP first in or checked to        88 ms 175 it 0.25% | 43% Check / 31% Bet 2.5bb (50%) / 26% Bet 1.7bb (34%)
+        EV Check +2.50 | Bet 1.7bb (34%) +2.48 | Bet 2.5bb (50%) +2.61 | Bet 3.8bb (76%) +2.42 | Bet 5bb (100%) +2.12 | Bet 7.5bb (150%) +1.35 | All-in 97.5bb -3.92
+        weakest 7d2d (14.0% equity): zero-equity bluff over passive solver -10.10% pot (Bet 3.8bb (76%)), lookahead +2.33% (Bet 2.5bb (50%)); best bet over passive solver -4.12%, lookahead +9.20%; solver bets it 0.0% | air deviation gain 0.17% pot avg, 5% of the bound
+   #21102 flop HU      9sTdTc   hero AhKc OOP first in or checked to       101 ms 161 it 0.26% | 44% Bet 1.7bb (34%) / 22% Bet 2.5bb (50%) / 20% Bet 3.8bb (76%) / 8% Check / 6% Bet 5bb (100%)
+        EV Check +2.53 | Bet 1.7bb (34%) +2.71 | Bet 2.5bb (50%) +2.62 | Bet 3.8bb (76%) +2.66 | Bet 5bb (100%) +2.68 | Bet 7.5bb (150%) +2.60 | All-in 97.5bb -4.05
+        weakest 3h2h (16.2% equity): zero-equity bluff over passive solver -23.79% pot (Bet 5bb (100%)), lookahead +1.15% (Bet 3.8bb (76%)); best bet over passive solver -13.40%, lookahead +11.61%; solver bets it 0.0% | air deviation gain 0.12% pot avg, 2% of the bound
+   #21200 flop mtt40   5c9s5h   hero As6c IP  facing a bet                  55 ms 75 it 0.27% | 100% Call 2.3bb
+        EV Fold +0.00 | Call 2.3bb +2.86 | Raise to 5.8bb +2.35 | Raise to 8.1bb +2.43 | All-in 23.3bb +1.94
+        weakest 3d2d (14.4% equity): zero-equity bluff over passive solver -23.86% pot (Raise to 8.1bb), lookahead +59.00% (All-in 23.3bb); best bet over passive solver -3.39%, lookahead +65.75%; solver bets it 0.0% | air deviation gain 0.20% pot avg, 4% of the bound
+   #21201 flop mtt40   Ts2h2s   hero Tc9d IP  facing a bet                  63 ms 75 it 0.22% | 100% All-in 31.6bb
+        EV Fold +0.00 | Call 4.6bb +6.92 | Raise to 11.5bb +7.44 | Raise to 16.1bb +7.45 | All-in 31.6bb +7.71
+        weakest 7c3c (16.2% equity): zero-equity bluff over passive solver -19.55% pot (Raise to 16.1bb), lookahead +54.07% (All-in 31.6bb); best bet over passive solver -11.21%, lookahead +61.57%; solver bets it 0.0% | air deviation gain 0.23% pot avg, 1% of the bound
+   #21300 flop station 4s7c2h   hero 8c3d OOP first in or checked to        88 ms 150 it 0.28% | 100% Check
+        EV Check +0.22 | Bet 1.8bb (33%) -0.97 | Bet 2.8bb (51%) -0.93 | Bet 4.1bb (75%) -0.68 | Bet 5.5bb (100%) -0.76 | Bet 8.3bb (151%) -0.93 | All-in 97.5bb -6.34
+        weakest 9d6d (20.0% equity): zero-equity bluff over passive solver -33.75% pot (Bet 1.8bb (33%)), lookahead -34.28% (Bet 5.5bb (100%)); best bet over passive solver -12.12%, lookahead -7.99%; solver bets it 3.5% | air deviation gain 0.41% pot avg, 4% of the bound
+   #21301 flop station 5dTs9s   hero Jh5s OOP first in or checked to        92 ms 125 it 0.22% | 65% Check / 35% Bet 1.8bb (33%)
+        EV Check +2.35 | Bet 1.8bb (33%) +2.31 | Bet 2.8bb (51%) +2.19 | Bet 4.1bb (75%) +1.96 | Bet 5.5bb (100%) +1.86 | Bet 8.3bb (151%) +1.73 | All-in 97.5bb -2.91
+        weakest Qc2c (15.5% equity): zero-equity bluff over passive solver -35.22% pot (Bet 2.8bb (51%)), lookahead -29.43% (Bet 4.1bb (75%)); best bet over passive solver -23.76%, lookahead -12.61%; solver bets it 0.0% | air deviation gain 0.01% pot avg, 0% of the bound
+   #22000 turn cash6   7dAh2cTh hero 7s5d OOP first in or checked to        39 ms 100 it 0.21% | 100% Check
+        EV Check +2.45 | Bet 5.5bb (33%) +1.77 | Bet 8.3bb (50%) +1.51 | Bet 12.5bb (75%) +0.86 | Bet 16.6bb (100%) +1.35 | Bet 24.9bb (150%) +0.70 | All-in 91.7bb -3.83
+        weakest Qc8c (5.6% equity): zero-equity bluff over passive solver -2.69% pot (Bet 5.5bb (33%)), lookahead -3.02% (Bet 5.5bb (33%)); best bet over passive solver -1.32%, lookahead +0.66%; solver bets it 8.0% | air deviation gain 0.21% pot avg, 8% of the bound
+   #22001 turn cash6   2d9dTh8h hero AsJc OOP first in or checked to       108 ms 202 it 0.36% | 99% Check
+        EV Check +0.99 | Bet 1.5bb (33%) +0.56 | Bet 2.3bb (50%) +0.20 | Bet 3.5bb (76%) -0.08 | Bet 4.6bb (100%) -0.13 | Bet 6.9bb (150%) -0.16 | All-in 97.7bb -1.59
+        weakest Kc3d (18.4% equity): zero-equity bluff over passive solver -21.18% pot (Bet 1.5bb (33%)), lookahead -6.21% (Bet 1.5bb (33%)); best bet over passive solver -12.24%, lookahead +6.44%; solver bets it 0.0% | air deviation gain 0.24% pot avg, 4% of the bound
+   #22002 turn cash6   2hKdQh4h hero Tc3d OOP first in or checked to       116 ms 221 it 0.66% | 100% Check
+        EV Check +0.37 | Bet 1bb (50%) +0.29 | Bet 1.5bb (75%) +0.17 | Bet 2bb (100%) +0.12 | Bet 3bb (150%) +0.04 | All-in 99bb -0.92
+        weakest 7d3d (12.6% equity): zero-equity bluff over passive solver -13.33% pot (Bet 1.5bb (75%)), lookahead -12.10% (Bet 1bb (50%)); best bet over passive solver -5.86%, lookahead -2.43%; solver bets it 2.8% | air deviation gain 0.68% pot avg, 6% of the bound
+   #22100 turn HU      6d6h9c2c hero Jh3c OOP first in or checked to        78 ms 125 it 0.20% | 100% Check
+        EV Check +0.24 | Bet 2.8bb (33%) +0.06 | Bet 4.2bb (50%) -0.65 | Bet 6.3bb (75%) -0.52 | Bet 8.4bb (100%) -0.74 | Bet 12.6bb (150%) -0.59 | All-in 95.8bb -8.80
+        weakest 8d4d (9.9% equity): zero-equity bluff over passive solver -9.94% pot (Bet 2.8bb (33%)), lookahead -4.30% (Bet 2.8bb (33%)); best bet over passive solver -4.85%, lookahead +3.34%; solver bets it 0.0% | air deviation gain 0.37% pot avg, 16% of the bound
+   #22101 turn HU      TsKs8hAc hero 8c2h OOP first in or checked to       107 ms 199 it 0.37% | 74% Bet 1.7bb (34%) / 24% Bet 2.5bb (50%) / 1% Check
+        EV Check +2.19 | Bet 1.7bb (34%) +2.35 | Bet 2.5bb (50%) +2.27 | Bet 3.8bb (76%) +2.13 | Bet 5bb (100%) +2.00 | Bet 7.5bb (150%) +1.62 | All-in 97.5bb -1.72
+        weakest 5c4h (10.8% equity): zero-equity bluff over passive solver -10.11% pot (Bet 3.8bb (76%)), lookahead -10.60% (Bet 1.7bb (34%)); best bet over passive solver -5.75%, lookahead -4.01%; solver bets it 2.1% | air deviation gain 0.44% pot avg, 7% of the bound
+   #22102 turn HU      9h4dAhTd hero Kc3s OOP first in or checked to        67 ms 100 it 0.18% | 100% Check
+        EV Check +1.21 | Bet 3.8bb (33%) +0.57 | Bet 5.8bb (50%) -0.15 | Bet 8.7bb (75%) -0.64 | Bet 11.6bb (100%) -0.70 | Bet 17.4bb (150%) -0.11 | All-in 94.2bb -12.73
+        weakest Js6h (16.6% equity): zero-equity bluff over passive solver -9.39% pot (Bet 3.8bb (33%)), lookahead -8.97% (Bet 3.8bb (33%)); best bet over passive solver -3.14%, lookahead +0.24%; solver bets it 0.0% | air deviation gain 0.21% pot avg, 10% of the bound
+   #22200 turn mtt40   2hAc6c5h hero 8h4s OOP first in or checked to        34 ms 50 it 0.22% | 50% Check / 49% Bet 4.5bb (33%) / 1% Bet 6.9bb (50%)
+        EV Check +1.58 | Bet 4.5bb (33%) +1.60 | Bet 6.9bb (50%) +1.32 | Bet 10.3bb (75%) +1.30 | Bet 13.7bb (100%) +1.46 | Bet 20.6bb (150%) +0.17 | All-in 43.2bb +0.07
+        weakest KcJh (19.4% equity): zero-equity bluff over passive solver -12.05% pot (Bet 13.7bb (100%)), lookahead -11.69% (Bet 4.5bb (33%)); best bet over passive solver -10.03%, lookahead -1.77%; solver bets it 0.0% | air deviation gain 0.07% pot avg, 3% of the bound
+   #22201 turn mtt40   8cKc9s6c hero Qh2h OOP first in or checked to        40 ms 100 it 0.20% | 100% Check
+        EV Check +0.38 | Bet 4.5bb (33%) -0.19 | Bet 6.9bb (50%) -0.36 | Bet 10.3bb (75%) -0.42 | Bet 13.7bb (100%) -0.87 | Bet 20.6bb (150%) -0.96 | All-in 47.6bb -3.30
+        weakest QhJd (14.9% equity): zero-equity bluff over passive solver -14.02% pot (Bet 4.5bb (33%)), lookahead -11.77% (Bet 4.5bb (33%)); best bet over passive solver -2.71%, lookahead +2.50%; solver bets it 0.0% | air deviation gain 0.13% pot avg, 3% of the bound
+   #22300 turn station Jc5s6s3c hero 5h2c IP  first in or checked to        94 ms 150 it 0.24% | 40% Bet 6bb (100%) / 31% Bet 4.5bb (75%) / 24% Bet 9bb (150%) / 5% Bet 3bb (50%)
+        EV Check +4.78 | Bet 2bb (33%) +5.37 | Bet 3bb (50%) +5.40 | Bet 4.5bb (75%) +5.46 | Bet 6bb (100%) +5.42 | Bet 9bb (150%) +5.24 | All-in 97bb +4.63
+        weakest Td8s (12.4% equity): zero-equity bluff over passive solver -6.81% pot (Bet 2bb (33%)), lookahead -26.80% (Bet 2bb (33%)); best bet over passive solver +4.02%, lookahead -2.95%; solver bets it 58.8% | air deviation gain 0.49% pot avg, 9% of the bound
+   #22301 turn station 9cAsJc3h hero Kd4d IP  first in or checked to        79 ms 125 it 0.27% | 100% Check
+        EV Check +3.38 | Bet 2bb (33%) +2.91 | Bet 3bb (50%) +2.97 | Bet 4.5bb (75%) +2.97 | Bet 6bb (100%) +2.96 | Bet 9bb (150%) +2.78 | All-in 97bb -2.54
+        weakest 7h6s (11.4% equity): zero-equity bluff over passive solver -6.70% pot (Bet 3bb (50%)), lookahead -13.21% (Bet 3bb (50%)); best bet over passive solver +3.36%, lookahead +2.43%; solver bets it 50.9% | air deviation gain 0.64% pot avg, 6% of the bound
+PASS 3 all 20 graded by Street CFR (20) with clean rows: finite EVs, fold = 0.00, solver frequencies summing to 1 (20/20)
+PASS 3 each evaluation reproduces exactly from its iteration count (20/20): deterministic solves
+PASS 3 exploitability of the bucket game at the shipped budget: median 0.24%, max 0.66% pot (target 0.30%)
+PASS 3 latency in Node, PT.evaluate whole (setup + solve + rows): median 80 ms, p95 108 ms, max 116 ms (< 120)
+PASS 3 no unexploited air profit: at the street's opening decisions and the hero's, air hands' one-node deviation gain stays inside the exploitability bound (20/20; all hands 20/20)
+PASS 3 air hands that keep checking are never out-earned by a zero-equity bluff at the opponent's equilibrium fold rate (20/20 spots with such hands; worst excess -2.41% pot, allowed +1.00%)
+PASS 3 the hero's weakest holding: a zero-equity bluff beats passivity by > 1.5% pot in 0/20 spots under the solver, each one a bluff the solver makes with that hand (20/20 consistent); the one-step lookahead's fold model showed such a profit in 3/20
+PASS 3 value-to-bluff: in every betting range played by ≥ 3% of the bettor's range, value hands outnumber air (99/99 ranges)
+PASS 3 bluff share: no betting range holds more air than the river's break-even share s/(1+2s) for its size plus 10 points (99/99 ranges)
+PASS 3 against a calling station the vs. Table rows come from the locked solve (4/4)
+   bets ≤ 50% pot :  39 ranges, value 25.5%, bluff-catchers 60.6%, air 1.1% (medians); river polar bluff share at 37.1% pot: 21.3%
+   bets 50–100%   :  36 ranges, value 47.3%, bluff-catchers 26.6%, air 14.8% (medians); river polar bluff share at 76.6% pot: 30.3%
+   bets 100–200%  :  17 ranges, value 57.2%, bluff-catchers 1.1%, air 17.1% (medians); river polar bluff share at 150.1% pot: 37.5%
+   bets over 200% :   7 ranges, value 53.8%, bluff-catchers 0.0%, air 0.0% (medians); river polar bluff share at 325.9% pot: 43.3%
+   (8.6s)
+
+== 4. Capped defenders: the turn-barrel textures of t_sanity section 4 ==
+   Kd7c2s9h 3s4s: 69 ms 0.30% | bettor's air bets 100.0%, weakest hand's best bet +29.18% pot over checking (Bet 13.7bb (151%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 74.8% vs break-even 60.1%
+   As8d4c2h 6s9s: 73 ms 0.25% | bettor's air bets 100.0%, weakest hand's best bet +14.73% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 68.6% vs break-even 60.1%
+   QhJd5c3s 2s7s: 60 ms 0.26% | bettor's air bets 93.6%, weakest hand's best bet +12.04% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 66.7% vs break-even 60.1%
+   Td9c4h2s 3s7s: 69 ms 0.25% | bettor's air bets 100.0%, weakest hand's best bet +16.58% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 67.9% vs break-even 60.1%
+   8s7s2d4h 3s9h: 43 ms 0.25% | bettor's air bets 80.4%, weakest hand's best bet +8.47% pot over checking (Bet 9.5bb (75%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 63.8% vs break-even 60.1%
+   Ah9h5h2c 6sTs: 59 ms 0.19% | bettor's air bets 30.8%, weakest hand's best bet +1.73% pot over checking (Bet 9.5bb (75%)), solver bets it 97.7%; Bet 19.1bb (150%) folded to 61.1% vs break-even 60.1%
+   KcKd6s3h 2s7s: 82 ms 0.29% | bettor's air bets 100.0%, weakest hand's best bet +24.82% pot over checking (Bet 9.1bb (100%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 71.2% vs break-even 60.1%
+   7d7h2c9s 3s4s: 99 ms 0.29% | bettor's air bets 100.0%, weakest hand's best bet +36.31% pot over checking (Bet 3bb (33%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 76.4% vs break-even 60.1%
+   JcTc8d3h 2h4s: 48 ms 0.21% | bettor's air bets 41.3%, weakest hand's best bet +3.98% pot over checking (Bet 12.7bb (100%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 61.6% vs break-even 60.1%
+   AsKd6c4h 2s7s: 71 ms 0.24% | bettor's air bets 70.6%, weakest hand's best bet +6.31% pot over checking (Bet 9.1bb (100%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 64.6% vs break-even 60.1%
+   QsTs7d2c 3s4d: 63 ms 0.23% | bettor's air bets 68.5%, weakest hand's best bet +3.99% pot over checking (Bet 19.1bb (150%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 62.8% vs break-even 60.1%
+   9c8d6h2s 3sJs: 65 ms 0.17% | bettor's air bets 97.1%, weakest hand's best bet +6.94% pot over checking (Bet 12.7bb (100%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 63.0% vs break-even 60.1%
+   AdQc7s5d 2s6s: 53 ms 0.28% | bettor's air bets 75.0%, weakest hand's best bet +18.26% pot over checking (Bet 9.1bb (100%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 69.0% vs break-even 60.1%
+   Jh9d3c3s 2s4s: 72 ms 0.24% | bettor's air bets 100.0%, weakest hand's best bet +13.82% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 68.1% vs break-even 60.1%
+   6s5d2hAc 7sTs: 63 ms 0.24% | bettor's air bets 50.3%, weakest hand's best bet +5.50% pot over checking (Bet 12.7bb (100%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 65.5% vs break-even 60.1%
+   KhQd8c4s 2s3s: 74 ms 0.25% | bettor's air bets 71.8%, weakest hand's best bet +18.15% pot over checking (Bet 13.7bb (151%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 69.6% vs break-even 60.1%
+   Tc6d5s3h 8sJs: 69 ms 0.30% | bettor's air bets 100.0%, weakest hand's best bet +17.21% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 69.3% vs break-even 60.1%
+   Ac7d7s4c 2s6s: 89 ms 0.24% | bettor's air bets 100.0%, weakest hand's best bet +17.17% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 70.7% vs break-even 60.1%
+   8h6c4d2s 9sJs: 55 ms 0.30% | bettor's air bets 64.3%, weakest hand's best bet +4.33% pot over checking (Bet 6.4bb (50%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 61.8% vs break-even 60.1%
+   QcJs9d6h 2s3s: 58 ms 0.24% | bettor's air bets 81.8%, weakest hand's best bet +15.24% pot over checking (Bet 9.5bb (75%)), solver bets it 100.0%; Bet 19.1bb (150%) folded to 67.6% vs break-even 60.1%
+   Kh8s3d5c 2s7s: 64 ms 0.24% | bettor's air bets 98.9%, weakest hand's best bet +13.26% pot over checking (Bet 4.6bb (51%)), solver bets it 100.0%; Bet 13.7bb (151%) folded to 67.9% vs break-even 60.1%
+   4d4c9h9s 2s3s: 59 ms 0.22% | bettor's air bets 84.1%, weakest hand's best bet +5.92% pot over checking (Bet 9.1bb (100%)), solver bets it 99.9%; Bet 13.7bb (151%) folded to 64.7% vs break-even 60.1%
+PASS 4 all 22 textures reach the hero's turn decision and are graded by Street CFR (22)
+PASS 4 capped defender: betting air profits > 1.5% pot in 22/22 textures (the bettor's air bets ≥ 90% in 11); every profit is an equilibrium one: air deviation gain inside the bound 22/22, checking air never out-earned by a zero-equity bluff 22/22, the solver bets the weakest hand wherever that profits 22/22
+PASS 4 latency: median 64 ms, max 99 ms
+   (11.9s)
+
+== 5. Engine worker: latency, custom size, Fast mode, seeded parity ==
+PASS 5 worker loads street_cfr.js and cfvn_leaf.js and reports ready (25 ms)
+PASS 5 after ready the worker warms up (4 spots precomputed, one flop graded: Street CFR; 478 ms busy in the vm) and restores the generator and the precompute cache
+PASS 5 a request waiting at load is answered before the warm-up finishes, which then still runs (Street CFR) and leaves the request's precompute cached (1 entry)
+PASS 5 worker answers all 20 spots with Street CFR (20/20); vm-context latency median 107 ms, p95 120 ms, max 128 ms (not the browser's: see the vm note)
+PASS 5 custom size 3383 on a flop: re-solved with it on the tree, the worker returns the whole evaluation (6 options, 94 ms)
+PASS 5 Fast (1-step) mode keeps the lookahead on heads-up streets, on the page (54 ms) and in the vm worker (132 ms: the vm overhead is 2.4×)
+PASS 5 iteration-capped street solves: the worker's evaluation equals the page's (6/6)
+PASS 5 custom size 3383, iteration-capped: the worker's re-solved evaluation equals evalCustom on the page (6 options)
+
+36 passed, 0 failed (17.3s)

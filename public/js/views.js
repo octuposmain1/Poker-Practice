@@ -1,0 +1,886 @@
+/* Views: session/tournament lobby and run bar, results and run reports, history, hand replay, leak report.
+   Shares top-level scope with app.js, which loads first. */
+'use strict';
+const OPP = [['mix', 'Mixed table'], ['reg', 'Regs (balanced)'], ['station', 'Calling stations'], ['nit', 'Nits'], ['maniac', 'Maniacs']];
+const GRADES = [['0', 'Show after each decision'], ['1', 'Exam mode: hidden until the report']];
+const MODES = [['all', 'All hands'], ['spots', 'Random and picked spots'], ['cash', 'Cash sessions'], ['sng', 'Sit & gos'], ['mtt', 'Multi-table tournaments'], ['drill', 'Drills only']];
+const DATES = [['all', 'Any time'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']];
+const selHTML = (id, val, opts, cls) => `<select ${id ? `id="${id}"` : ''}${cls ? ` class="${cls}"` : ''}>${opts.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(val) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+const worstV = r => r.dec.reduce((w, d) => VRANK[d.v] > VRANK[w] ? d.v : w, 'best');
+/* hands from an exam-mode run that is still going keep their grades hidden everywhere until it ends */
+const lockedRec = r => !!(r && r.run && RUNS.list.some(x => x.id === r.run && x.status === 'live' && x.cfg && x.cfg.exam));
+
+/* ---------- Charts ---------- */
+const CH = new Map();
+const chRO = new ResizeObserver(es => { for (const e of es) { const f = CH.get(e.target); if (f) f(); } });
+function chart(svg, fn) { if (!svg) return; CH.set(svg, fn); chRO.observe(svg); fn(); }
+function sweepCharts() { for (const s of [...CH.keys()]) if (!s.isConnected) { chRO.unobserve(s); CH.delete(s); } }
+/* o: zero, color, fill, fmt(v) for the axis, xlabel, empty, tip(i, v) for the hover readout */
+function lineChart(s, pts, o) {
+  const W = s.clientWidth, Hh = s.clientHeight; if (!W) return;
+  const box = s.parentElement; let tip = box.querySelector('.ctip');
+  if (!tip) { tip = document.createElement('div'); tip.className = 'ctip'; tip.setAttribute('aria-hidden', 'true'); box.appendChild(tip); }
+  tip.hidden = true; s.onpointermove = s.onpointerdown = s.onpointerleave = null;
+  if (pts.length < 2) { s.innerHTML = `<text x="${W / 2}" y="${Hh / 2}" fill="#9db0a6" text-anchor="middle" font-size="14">${esc(o.empty)}</text>`; return; }
+  let lo = Math.min(...pts), hi = Math.max(...pts);
+  if (o.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (hi - lo < 1e-9) { hi += 1; if (!o.zero || lo < 0) lo -= 1; }
+  const pad = (hi - lo) * 0.08; hi += pad; if (lo < 0 || !o.zero) lo -= pad;
+  const pl = 48, pr = 12, pt = 14, pb = 26;
+  const X = i => pl + (W - pl - pr) * i / (pts.length - 1), Y = v => pt + (Hh - pt - pb) * (1 - (v - lo) / (hi - lo));
+  const ticks = [lo, (lo + hi) / 2, hi].map(v => `<line x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2a3631"/><text x="${pl - 6}" y="${Y(v) + 4}" fill="#9db0a6" font-size="13" text-anchor="end">${o.fmt(v)}</text>`).join('');
+  const zero = lo < 0 && hi > 0 ? `<line x1="${pl}" x2="${W - pr}" y1="${Y(0)}" y2="${Y(0)}" stroke="#6b7d74" stroke-dasharray="4 4"/>` : '';
+  const d = pts.map((v, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join('');
+  const base = Y(o.zero ? 0 : lo);
+  s.innerHTML = `${ticks}${zero}<path d="${d} L${X(pts.length - 1)} ${base} L${X(0)} ${base}Z" fill="${o.fill}"/><path d="${d}" fill="none" stroke="${o.color}" stroke-width="2.5" stroke-linejoin="round"/><text x="${W - pr}" y="${Hh - 8}" fill="#9db0a6" font-size="13" text-anchor="end">${esc(o.xlabel)}</text>`;
+  const tipOf = o.tip || ((i, v) => `${i}: ${o.fmt(v)}`);
+  s.onpointermove = s.onpointerdown = e => {
+    const x = e.clientX - s.getBoundingClientRect().left;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((x - pl) / (W - pl - pr) * (pts.length - 1))));
+    let g = s.querySelector('.hov');
+    if (!g) { g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.setAttribute('class', 'hov'); s.appendChild(g); }
+    g.innerHTML = `<line x1="${X(i)}" x2="${X(i)}" y1="${pt}" y2="${Hh - pb}" stroke="#9db0a6" stroke-dasharray="3 3"/><circle cx="${X(i)}" cy="${Y(pts[i])}" r="4.5" fill="${o.color}" stroke="#0d1210" stroke-width="2"/>`;
+    tip.textContent = tipOf(i, pts[i]); tip.hidden = false;
+    const tw = tip.offsetWidth; tip.style.left = Math.max(4, Math.min(W - tw - 4, X(i) - tw / 2)) + 'px';
+  };
+  s.onpointerleave = () => { const g = s.querySelector('.hov'); if (g) g.remove(); tip.hidden = true; };
+}
+
+/* ---------- Toast with undo ---------- */
+let toastT = 0;
+function toast(msg, undo) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button class="btn" id="tUndo">Undo</button>' : ''}`;
+  el.hidden = false; clearTimeout(toastT);
+  toastT = setTimeout(() => { el.hidden = true; }, undo ? UNDO_MS : 2500);
+  if (undo) $('#tUndo').onclick = () => { el.hidden = true; clearTimeout(toastT); undo(); };
+}
+
+/* ---------- Views ---------- */
+function showView(v) { showPane(v); renderView(v); window.scrollTo(0, 0); }
+function renderView(v) { if (v === 'results') renderResults(); else if (v === 'history') renderHistory(); else if (v === 'leaks') renderLeaks(); }
+function refreshView() { if (pane === 'lobby') showLobby(tab); else if (pane !== 'play') renderView(pane); }
+
+/* ---------- Runs: titles, lifecycle ---------- */
+function runTitle(r) {
+  const c = r.cfg;
+  if (r.kind === 'cash') return `Cash session · ${c.size === 2 ? 'heads-up' : c.size + '-max'} · ${c.depth}bb`;
+  if (r.kind === 'sng') return `Sit & go · ${c.size} players · ${PT.STRUCT[c.struct].label}`;
+  return `Tournament · ${c.field} players · ${c.size}-max · ${PT.STRUCT[c.struct].label}`;
+}
+const sumOf = r => r.sum || PT.runSummary(r);
+function runResult(r) {
+  const s = sumOf(r);
+  if (r.kind === 'cash') return `${f1(s.net)}bb over ${s.hands} hand${s.hands === 1 ? '' : 's'}${r.cfg.hands ? ' of ' + r.cfg.hands : ''}`;
+  if (r.status === 'live') return `Level ${r.level + 1} · ${s.left} of ${r.cfg.field} left · you have ${Math.round(s.chips / s.bb)}bb`;
+  if (r.place === 1) return `Won the ${r.kind === 'sng' ? 'sit & go' : 'tournament'} · ${pc(r.prize)} of the prize pool`;
+  if (r.place) return `Finished ${PT.ordinal(r.place)} of ${r.cfg.field}${r.prize ? ` · ${pc(r.prize)} of the prize pool` : ''}`;
+  return `Ended early after ${s.hands} hands`;
+}
+function runOverText(r) {
+  if (r.kind === 'cash') return `Session ${r.status === 'ended' ? 'ended' : 'complete'}: ${f1(r.heroNet)}bb over ${r.hands} hands.`;
+  if (r.place === 1) return 'You won the tournament!';
+  if (r.place) return `You finished ${PT.ordinal(r.place)} of ${r.cfg.field}${r.prize ? `, winning ${pc(r.prize)} of the prize pool` : ''}.`;
+  return 'Tournament ended early.';
+}
+function finalizeRun(run) {
+  run.sum = PT.runSummary(run); run.tEnd = Date.now();
+  if (run.kind === 'cash') return;
+  const alive = run.players.filter(p => !p.out).sort((a, b) => b.chips - a.chips);
+  const outs = run.players.filter(p => p.out).sort((a, b) => a.out - b.out);
+  const bb = PT.bbOf(run);
+  const rows = alive.map(p => ({ n: p.name, pl: null, bb: Math.round(p.chips / bb), hero: p.pid === 0, pr: 0 }))
+    .concat(outs.map(p => ({ n: p.name, pl: p.out, hero: p.pid === 0, pr: p.prize || 0 })));
+  run.final = rows.slice(0, 10);
+  const me = rows.find(x => x.hero);
+  if (me && !run.final.includes(me)) run.final.push(me);
+  run.players = run.players.filter(p => p.pid === 0);
+  run.tables = [];
+}
+function clearSlotsFor(id) {
+  delete LIVE[id];
+  for (const k in SLOTS) { const s = SLOTS[k]; if (s && s.play && s.play.kind === 'run' && s.play.run.id === id) SLOTS[k] = null; }
+}
+function startRun(c) {
+  const run = PT.createRun(c);
+  saveRun(run);
+  play = { kind: 'run', run };
+  nextHand();
+}
+function resumeRun(run) {
+  park();
+  tab = run.kind === 'cash' ? 'cash' : 'mtt'; markTabs();
+  const sl = LIVE[run.id];
+  if (sl && sl.play.run.id === run.id) return restore(sl);
+  G = null; H = null; play = { kind: 'run', run };
+  nextHand();
+}
+function pauseRun() {
+  if (H) clearTimeout(H.timer);
+  stopCoach(); cancelSolve();
+  LIVE[play.run.id] = { G, H, play };
+  G = null; H = null; play = null;
+  showLobby(tab);
+  toast('Paused. Your progress is saved.');
+}
+function endRun(run) {
+  if (run.status !== 'live') return;
+  if (H) clearTimeout(H.timer);
+  run.status = 'ended';
+  finalizeRun(run); saveRun(run); clearSlotsFor(run.id);
+  showReport(run.id);
+}
+function showReport(id) {
+  park();
+  const run = RUNS.list.find(r => r.id === id);
+  if (run && run.status !== 'live') clearSlotsFor(id);
+  tab = 'results'; markTabs();
+  G = null; H = null; play = null;
+  RV.id = id; RV.err = ''; disarmDel();
+  showPane('results'); renderResults(); window.scrollTo(0, 0);
+}
+function deleteRun(run) {
+  if (RV.busy === run.id && RV.ctl) RV.ctl.abort();
+  const hs = HIST.list.filter(h => h.run === run.id), ids = [run.id, ...hs.map(h => h.id)];
+  RUNS.list = RUNS.list.filter(r => r !== run); storeRuns();
+  HIST.list = HIST.list.filter(h => h.run !== run.id); storeHands();
+  dbDel(ids);
+  clearSlotsFor(run.id);
+  RV.id = null; refreshView();
+  toast(`Deleted ${run.kind === 'cash' ? 'the session' : 'the tournament'} and its ${hs.length} saved hand${hs.length === 1 ? '' : 's'}.`, () => {
+    undoDel(ids);
+    RUNS.list.push(run); RUNS.list.sort((a, b) => b.t - a.t); storeRuns(); dbSet(run);
+    HIST.list = HIST.list.concat(hs).sort((a, b) => b.t - a.t); storeHands(); for (const h of hs) dbSet(h);
+    refreshView();
+  });
+}
+
+/* ---------- Run bar (above the table) ---------- */
+let endArm = 0, endArmT = 0;
+function renderRunbar() {
+  const el = $('#runbar');
+  if (!play || play.kind === 'spot') { el.hidden = true; return; }
+  el.hidden = false;
+  const info = [];
+  let btns;
+  if (play.kind === 'run') {
+    const r = play.run, live = r.status === 'live';
+    if (r.kind === 'cash') {
+      info.push(`Hand <b>${Math.max(1, r.hands + (G && !G.over ? 1 : 0))}</b>${r.cfg.hands ? ' of ' + r.cfg.hands : ''}`, `Net <b class="${r.heroNet >= 0 ? 'pos' : 'neg'}">${f1(r.heroNet)}bb</b>`);
+    } else {
+      const bb = PT.bbOf(r), left = live ? PT.remaining(r) : 0;
+      info.push(`Level <b>${r.level + 1}</b> · ${bb / 2}/${bb}${PT.anteOn(r) ? ' + ante' : ''}`);
+      if (live && r.level < PT.LEVELS.length - 1) { const k = PT.STRUCT[r.cfg.struct].hpl - r.hil; info.push(`Blinds up in <b>${k}</b> hand${k === 1 ? '' : 's'}`); }
+      if (live) info.push(`<b>${left}</b> of ${r.cfg.field} left`);
+      else info.push(r.place === 1 ? '<b>Winner</b>' : r.place ? `Finished <b>${PT.ordinal(r.place)}</b> of ${r.cfg.field}` : 'Ended early');
+      if (live) {
+        const tot = r.players.reduce((s, p) => s + (p.out ? 0 : p.chips), 0);
+        info.push(`Average <b>${Math.round(tot / Math.max(1, left) / bb)}bb</b>`);
+        const t = r.kind === 'mtt' ? PT.heroTable(r) : null;
+        if (t && r.tables.length > 1) info.push(`Table ${t.id} of ${r.tables.length}`);
+      }
+      info.push(`Pays ${r.payouts.length}`);
+    }
+    info.push(r.cfg.exam ? 'Exam mode' : `EV lost <b>${r.stats.loss.toFixed(1)}bb</b>`);
+    btns = live ? `<button class="btn ghost" id="rbPause">Pause</button><button class="btn ghost" id="rbEnd">${endArm ? 'Click again to end' : 'End early'}</button>` : '<button class="btn" id="rbReport">See the report</button>';
+  } else {
+    info.push(`<b>${play.kind === 'drill' ? 'Drill: ' + esc(DRILL[play.type].toLowerCase()) : 'Replay'}</b>`, esc(play.rec.label || ''), esc(when(play.rec.t)));
+    btns = `<button class="btn ghost" id="rbBack">${esc(play.back && play.back.label || 'Back')}</button>`;
+  }
+  el.innerHTML = `<div class="rbs">${info.map(x => `<span>${x}</span>`).join('')}</div><div class="rbb">${btns}</div>`;
+  if ($('#rbPause')) $('#rbPause').onclick = pauseRun;
+  if ($('#rbEnd')) $('#rbEnd').onclick = () => {
+    if (!endArm) { endArm = 1; renderRunbar(); clearTimeout(endArmT); endArmT = setTimeout(() => { endArm = 0; if (pane === 'play') renderRunbar(); }, 4000); return; }
+    endArm = 0; endRun(play.run);
+  };
+  if ($('#rbReport')) $('#rbReport').onclick = () => showReport(play.run.id);
+  if ($('#rbBack')) $('#rbBack').onclick = goBack;
+}
+
+/* ---------- Lobby ---------- */
+const LOB = load('pdt-lobby', { cash: { hands: 50, size: 6, depth: 100, opp: 'mix', exam: false }, tour: { type: 'sng', sng: 9, field: 45, size: 9, struct: 'turbo', opp: 'mix', exam: false } });
+function runCard(r) {
+  const s = sumOf(r), live = r.status === 'live';
+  const badge = live ? '<span class="badge live">In progress</span>' : r.status === 'ended' ? '<span class="badge">Ended early</span>' : r.place === 1 ? '<span class="badge win">Winner</span>' : r.prize ? '<span class="badge win">In the money</span>' : '<span class="badge">Finished</span>';
+  const ev = r.cfg.exam && live ? 'exam mode' : `${s.perDec.toFixed(2)}bb lost per decision`;
+  return `<article class="runcard" data-run="${esc(r.id)}"><div class="rcm"><h3>${esc(runTitle(r))} ${badge}</h3><p>${esc(runResult(r))}</p><p class="muted">${esc(when(r.t0))} · ${s.hands} hand${s.hands === 1 ? '' : 's'} · ${ev}</p></div><div class="acts">${live ? '<button class="btn pri" data-r="resume">Resume</button><button class="btn ghost" data-r="end">End</button>' : ''}<button class="btn" data-r="report">Report</button></div></article>`;
+}
+function wireRunCards(el) {
+  el.querySelectorAll('.runcard [data-r]').forEach(b => b.onclick = () => {
+    const run = RUNS.list.find(r => r.id === b.closest('.runcard').dataset.run); if (!run) return;
+    const a = b.dataset.r;
+    if (a === 'resume') resumeRun(run);
+    else if (a === 'report') showReport(run.id);
+    else if (a === 'end') {
+      if (!b.dataset.arm) { b.dataset.arm = '1'; b.textContent = 'Click again to end'; setTimeout(() => { if (b.isConnected) { delete b.dataset.arm; b.textContent = 'End'; } }, 4000); return; }
+      endRun(run);
+    }
+  });
+}
+function showLobby(kind) {
+  G = null; H = null; play = null;
+  showPane('lobby');
+  const el = $('#lobby'), c = LOB.cash, t = LOB.tour;
+  let h;
+  if (kind === 'cash') {
+    h = `<h1>Cash session</h1><p class="lede">Sit at one table for as many hands as you choose. Stacks carry over from hand to hand and top up to the starting stack whenever they drop below it. Every decision is graded, and the session ends with a report.</p>
+    <div class="form">
+      <label class="fld">Hands${selHTML('lHands', c.hands, [[25, '25 hands'], [50, '50 hands'], [100, '100 hands'], [200, '200 hands'], [0, 'Unlimited: end when you like']])}</label>
+      <label class="fld">Table${selHTML('lSize', c.size, [[2, 'Heads-up'], [6, '6-max'], [9, '9-max']])}</label>
+      <label class="fld">Starting stack${selHTML('lDepth', c.depth, [[40, '40bb'], [100, '100bb'], [200, '200bb']])}</label>
+      <label class="fld">Opponents${selHTML('lOpp', c.opp, OPP)}</label>
+      <label class="fld">Grades${selHTML('lExam', c.exam ? 1 : 0, GRADES)}</label>
+    </div>
+    <p class="muted">Each opponent keeps the same playing style for the whole session.</p>
+    <div class="foot left"><button class="btn pri" id="lStart">Start session</button></div>`;
+  } else {
+    const sng = t.type === 'sng', field = sng ? t.sng : t.field, size = sng ? t.sng : t.size;
+    const P = PT.payouts(t.type, field, size);
+    const pays = P.length <= 3 ? `Pays ${P.length}: ${P.map(pc).join(' / ')}` : `Pays the top ${P.length}: first place gets ${pc(P[0])}, the smallest cash ${(P[P.length - 1] * 100).toFixed(1)}%`;
+    h = `<h1>Tournament</h1><p class="lede">Play one tournament from the first hand until you bust or win. Blinds rise on a schedule, antes start at level 3, and ICM takes over from chip EV near the money bubble and at the final table. Progress saves after every hand.</p>
+    <div class="form">
+      <label class="fld">Type${selHTML('lType', t.type, [['sng', 'Sit & go (one table)'], ['mtt', 'Multi-table tournament']])}</label>
+      ${sng ? `<label class="fld">Players${selHTML('lSng', t.sng, [[6, '6 players'], [9, '9 players']])}</label>` : `<label class="fld">Field${selHTML('lField', t.field, [[18, '18 players'], [45, '45 players'], [90, '90 players'], [180, '180 players']])}</label><label class="fld">Table size${selHTML('lTsize', t.size, [[6, '6-max'], [9, '9-max']])}</label>`}
+      <label class="fld">Structure${selHTML('lStruct', t.struct, Object.entries(PT.STRUCT).map(([k, v]) => [k, `${v.label}: ${v.blurb}`]))}</label>
+      <label class="fld">Opponents${selHTML('lOpp', t.opp, OPP)}</label>
+      <label class="fld">Grades${selHTML('lExam', t.exam ? 1 : 0, GRADES)}</label>
+    </div>
+    <p class="muted">${esc(pays)}.${sng ? '' : ' The other tables play in the background; tables break and rebalance as players bust. Big fields take a few hundred hands' + (S.autoNext ? ', so the next hand deals itself after you fold (you can change that in Settings).' : '.')}</p>
+    <div class="foot left"><button class="btn pri" id="lStart">Start tournament</button></div>`;
+  }
+  const live = RUNS.list.filter(r => r.status === 'live' && (kind === 'cash') === (r.kind === 'cash'));
+  if (live.length) h += `<h2>Unfinished</h2><div class="runlist">${live.map(runCard).join('')}</div>`;
+  h += '<p><button class="btn ghost" id="lRes">All results</button></p>';
+  el.innerHTML = h;
+  const bind = (id, obj, key, num) => { const x = $('#' + id); if (x) x.onchange = () => { obj[key] = num ? +x.value : x.value; store('pdt-lobby', LOB); if (id === 'lType') showLobby(kind); else if (/lSng|lField|lTsize/.test(id)) showLobby(kind); }; };
+  if (kind === 'cash') { bind('lHands', c, 'hands', 1); bind('lSize', c, 'size', 1); bind('lDepth', c, 'depth', 1); bind('lOpp', c, 'opp'); }
+  else { bind('lType', t, 'type'); bind('lSng', t, 'sng', 1); bind('lField', t, 'field', 1); bind('lTsize', t, 'size', 1); bind('lStruct', t, 'struct'); bind('lOpp', t, 'opp'); }
+  $('#lExam').onchange = e => { (kind === 'cash' ? c : t).exam = e.target.value === '1'; store('pdt-lobby', LOB); };
+  $('#lStart').onclick = () => {
+    if (kind === 'cash') startRun({ kind: 'cash', size: c.size, depth: c.depth, hands: c.hands, opp: c.opp, exam: c.exam });
+    else if (t.type === 'sng') startRun({ kind: 'sng', size: t.sng, struct: t.struct, opp: t.opp, exam: t.exam });
+    else startRun({ kind: 'mtt', size: t.size, field: t.field, struct: t.struct, opp: t.opp, exam: t.exam });
+  };
+  $('#lRes').onclick = () => setTab('results', { fresh: true });
+  wireRunCards(el);
+}
+
+/* ---------- Results and run reports ---------- */
+/* RV.busy: id of the run whose summary is being written (one at a time); RV.del: id of the run whose delete button is armed */
+const RV = { id: null, busy: null, ctl: null, err: '', errId: null, del: null, delT: 0 };
+function disarmDel() { clearTimeout(RV.delT); RV.del = null; }
+function renderResults() {
+  sweepCharts();
+  const el = $('#results');
+  if (RV.id) return renderReport(el);
+  const L = RUNS.list;
+  let h = '<h1>Results</h1><p class="muted">Every cash session and tournament you have played, newest first.</p>';
+  h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from the Cash session or Tournament tab.</div>';
+  el.innerHTML = h;
+  wireRunCards(el);
+}
+function byCtx(items) {
+  const m = new Map();
+  for (const { d } of items) { if (!d.ctx) continue; const x = m.get(d.ctx) || { k: d.ctx, n: 0, loss: 0, good: 0 }; x.n++; x.loss += d.loss; if (d.v === 'best') x.good++; m.set(d.ctx, x); }
+  return [...m.values()].sort((a, b) => b.loss - a.loss);
+}
+function renderReport(el) {
+  const run = RUNS.list.find(r => r.id === RV.id);
+  if (!run) { RV.id = null; return renderResults(); }
+  const s = sumOf(run), live = run.status === 'live', locked = live && !!run.cfg.exam;
+  const hands = HIST.list.filter(r => r.run === run.id).sort((a, b) => (a.rh || 0) - (b.rh || 0));
+  if (locked) return renderLockedReport(el, run, s, hands);
+  const items = hands.flatMap(r => r.dec.map((d, k) => ({ d, r, k })));
+  const ctx = byCtx(items), worst = items.filter(x => x.d.loss > 0.05).sort((a, b) => b.d.loss - a.d.loss).slice(0, 6);
+  let head;
+  if (run.kind === 'cash') head = `${s.net >= 0 ? 'Won' : 'Lost'} ${Math.abs(s.net).toFixed(1)}bb over ${s.hands} hand${s.hands === 1 ? '' : 's'}`;
+  else if (live) head = 'Tournament in progress';
+  else if (run.place === 1) head = `You won the ${run.kind === 'sng' ? 'sit & go' : 'tournament'}!`;
+  else if (run.place) head = `Finished ${PT.ordinal(run.place)} of ${run.cfg.field}${run.prize ? ', in the money' : ''}`;
+  else head = `Ended early after ${s.hands} hands`;
+  let h = `<button class="btn ghost" id="rvBack">← All results</button><h1>${esc(head)}</h1><p class="muted">${esc(runTitle(run))}${run.cfg.exam ? ' · exam mode' : ''} · ${esc(when(run.t0))}${live ? ' · still in progress' : ''}</p>`;
+  const fig = (b, t) => `<div class="fig"><b>${b}</b><span>${t}</span></div>`;
+  h += `<div class="figs">${fig(s.hands, 'Hands played')}${fig(s.perDec.toFixed(2) + 'bb', 'EV lost per decision')}${fig(pc(s.acc), 'Decisions on the best line')}${run.kind === 'cash' ? fig(f1(s.bb100), 'bb per 100 hands') : fig(run.prize ? pc(run.prize) : '—', 'Share of the prize pool')}</div>`;
+  const evView = run.kind === 'cash' && S.rvChart === 'ev';
+  const chTitle = run.kind !== 'cash' ? 'Your stack over the tournament' : evView ? 'EV lost over the session' : 'Net result over the session';
+  const chSeg = run.kind === 'cash' ? `<div class="seg" role="group" aria-label="Graph"><button data-rc="net" aria-pressed="${!evView}">Net bb</button><button data-rc="ev" aria-pressed="${evView}">Cumulative EV lost</button></div>` : '';
+  h += `<div class="chhead"><h2>${chTitle}</h2>${chSeg}</div><div class="chart"><svg id="rvChart" role="img" aria-label="${run.kind !== 'cash' ? 'Stack in big blinds by hand' : evView ? 'Cumulative EV lost in big blinds by hand' : 'Net big blinds by hand'}"></svg></div>`;
+  h += `<section class="box sumbox"><h2>Coach's summary</h2>`;
+  const mine = RV.busy === run.id, other = RV.busy && !mine;
+  if (coach.ok) h += `<button class="btn" id="rvSum"${RV.busy ? ' disabled' : ''}>${mine ? coachWho() + ' is writing…' : other ? coachWho() + ' is writing another summary…' : run.summary ? 'Write it again' : 'Summarize this ' + (run.kind === 'cash' ? 'session' : 'tournament') + ' with ' + coachName()}</button>${mine ? '<button class="btn ghost" id="rvSumStop">Stop</button>' : ''}`;
+  else h += `<p class="muted">${coachHint()}</p>`;
+  h += `<p id="sumTxt"></p>${RV.err && RV.errId === run.id ? `<p class="muted">${esc(RV.err)}</p>` : ''}</section>`;
+  h += `<div class="grid2"><section><h2>Where the EV went</h2>${ctx.length ? `<table class="stack"><thead><tr><th>Situation</th><th class="n">Decisions</th><th class="n">Avg lost</th><th class="n">Total</th></tr></thead><tbody>${ctx.slice(0, 8).map(x => `<tr><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n">${(x.loss / x.n).toFixed(2)}</td><td class="n">${x.loss.toFixed(1)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No graded decisions saved for this run.</p>'}</section>`;
+  h += `<section><h2>Biggest mistakes</h2>${worst.length ? worst.map(({ d, r, k }) => `<div class="mist" data-id="${esc(r.id)}" data-k="${k}"><div><span class="vchip v-${d.v}">${VLABEL[d.v]}</span> <b>−${d.loss.toFixed(2)}bb</b> <span class="mc">${miniCards(r.cards)}</span></div><p>${r.rh ? 'Hand ' + r.rh + ' · ' : ''}${STREET[d.st]}, ${esc(ctxLabel(d.ctx))}: you ${esc(String(d.ch).toLowerCase())}, best was ${esc(String(d.best).toLowerCase())}.</p>${r.hand ? '<div class="acts"><button class="mini" data-m="replay">Watch replay</button><button class="mini" data-m="exact">Play it again</button></div>' : ''}</div>`).join('') : '<p class="muted">Nothing costly. Clean play.</p>'}</section></div>`;
+  if (run.final && run.final.length) h += `<h2>Standings</h2><table class="stack"><thead><tr><th>Place</th><th>Player</th><th class="n">Prize</th></tr></thead><tbody>${run.final.map(x => `<tr class="${x.hero ? 'me' : ''}"><td>${x.pl ? PT.ordinal(x.pl) : 'Still in'}</td><td>${esc(x.hero ? 'You' : x.n)}</td><td class="n">${x.pr ? pc(x.pr) : x.pl ? '—' : x.bb + 'bb'}</td></tr>`).join('')}</tbody></table>`;
+  if (hands.length) h += `<h2>Hands with decisions</h2><table class="stack"><thead><tr><th>Hand</th><th>Cards</th><th>Situation</th><th class="n">Result</th><th class="n">EV lost</th><th></th></tr></thead><tbody>${hands.slice(-80).reverse().map(r => `<tr data-id="${esc(r.id)}"><td>${r.rh || ''}</td><td><span class="mc">${miniCards(r.cards)}</span></td><td>${esc((r.dec[0] && r.dec[0].ctx) || '')}${r.dec.length > 1 ? ` <span class="muted">+${r.dec.length - 1}</span>` : ''}</td><td class="n"><span class="${r.net >= 0 ? 'pos' : 'neg'}">${f1(+r.net)}</span></td><td class="n"><span class="vchip v-${worstV(r)}">${(+r.loss).toFixed(2)}</span></td><td class="n">${r.hand ? '<button class="mini" data-h="replay">Watch replay</button>' : ''}</td></tr>`).join('')}</tbody></table>`;
+  if (run.events && run.events.length && run.kind !== 'cash') h += `<details class="evlog"><summary>Tournament log</summary><ol>${run.events.slice().reverse().map(x => `<li><span class="muted">Hand ${x.h}</span> ${esc(x.e)}</li>`).join('')}</ol></details>`;
+  h += reportFoot(run, live);
+  el.innerHTML = h;
+  $('#sumTxt').textContent = run.summary || '';
+  wireReportFoot(run);
+  if ($('#rvSum')) $('#rvSum').onclick = () => summarizeRun(run, s, ctx, worst, items.length);
+  if ($('#rvSumStop')) $('#rvSumStop').onclick = () => { if (RV.ctl) RV.ctl.abort(); };
+  const back = { view: 'report', id: run.id, label: 'Back to the report' };
+  el.querySelectorAll('.mist [data-m]').forEach(b => b.onclick = () => {
+    const m = b.closest('.mist'), r = HIST.list.find(x => x.id === m.dataset.id), k = +m.dataset.k; if (!r) return;
+    if (b.dataset.m === 'replay') startReplay(r, r.dec[k].hi || 0, back); else startDrill(r, 'exact', k, back);
+  });
+  el.querySelectorAll('[data-h]').forEach(b => b.onclick = () => { const r = HIST.list.find(x => x.id === b.closest('tr').dataset.id); if (r) startReplay(r, 0, back); });
+  el.querySelectorAll('[data-rc]').forEach(b => b.onclick = () => { S.rvChart = b.dataset.rc; store('pdt-settings', S); renderResults(); });
+  const at = i => i ? 'Hand ' + i : 'Start';
+  const pts = evView ? evGraphOf(run) : run.graph || [];
+  chart($('#rvChart'), () => lineChart($('#rvChart'), pts, run.kind !== 'cash'
+    ? { zero: true, color: '#7fb6ff', fill: 'rgba(127,182,255,.12)', fmt: v => Math.round(v) + '', xlabel: 'hands (stack in big blinds)', empty: 'Play a few hands to see the graph', tip: (i, v) => `${at(i)}: ${v.toFixed(1)}bb stack` }
+    : evView ? { zero: true, color: '#ff6b52', fill: 'rgba(255,107,82,.12)', fmt: v => v.toFixed(1), xlabel: run.evGraph ? 'hands' : 'hands (rebuilt from saved hands)', empty: 'Play a few hands to see the graph', tip: (i, v) => `${at(i)}: ${v.toFixed(2)}bb EV lost so far` }
+    : { zero: true, color: '#5fd6a0', fill: 'rgba(95,214,160,.12)', fmt: v => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v)), xlabel: 'hands', empty: 'Play a few hands to see the graph', tip: (i, v) => `${at(i)}: ${f1(v)}bb net` }));
+}
+/* Cumulative EV lost by hand. Sessions from before evGraph existed (or with hands missing from it) rebuild it from
+   their saved hands; hands without a decision of yours cost nothing, and deleted hands are left out. */
+function evGraphOf(run) {
+  if (run.evGraph && run.evGraph.length === (run.graph || []).length) return run.evGraph;
+  const by = new Map(); for (const r of HIST.list) if (r.run === run.id && r.rh) by.set(r.rh, (by.get(r.rh) || 0) + (+r.loss || 0));
+  const pts = [0]; let c = 0;
+  for (let k = 1; k <= run.hands; k++) { c += by.get(k) || 0; pts.push(+c.toFixed(2)); }
+  return pts;
+}
+const reportFoot = (run, live) => `<div class="foot">${live ? '<button class="btn pri" id="rvResume">Resume</button>' : ''}<button class="btn ghost" id="rvDel">${RV.del === run.id ? 'Click again to delete' : 'Delete this ' + (run.kind === 'cash' ? 'session' : 'tournament')}</button></div>`;
+function wireReportFoot(run) {
+  $('#rvBack').onclick = () => { RV.id = null; disarmDel(); renderResults(); };
+  if ($('#rvResume')) $('#rvResume').onclick = () => resumeRun(run);
+  $('#rvDel').onclick = () => {
+    if (RV.del !== run.id) {
+      disarmDel(); RV.del = run.id; renderResults();
+      RV.delT = setTimeout(() => { if (RV.del === run.id) { RV.del = null; if (pane === 'results' && RV.id === run.id) renderResults(); } }, 4000);
+      return;
+    }
+    disarmDel(); deleteRun(run);
+  };
+}
+/* Exam mode while the run is live: no grades until it ends */
+function renderLockedReport(el, run, s, hands) {
+  let h = `<button class="btn ghost" id="rvBack">← All results</button><h1>${run.kind === 'cash' ? 'Session' : 'Tournament'} in progress</h1><p class="muted">${esc(runTitle(run))} · exam mode · ${esc(when(run.t0))}</p>`;
+  h += `<div class="figs"><div class="fig"><b>${s.hands}</b><span>Hands played</span></div><div class="fig"><b>${hands.length}</b><span>Hands with decisions</span></div>${run.kind === 'cash' ? `<div class="fig"><b>${f1(s.net)}bb</b><span>Net so far</span></div>` : `<div class="fig"><b>${PT.remaining(run)}</b><span>Players left</span></div>`}</div>`;
+  h += '<div class="empty">Exam mode: grades, EV lost and the coach summary unlock when the run ends. Finish it or end it early to see them.</div>';
+  h += reportFoot(run, true);
+  el.innerHTML = h;
+  wireReportFoot(run);
+}
+async function summarizeRun(run, s, ctx, worst, nDec) {
+  if (!coach.ok || RV.busy) return;
+  const ctl = new AbortController(), prev = run.summary || '';
+  RV.busy = run.id; RV.ctl = ctl; RV.err = ''; RV.errId = null; renderResults();
+  const p = [
+    `You are a no-limit hold'em coach. Write a short review of one ${run.kind === 'cash' ? 'cash session' : 'tournament'} for a ${S.level} player: 120 to 180 words of plain text, no headings, no lists, no markdown.`,
+    'Use only the numbers given. Open with a one-sentence verdict on the quality of their decisions (judge the decisions, not the luck), then name the one or two leaks that cost the most and what to do differently, then one thing they did well.',
+    '',
+    `Format: ${runTitle(run)}${run.cfg.exam ? ' (played in exam mode, grades hidden)' : ''}.`,
+    `Result: ${runResult(run)}.`,
+    `Hands played: ${s.hands}. Graded decisions saved: ${nDec}. EV lost per decision: ${s.perDec.toFixed(2)}bb. Decisions on the best line (one-step estimate): ${pc(s.acc)}. Total EV lost: ${s.evLoss.toFixed(1)}bb.`,
+    `EV lost by situation: ${ctx.slice(0, 5).map(x => `${x.k}: ${x.loss.toFixed(1)}bb over ${x.n} decisions`).join('; ') || 'none'}.`,
+    `Biggest single mistakes: ${worst.slice(0, 3).map(({ d, r }) => `${STREET[d.st]}, ${ctxLabel(d.ctx)}, holding ${r.cards}: chose ${d.ch}, best was ${d.best} (lost ${d.loss.toFixed(2)}bb)`).join('; ') || 'none'}.`
+  ].join('\n');
+  try {
+    const r = await coach.fn(p, { signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted) return; run.summary = text; const t = $('#sumTxt'); if (t && RV.id === run.id) t.textContent = text; } });
+    if (ctl.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    run.summary = r.text || run.summary || '';
+    if (RUNS.list.includes(run)) { run.ed = Date.now(); storeRuns(); dbSet(run); }
+  } catch (e) {
+    run.summary = prev; // keep the last complete summary rather than half of a new one
+    if (ctl.signal.aborted) { /* stopped by the user or by deleting the run */ }
+    else if (e && e.code === 'not_granted') coachSync();
+    else { RV.err = e && e.code === 'rate_limited' ? `${coachWho()} is busy. Try again in a minute.` : e && e.code && e.code !== 'http' ? coachErrText(e) : `${coachWho()} could not write the summary this time.`; RV.errId = run.id; }
+  }
+  if (RV.ctl === ctl) { RV.busy = null; RV.ctl = null; }
+  if (pane === 'results') renderResults();
+}
+
+/* ---------- History ---------- */
+const SCORING = [['all', 'Chip EV and ICM'], ['chip', 'Chip EV only'], ['icm', 'ICM only']];
+const isIcm = r => !!(r.icm || (r.hand && r.hand.cfg && r.hand.cfg.prizes));
+const HV = { q: '', mode: 'all', grade: 'all', star: false, more: false, sit: 'all', pos: 'all', fmt: 'all', icm: 'all', date: 'all', run: 'all', drills: true, sel: new Set(), open: new Set(), limit: 40, built: false };
+function hayOf(r) {
+  const lk = lockedRec(r); // a live exam hand must not be findable by its grade ("blunder") or mistake type
+  let s = [r.label, r.pos, KIND[r.mode], r.note, r.cards, ...r.dec.map(d => lk ? `${d.ctx} ${d.ch} ${STREET[d.st]}` : `${d.ctx} ${d.ch} ${d.err || ''} ${VLABEL[d.v]} ${STREET[d.st]}`)].join(' ');
+  const c = r.cards || '';
+  if (c.length >= 4) {
+    const ri = x => PT.RANKS.indexOf(x), [a, b] = ri(c[0]) >= ri(c[2]) ? [c[0], c[2]] : [c[2], c[0]];
+    s += ` ${a}${b} ${b}${a} ${a}${b}${a === b ? '' : c[1] === c[3] ? 's' : 'o'}`;
+  }
+  return s.toLowerCase();
+}
+function handMatch(r, F) {
+  if (!F.drills && r.mode === 'drill' && F.mode !== 'drill') return false;
+  if (F.mode && F.mode !== 'all') { const spot = r.mode === 'random' || r.mode === 'pick' || r.mode === 'natural'; if (F.mode === 'spots' ? !spot : r.mode !== F.mode) return false; }
+  if (F.fmt && F.fmt !== 'all' && r.fmt !== F.fmt) return false;
+  if (F.icm && F.icm !== 'all' && (F.icm === 'icm') !== isIcm(r)) return false;
+  if (F.pos && F.pos !== 'all' && r.pos !== F.pos) return false;
+  if (F.sit && F.sit !== 'all' && !r.dec.some(d => d.ctx === F.sit)) return false;
+  if (F.grade && F.grade !== 'all') { if (lockedRec(r)) return false; const w = VRANK[worstV(r)]; if (F.grade === 'clean' ? w > 0 : w < VRANK[F.grade]) return false; }
+  if (F.star && !r.star) return false;
+  if (F.date && F.date !== 'all') {
+    const n = new Date(), t0 = F.date === 'today' ? new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime() : Date.now() - (F.date === '7d' ? 7 : 30) * 864e5;
+    if (r.t < t0) return false;
+  }
+  if (F.run && F.run !== 'all' && r.run !== F.run) return false;
+  if (F.q) { const hay = hayOf(r); for (const w of F.q.toLowerCase().split(/\s+/).filter(Boolean)) if (!hay.includes(w)) return false; }
+  return true;
+}
+function renderHistory() {
+  const el = $('#history');
+  if (!HV.built) {
+    el.innerHTML = `<h1>History</h1><p class="muted" id="hWhere"></p><div class="warn" id="hWarn" hidden></div>
+    <div class="iobar"><button class="btn ghost" id="hCopyJ">Copy backup (JSON)</button><button class="btn ghost" id="hDlJ" hidden>Download backup</button><button class="btn ghost" id="hImpJ">Import backup</button><input type="file" id="hFile" accept="application/json,.json" hidden></div>
+    <div class="filters">
+      <label class="fld grow">Search<input type="search" id="hQ" placeholder="Cards, spot or note, e.g. AKs river" autocomplete="off"></label>
+      <label class="fld">Hands from${selHTML('hMode', HV.mode, MODES)}</label>
+      <label class="fld">Grade${selHTML('hGrade', HV.grade, [['all', 'Any grade'], ['inacc', 'Inaccuracy or worse'], ['mistake', 'Mistake or worse'], ['blunder', 'Blunders only'], ['clean', 'All on the best line']])}</label>
+      <label class="chk"><input type="checkbox" id="hStar"> Starred only</label>
+      <button class="btn ghost" id="hMoreF" aria-expanded="false">More filters</button>
+    </div>
+    <div class="filters" id="hMoreBox" hidden>
+      <label class="fld">Situation<select id="hSit"></select></label>
+      <label class="fld">Position<select id="hPos"></select></label>
+      <label class="fld">Game${selHTML('hFmt', HV.fmt, [['all', 'Cash and tournaments'], ['cash', 'Cash'], ['mtt', 'Tournaments']])}</label>
+      <label class="fld">Scoring${selHTML('hIcm', HV.icm, SCORING)}</label>
+      <label class="fld">When${selHTML('hDate', HV.date, DATES)}</label>
+      <label class="fld">Session or tournament<select id="hRun"></select></label>
+      <label class="chk"><input type="checkbox" id="hDrills" checked> Include drills</label>
+    </div>
+    <div class="selbar" id="hSelbar"></div>
+    <div id="hList"></div>`;
+    let qt = 0;
+    $('#hQ').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { HV.q = e.target.value.trim(); HV.limit = 40; renderHistList(); }, 150); };
+    for (const [id, key] of [['#hMode', 'mode'], ['#hGrade', 'grade'], ['#hSit', 'sit'], ['#hPos', 'pos'], ['#hFmt', 'fmt'], ['#hIcm', 'icm'], ['#hDate', 'date'], ['#hRun', 'run']]) $(id).onchange = e => { HV[key] = e.target.value; HV.limit = 40; renderHistList(); };
+    $('#hStar').onchange = e => { HV.star = e.target.checked; renderHistList(); };
+    $('#hDrills').onchange = e => { HV.drills = e.target.checked; renderHistList(); };
+    $('#hCopyJ').onclick = () => copyText(backupJSON(), `Backup copied: ${HIST.list.length} hands and ${RUNS.list.length} sessions or tournaments. Paste it into a file to keep it.`);
+    $('#hDlJ').onclick = downloadBackup;
+    $('#hImpJ').onclick = () => $('#hFile').click();
+    $('#hFile').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) importBackup(f); };
+    $('#hMoreF').onclick = () => { HV.more = !HV.more; $('#hMoreBox').hidden = !HV.more; $('#hMoreF').setAttribute('aria-expanded', String(HV.more)); };
+    const list = $('#hList');
+    list.addEventListener('click', histClick);
+    list.addEventListener('change', e => {
+      const row = e.target.closest('.hrow'); if (!row) return;
+      const r = HIST.list.find(x => x.id === row.dataset.id); if (!r) return;
+      if (e.target.classList.contains('hck')) { if (e.target.checked) HV.sel.add(r.id); else HV.sel.delete(r.id); renderSelbar(); }
+      if (e.target.classList.contains('hnote')) { r.note = e.target.value.slice(0, 2000); r.ed = Date.now(); persistHand(r); toast('Note saved.'); }
+    });
+    HV.built = true;
+  }
+  const keep = (sel, opts, key) => { const x = $(sel); x.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join(''); if (!opts.some(o => o[0] === HV[key])) HV[key] = 'all'; x.value = HV[key]; };
+  const ctxs = [...new Set(HIST.list.flatMap(r => r.dec.map(d => d.ctx)).filter(Boolean))].sort();
+  const poss = [...new Set(HIST.list.map(r => r.pos).filter(Boolean))].sort();
+  keep('#hSit', [['all', 'Any situation'], ...ctxs.map(c => [c, c])], 'sit');
+  keep('#hPos', [['all', 'Any position'], ...poss.map(p => [p, p])], 'pos');
+  keep('#hRun', [['all', 'Any'], ...RUNS.list.map(r => [r.id, `${runTitle(r)} · ${when(r.t0)}`])], 'run');
+  $('#hMoreBox').hidden = !HV.more;
+  $('#hDlJ').hidden = !canDownload();
+  const w = $('#hWarn'), local = HIST.ready && HIST.where === 'browser', dl = canDownload() ? 'Copy or download' : 'Copy';
+  // localStorage keeps 300 hands (100 when full); IndexedDB keeps HIST_MAX, so it warns only close to that
+  if (local && idbOn()) { w.hidden = HIST.list.length < HIST_MAX - 200; w.textContent = `This browser keeps your newest ${HIST_MAX.toLocaleString()} hands (you have ${HIST.list.length.toLocaleString()}). ${dl} a backup to keep older ones.`; }
+  else {
+    w.hidden = !(local && (HIST.trimmed || HIST.list.length >= 250));
+    w.textContent = HIST.trimmed ? `Browser storage is full, so only your newest 100 hands are kept after a reload. ${dl} a backup to keep the rest.` : `This browser keeps your newest 300 hands (you have ${HIST.list.length}). ${dl} a backup to keep older ones.`;
+  }
+  $('#hWhere').textContent = whereText() + (HIST.ready || HIST.where === 'account' ? ' Star hands, add notes, replay or drill them, and delete the ones you do not need.' : '');
+  renderHistList();
+}
+let histRows = [];
+function renderHistList() {
+  histRows = HIST.list.filter(r => handMatch(r, HV));
+  const ids = new Set(histRows.map(r => r.id));
+  for (const id of [...HV.sel]) if (!ids.has(id)) HV.sel.delete(id);
+  const L = $('#hList');
+  if (!HIST.list.length) L.innerHTML = '<div class="empty">No hands yet. Every hand where you make a decision is saved here.</div>';
+  else if (!histRows.length) L.innerHTML = '<div class="empty">No hands match these filters.</div>';
+  else L.innerHTML = histRows.slice(0, HV.limit).map(rowHTML).join('') + (histRows.length > HV.limit ? `<div class="foot left"><button class="btn" id="hMoreRows">Show ${Math.min(40, histRows.length - HV.limit)} more</button></div>` : '');
+  if ($('#hMoreRows')) $('#hMoreRows').onclick = () => { HV.limit += 40; renderHistList(); };
+  renderSelbar();
+}
+function renderSelbar() {
+  const el = $('#hSelbar');
+  if (!histRows.length) { el.innerHTML = ''; return; }
+  const all = histRows.every(r => HV.sel.has(r.id)), n = HV.sel.size;
+  el.innerHTML = `<label class="chk"><input type="checkbox" id="hAll"${all ? ' checked' : ''}> Select all ${histRows.length}</label><button class="btn" id="hDel"${n ? '' : ' disabled'}>Delete selected${n ? ` (${n})` : ''}</button><span class="muted">${histRows.length} of ${HIST.list.length} hands</span>`;
+  $('#hAll').onchange = e => { if (e.target.checked) histRows.forEach(r => HV.sel.add(r.id)); else HV.sel.clear(); renderHistList(); };
+  $('#hDel').onclick = () => deleteHands([...HV.sel]);
+}
+// a decision's context without its "Street: " prefix, for lines that already name the street
+const ctxLabel = c => String(c || '').replace(/^\w+: /, '');
+function rowHTML(r) {
+  const w = worstV(r), open = HV.open.has(r.id), lk = lockedRec(r);
+  const sub = [r.pos, r.drill ? 'Drill: ' + (DRILL[r.drill.type] || '').toLowerCase() : KIND[r.mode] || 'Spot', when(r.t), r.note ? 'has a note' : ''].filter(Boolean).join(' · ');
+  let h = `<article class="hrow${open ? ' open' : ''}" data-id="${esc(r.id)}"><div class="hline"><input type="checkbox" class="hck" aria-label="Select this hand"${HV.sel.has(r.id) ? ' checked' : ''}><button class="star" aria-pressed="${!!r.star}" aria-label="${r.star ? 'Remove star' : 'Star this hand'}">★</button><button class="hsum" aria-expanded="${open}"><span class="mc">${miniCards(r.cards)}</span><span class="ht"><b>${esc(r.label || 'Hand')}</b><span class="muted">${esc(sub)}</span></span><span class="hn"><span class="${+r.net >= 0 ? 'pos' : 'neg'}">${f1(+r.net)}bb</span>${lk ? '<span class="vchip">exam</span>' : `<span class="vchip v-${w}">${(+r.loss).toFixed(2)} lost</span>`}</span></button></div>`;
+  if (open) {
+    h += '<div class="hdet">';
+    if (r.hand && r.hand.board.length) h += `<div class="hb"><span class="muted">Board</span><span class="mc">${r.hand.board.map(c => cardHTML(c)).join('')}</span></div>`;
+    if (lk) h += '<p class="muted">Exam mode: the grades for this hand unlock when its run ends.</p>';
+    else h += `<ol class="declist">${r.dec.map(d => `<li><span class="vchip v-${d.v}">${VLABEL[d.v]}</span> ${STREET[d.st]} · ${esc(ctxLabel(d.ctx))}: you ${esc(String(d.ch).toLowerCase())}${d.v !== 'best' ? `; best was ${esc(String(d.best).toLowerCase())}` : ''} <b>−${(+d.loss).toFixed(2)}bb</b></li>`).join('')}</ol>`;
+    h += `<label class="fld">Note<textarea class="hnote" rows="2" maxlength="2000" placeholder="What did you learn from this hand?">${esc(r.note || '')}</textarea></label>`;
+    if (r.hand) {
+      if (r.dec.length > 1 && !lk) h += `<label class="fld">Drill from${selHTML('', lk ? 0 : worstIdx(r), r.dec.map((d, i) => [i, `${STREET[d.st]}: ${lk ? 'decision ' + (i + 1) : VLABEL[d.v]}, you ${String(d.ch).toLowerCase()}`]), 'hdec')}</label>`;
+      h += `<div class="acts"><button class="btn" data-a="replay">Watch replay</button><button class="btn ghost" data-a="copy">Copy hand</button>${lk ? '' : Object.keys(DRILL).filter(t => PT.canDrill(r, t)).map(t => `<button class="btn" data-a="${t}">${DRILL[t]}</button>`).join('')}<button class="btn ghost" data-a="del">Delete</button></div>`;
+      if (lk) h += '<p class="muted">Drills for this hand unlock with its grades.</p>';
+    } else h += '<p class="muted">Replays and drills work for hands saved after this update.</p><div class="acts"><button class="btn ghost" data-a="del">Delete</button></div>';
+    h += '</div>';
+  }
+  return h + '</article>';
+}
+function histClick(e) {
+  const row = e.target.closest('.hrow'); if (!row) return;
+  const r = HIST.list.find(x => x.id === row.dataset.id); if (!r) return;
+  if (e.target.closest('.star')) { r.star = !r.star; r.ed = Date.now(); persistHand(r); renderHistList(); return; }
+  if (e.target.closest('.hsum')) { if (HV.open.has(r.id)) HV.open.delete(r.id); else HV.open.add(r.id); renderHistList(); return; }
+  const a = e.target.closest('[data-a]'); if (!a) return;
+  const back = { view: 'history', label: 'Back to history' };
+  const sel = row.querySelector('.hdec'), k = sel ? +sel.value : worstIdx(r);
+  if (a.dataset.a === 'replay') startReplay(r, 0, back);
+  else if (a.dataset.a === 'del') deleteHands([r.id]);
+  else if (a.dataset.a === 'copy') copyText(handText(r), 'Hand copied as text.');
+  else if (DRILL[a.dataset.a] && !lockedRec(r)) startDrill(r, a.dataset.a, k, back);
+}
+function deleteHands(ids) {
+  const set = new Set(ids), removed = HIST.list.filter(r => set.has(r.id));
+  if (!removed.length) return;
+  HIST.list = HIST.list.filter(r => !set.has(r.id)); storeHands();
+  const gone = removed.map(r => r.id);
+  dbDel(gone);
+  for (const id of gone) HV.sel.delete(id);
+  refreshView();
+  toast(`Deleted ${removed.length} hand${removed.length > 1 ? 's' : ''}.`, () => {
+    undoDel(gone);
+    const have = new Set(HIST.list.map(x => x.id));
+    HIST.list = HIST.list.concat(removed.filter(r => !have.has(r.id))).sort((a, b) => b.t - a.t);
+    storeHands(); for (const r of removed) dbSet(r);
+    refreshView();
+  });
+}
+
+/* ---------- Replay a saved hand ---------- */
+function startReplay(rec, s, back) {
+  if (H) clearTimeout(H.timer);
+  stopCoach(); cancelSolve();
+  G = null; H = null;
+  play = { kind: 'replay', rec, step: -1, back, show: false };
+  showPane('play');
+  replayGo(s || 0);
+  window.scrollTo(0, 0);
+}
+function replayGo(s) {
+  if (!play || play.kind !== 'replay') return;
+  const rec = play.rec, h = rec.hand, n = h.acts.length;
+  s = Math.max(0, Math.min(n, s));
+  if (G && H && s === play.step + 1 && !G.over) { const a = h.acts[play.step]; doAct({ i: a.i, kind: a.kind, to: a.to }); }
+  else if (!(G && H && s === play.step)) {
+    G = PT.replayState({ hand: h, sit: rec.sit, label: rec.label }, 0);
+    const ok = rec.dec.every(d => d.g) && !lockedRec(rec);
+    // copies: coach state (loading, errors, half-written text) must not leak into the saved record;
+    // a finished explanation is written back through DREC by explain()
+    const copy = g => Object.assign({}, g, { opts: (g.opts || []).map(o => Object.assign({}, o)), facts: Object.assign({}, g.facts), cs: 'idle' });
+    H = { decisions: ok ? rec.dec.map(d => copy(d.g)) : [], log: [], E: null, sel: -1, saved: true, timer: 0, lastStreet: -1, rec };
+    H.decisions.forEach((d, k) => DREC.set(d, { rec, k }));
+    seen = new Set(); logStreet();
+    for (let k = 0; k < s && !G.over; k++) { const a = h.acts[k]; doAct({ i: a.i, kind: a.kind, to: a.to }); }
+  }
+  play.step = s;
+  H.sel = H.decisions.length ? rec.dec.findIndex(d => d.hi === s) : -1;
+  render(); renderGrade();
+}
+/* The scrubber is built once per replay and kept across steps, so dragging it is not interrupted */
+function renderReplayControls(el) {
+  const rec = play.rec, n = rec.hand.acts.length, s = play.step, k = H.sel;
+  let sc = el.querySelector('#rScrub');
+  if (!sc || sc.dataset.id !== rec.id) {
+    const lk = lockedRec(rec), pos = x => `calc(9px + (100% - 18px) * ${n ? x / n : 0})`;
+    const ticks = rec.dec.map((d, i) => `<i style="left:${pos(d.hi || 0)}" class="${lk ? '' : 'v-' + d.v}" title="Your decision ${i + 1}"></i>`).join('');
+    el.innerHTML = `<div id="rpTop"></div><div class="scrub"><input type="range" id="rScrub" data-id="${esc(rec.id)}" min="0" max="${n}" step="1" value="${s}" aria-label="Replay position"><div class="ticks" aria-hidden="true">${ticks}</div></div><div id="rpCtl"></div>`;
+    sc = $('#rScrub');
+    sc.oninput = () => replayGo(+sc.value);
+  } else if (+sc.value !== s) sc.value = s;
+  sc.setAttribute('aria-valuetext', s >= n ? 'End of the hand' : `Action ${s + 1} of ${n}`);
+  let h = `<div class="acts rp"><button class="act" id="rFirst"${s === 0 ? ' disabled' : ''} aria-label="Back to the start">⏮</button><button class="act" id="rPrev"${s === 0 ? ' disabled' : ''}>◀ Back</button><button class="act raise" id="rNext"${s >= n ? ' disabled' : ''}>Next ▶</button><button class="act" id="rLast"${s >= n ? ' disabled' : ''} aria-label="Jump to the end">⏭</button></div>`;
+  const who = s < n ? (rec.hand.acts[s].i === rec.hand.hero ? 'your move' : esc(G.players[rec.hand.acts[s].i].name) + ' to act') : '';
+  $('#rpTop').innerHTML = h;
+  h = `<div class="rpinfo"><span class="kbd">${s >= n ? 'End of the hand' : `Action ${s + 1} of ${n}: ${who}`} · arrows step, Home/End jump · ticks mark your decisions</span><span class="rpx"><button class="mini" id="rCopy">Copy hand</button><label class="chk"><input type="checkbox" id="rShow"${play.show ? ' checked' : ''}> Show everyone's cards</label></span></div>`;
+  if (k >= 0 && !lockedRec(rec)) {
+    const types = Object.keys(DRILL).filter(t => PT.canDrill(rec, t));
+    h += `<div class="drill"><span class="kbd">You chose ${esc(String(rec.dec[k].ch).toLowerCase())} here. Try it again:</span><div class="acts">${types.map(t => `<button class="act drillb" data-rd="${t}">${t === 'exact' ? 'Play it differently from here' : DRILL[t]}</button>`).join('')}</div></div>`;
+  }
+  $('#rpCtl').innerHTML = h;
+  $('#rFirst').onclick = () => replayGo(0);
+  $('#rPrev').onclick = () => replayGo(s - 1);
+  $('#rNext').onclick = () => replayGo(s + 1);
+  $('#rLast').onclick = () => replayGo(n);
+  $('#rShow').onchange = e => { play.show = e.target.checked; render(); };
+  $('#rCopy').onclick = () => copyText(handText(rec), 'Hand copied as text.');
+  el.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => startDrill(rec, b.dataset.rd, k, { slot: { G, H, play }, label: 'Back to the replay' }));
+}
+
+/* ---------- Copy, backup and import ---------- */
+/* Clipboard from a click; where that is blocked, a box to copy from by hand */
+async function copyText(text, ok) {
+  try { await navigator.clipboard.writeText(text); toast(ok); return; } catch (e) { /* try the older way */ }
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(ta); ta.select(); const done = document.execCommand('copy'); ta.remove();
+    if (done) { toast(ok); return; }
+  } catch (e) { /* show the box */ }
+  $('#copyTx').value = text; openSheet('#copySheet'); $('#copyTx').focus(); $('#copyTx').select();
+}
+$('#copyDone').onclick = () => closeSheet('#copySheet');
+/* A saved hand as plain text: seats, action by street, result, and the grades unless they are still locked */
+function handText(r) {
+  const h = r.hand, lk = lockedRec(r);
+  if (!h) return `${r.label || 'Hand'} · ${when(r.t)}\nYou: ${r.pos} with ${r.cards}\nResult: ${f1(+r.net)}bb`;
+  const G0 = PT.replayState({ hand: h, sit: r.sit, label: r.label }, 0), out = [];
+  const game = h.cfg.format === 'mtt' ? 'Tournament' + (h.cfg.prizes ? (h.cfg.stage === 'bubble' ? ', money bubble (ICM)' : ', final table (ICM)') : '') : 'Cash game';
+  out.push(`${r.label || 'Hand'} · ${game}, ${G0.n === 2 ? 'heads-up' : G0.n + '-handed'}${h.cfg.ante ? ', big-blind ante' : ''} · ${when(r.t)}`);
+  out.push('Seats: ' + G0.players.map(p => `${p.pos} ${p.isHero ? 'You' : p.name} ${fb(p.start)}bb`).join(', ')); // before blinds and antes
+  const me = G0.players[G0.hero];
+  out.push(`You: ${me.pos} with ${(me.hand || []).map(cardTxt).join(' ')}`);
+  let st = -1, line = null;
+  for (const a of h.acts) {
+    if (G0.over) break;
+    if (G0.street !== st) { if (line) out.push(line); st = G0.street; line = `${STREET[st]}${st ? ` (${G0.board.map(cardTxt).join(' ')}, pot ${fb(PT.potOf(G0))})` : ''}:`; }
+    const p = G0.players[a.i], L = PT.legal(G0, a.i);
+    let kind = a.kind; if (kind === 'check' && L.toCall > 0) kind = 'call'; if (kind === 'call' && L.toCall === 0) kind = 'check';
+    let t, to = 0;
+    const v = w => p.isHero ? w : w.replace(/^(\w+)/, m => m + 's');
+    if (kind === 'fold' || kind === 'check') t = v(kind);
+    else if (kind === 'call') t = v('call') + ' ' + fb(L.callAmt) + (L.callAmt >= p.stack ? ' (all-in)' : '');
+    else { to = Math.max(L.minTo, Math.min(L.maxTo, a.to || L.minTo)); t = v(G0.street > 0 && G0.curBet === 0 ? 'bet' : 'raise to') + ' ' + fb(to) + (to >= L.maxTo ? ' (all-in)' : ''); }
+    line += `${line.endsWith(':') ? ' ' : ', '}${p.isHero ? 'You' : p.pos} ${t}`;
+    PT.act(G0, a.i, kind, to);
+  }
+  if (line) out.push(line);
+  if (G0.over && G0.results) {
+    if (G0.board.length) out.push('Board: ' + G0.board.map(cardTxt).join(' '));
+    if (G0.results.showdown) for (const p of G0.players) if (p.shown && !p.folded && p.hand) out.push(`${p.isHero ? 'You show' : p.pos + ' ' + p.name + ' shows'} ${p.hand.map(cardTxt).join(' ')}: ${PT.describe(G0.results.scores[p.i]).toLowerCase()}`);
+  }
+  out.push(`Result: ${f1(+r.net)}bb`);
+  if (lk) out.push('Grades: hidden until the exam-mode run ends.');
+  else for (const d of r.dec) out.push(`${STREET[d.st]} · ${ctxLabel(d.ctx)}: you ${String(d.ch).toLowerCase()}. ${VLABEL[d.v]}, −${(+d.loss).toFixed(2)}bb${d.v !== 'best' ? `; best was ${String(d.best).toLowerCase()}` : ''}.`);
+  if (r.note) out.push('Note: ' + r.note);
+  return out.join('\n');
+}
+const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list });
+/* Download: inside Claude, the page's downloads capability; elsewhere a normal browser download (Blob + <a download>).
+   Copy backup stays as the way out when neither works. */
+const DL = { fn: null, native: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function' && 'download' in document.createElement('a') };
+const canDownload = () => !!(DL.fn || DL.native);
+(async () => {
+  try { DL.fn = window.claude && window.claude.use ? await window.claude.use('downloads') : null; } catch (e) { DL.fn = null; }
+  if (DL.fn && pane === 'history' && $('#hDlJ')) $('#hDlJ').hidden = false;
+})();
+/* Local date, so a backup made late in the evening is not named after tomorrow */
+function backupName(d = new Date()) { const p = n => String(n).padStart(2, '0'); return `poker-trainer-backup-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`; }
+function saveBlob(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type })), a = document.createElement('a');
+  a.href = url; a.download = name; a.rel = 'noopener'; a.hidden = true;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000); // revoked once the browser has started the download
+}
+async function downloadBackup() {
+  const name = backupName();
+  if (DL.fn) {
+    try { await DL.fn.save({ filename: name, data: backupJSON() }); toast('Backup saved.'); return; }
+    catch (e) {
+      const c = e && e.code;
+      if (c === 'declined') return;
+      if (c === 'rate_limited') { toast('A save is already waiting for an answer. Try again in a moment.'); return; }
+      DL.fn = null; // fall through to a normal download
+    }
+  }
+  if (!DL.native) { if ($('#hDlJ')) $('#hDlJ').hidden = true; toast('Downloads are not available here. Use Copy backup instead.'); return; }
+  try { saveBlob(name, backupJSON(), 'application/json'); toast(`Backup downloaded: ${name}`); }
+  catch (e) { DL.native = false; if ($('#hDlJ')) $('#hDlJ').hidden = true; toast('Downloads are not available here. Use Copy backup instead.'); }
+}
+/* An imported file is checked field by field and rebuilt from known fields only (types, lengths and allowed values),
+   so a hand-edited or foreign file cannot inject markup or break the views. */
+const BK = (() => {
+  const num = (v, d = 0) => typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(+v) ? +v : d;
+  const int = (v, lo, hi, d) => { const x = Math.round(num(v, d)); return Math.max(lo, Math.min(hi, x)); };
+  const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
+  const one = (v, list, d) => list.includes(v) ? v : d;
+  const id = v => typeof v === 'string' && /^[\w-]{1,48}$/.test(v) ? v : null;
+  const list = (v, f, max) => Array.isArray(v) ? v.slice(0, max).map(f).filter(x => x != null) : [];
+  const card = v => Number.isInteger(v) && v >= 0 && v < 52 ? v : null;
+  const KINDS = ['fold', 'check', 'call', 'raise'], TY = Object.keys(PT.TYPES);
+  const POSN = [...new Set(Object.values(PT.POS).flat())];
+  const nums = (v, max) => list(v, x => num(x, null), max);
+  const series = v => { let last = 0; return Array.isArray(v) ? v.slice(0, 20001).map(x => (last = num(x, last))) : []; }; // keeps one point per hand
+  function handData(h) {
+    if (!h || typeof h !== 'object' || !Array.isArray(h.seats) || h.seats.length < 2 || h.seats.length > 9) return undefined; // positions exist for 2-9 seats
+    const n = h.seats.length, hero = int(h.hero, 0, n - 1, 0);
+    const c = h.cfg || {};
+    const holes = h.seats.map((_, i) => { const x = Array.isArray(h.holes) ? h.holes[i] : null; return Array.isArray(x) && x.length === 2 && card(x[0]) != null && card(x[1]) != null && x[0] !== x[1] ? [x[0], x[1]] : null; });
+    if (!holes[hero]) return undefined;
+    return {
+      cfg: { format: one(c.format, ['cash', 'mtt'], 'cash'), stage: one(c.stage, ['chip', 'bubble', 'final'], null), ante: !!c.ante, prizes: Array.isArray(c.prizes) ? nums(c.prizes, 9).map(x => Math.max(0, Math.min(1, x))) : null },
+      seats: h.seats.map((s, i) => ({ name: str(s && s.name, 24) || 'Player', type: i === hero ? 'hero' : one(s && s.type, TY, 'reg'), stack: int(s && s.stack, 1, 1e7, 10000) })),
+      holes, board: list(h.board, card, 5), hero,
+      acts: list(h.acts, a => a && typeof a === 'object' ? { st: int(a.st, 0, 3, 0), i: int(a.i, 0, n - 1, 0), kind: one(a.kind, KINDS, 'fold'), to: int(a.to, 0, 1e8, 0) } : null, 200)
+    };
+  }
+  function slim(g) {
+    if (!g || typeof g !== 'object') return undefined;
+    const opts = list(g.opts, o => o && typeof o === 'object' ? Object.assign({ label: str(o.label, 60), kind: one(o.kind, KINDS, 'fold'), ev: num(o.ev), act: o.act == null ? null : num(o.act), pf: num(o.pf), share: num(o.share), R: num(o.R, 1), custom: !!o.custom }, o.freq == null ? {} : { freq: Math.max(0, Math.min(1, num(o.freq))) }) : null, 20);
+    if (!opts.length) return undefined;
+    const f = g.facts && typeof g.facts === 'object' ? g.facts : {};
+    return {
+      v: one(g.v, Object.keys(VRANK), 'best'), loss: Math.max(0, num(g.loss)), idx: int(g.idx, 0, opts.length - 1, 0), best: int(g.best, 0, opts.length - 1, 0),
+      potBB: num(g.potBB), potRaw: num(g.potRaw, num(g.potBB)), toCall: num(g.toCall), eq: num(g.eq), need: num(g.need), BF: num(g.BF, 1), street: int(g.street, 0, 3, 0),
+      ctx: str(g.ctx, 80), err: g.err == null ? null : str(g.err, 60), coach: str(g.coach, 4000), hi: int(g.hi, 0, 400, 0), m: g.m == null ? undefined : one(g.m, ['River CFR', 'Push/fold CFR', 'Street CFR', 'Preflop table'], undefined),
+      exploit: g.exploit && typeof g.exploit === 'object' ? { label: str(g.exploit.label, 60), gain: num(g.exploit.gain), lossAct: num(g.exploit.lossAct) } : null,
+      opts,
+      facts: { fmt: str(f.fmt, 60), n: int(f.n, 2, 9, 6), ante: !!f.ante, pos: str(f.pos, 8), cards: str(f.cards, 12), board: str(f.board, 20), street: str(f.street, 10), eff: str(f.eff, 12), stack: str(f.stack, 12), pot: str(f.pot, 12), log: str(f.log, 600), sit: f.sit == null ? null : str(f.sit, 80), opp: list(f.opp, q => q && typeof q === 'object' ? { name: str(q.name, 24), pos: str(q.pos, 8), type: one(q.type, TY, 'reg'), stack: str(q.stack, 12) } : null, 9) }
+    };
+  }
+  function hand(x) {
+    if (!x || typeof x !== 'object' || !id(x.id) || !Array.isArray(x.dec) || !x.dec.length) return null;
+    const r = {
+      id: x.id, t: num(x.t, Date.now()), mode: one(x.mode, Object.keys(KIND), 'random'), fmt: one(x.fmt, ['cash', 'mtt'], 'cash'), n: int(x.n, 2, 9, 6),
+      sit: PT.SIT.some(s => s.id === x.sit) ? x.sit : null, label: str(x.label, 120), pos: one(x.pos, POSN, ''), cards: /^(?:[2-9TJQKA][shdc]){2}$/.test(x.cards) ? x.cards : '',
+      net: num(x.net), loss: Math.max(0, num(x.loss)), star: !!x.star, note: str(x.note, 2000),
+      dec: list(x.dec, d => d && typeof d === 'object' ? { ctx: str(d.ctx, 80), err: d.err == null ? null : str(d.err, 60), loss: Math.max(0, num(d.loss)), pot: num(d.pot), st: int(d.st, 0, 3, 0), v: one(d.v, Object.keys(VRANK), 'best'), ch: str(d.ch, 60), best: str(d.best, 60), hi: int(d.hi, 0, 400, 0), g: slim(d.g) } : null, 40)
+    };
+    if (!r.dec.length) return null;
+    const hd = handData(x.hand); if (hd) r.hand = hd;
+    if (x.icm) r.icm = int(x.icm, 1, 9, 2);
+    if (id(x.run)) { r.run = x.run; r.rh = int(x.rh, 0, 1e5, 0); }
+    if (x.drill && id(x.drill.of) && DRILL[x.drill.type]) r.drill = { of: x.drill.of, type: x.drill.type };
+    if (x.ed != null) r.ed = num(x.ed, r.t);
+    return r;
+  }
+  function run(x) {
+    if (!x || typeof x !== 'object' || x.typ !== 'run' || !id(x.id) || !['cash', 'sng', 'mtt'].includes(x.kind) || !x.cfg || typeof x.cfg !== 'object') return null;
+    const k = x.kind, c = x.cfg, cash = k === 'cash';
+    const size = int(c.size, 2, 9, 6), field = cash || k === 'sng' ? size : int(c.field, size, 1000, 45);
+    const cfg = { kind: k, size, field, opp: one(c.opp, OPP.map(o => o[0]), 'mix'), exam: !!c.exam };
+    if (cash) { cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0); } else cfg.struct = one(c.struct, Object.keys(PT.STRUCT), 'turbo');
+    const r = {
+      typ: 'run', id: x.id, kind: k, cfg, t0: num(x.t0, Date.now()), t: num(x.t, Date.now()), status: one(x.status, ['live', 'done', 'ended'], 'ended'),
+      hands: int(x.hands, 0, 1e5, 0), level: int(x.level, 0, PT.LEVELS.length - 1, 0), hil: int(x.hil, 0, 99, 0), heroNet: num(x.heroNet), bought: num(x.bought),
+      stats: { nDec: int(x.stats && x.stats.nDec, 0, 1e6, 0), loss: Math.max(0, num(x.stats && x.stats.loss)), good: int(x.stats && x.stats.good, 0, 1e6, 0) },
+      graph: series(x.graph), events: list(x.events, e => e && typeof e === 'object' ? { h: int(e.h, 0, 1e5, 0), e: str(e.e, 200) } : null, 150),
+      payouts: nums(x.payouts, 200).map(v => Math.max(0, Math.min(1, v))), place: x.place == null ? null : int(x.place, 1, 1000, 1), prize: Math.max(0, Math.min(1, num(x.prize))),
+      players: list(x.players, p => p && typeof p === 'object' ? { pid: int(p.pid, 0, 999, 0), name: str(p.name, 24) || 'Player', type: one(p.type, TY.concat('hero'), 'reg'), chips: int(p.chips, 0, 1e9, 0), out: int(p.out, 0, 1000, 0), prize: Math.max(0, Math.min(1, num(p.prize))) } : null, 1000),
+      tables: list(x.tables, t => t && typeof t === 'object' && Array.isArray(t.seats) ? { id: int(t.id, 1, 200, 1), seats: t.seats.slice(0, 9).map(s => s == null ? null : int(s, 0, 999, 0)), btn: int(t.btn, 0, size - 1, 0) } : null, 200)
+    };
+    if (!cash && !r.payouts.length) r.payouts = PT.payouts(k, field, size);
+    if (Array.isArray(x.evGraph)) r.evGraph = series(x.evGraph);
+    if (x.sum && typeof x.sum === 'object') { const s = x.sum; r.sum = { hands: int(s.hands, 0, 1e5, 0), evLoss: num(s.evLoss), perDec: num(s.perDec), acc: num(s.acc), net: num(s.net), bb100: num(s.bb100), place: s.place == null ? null : int(s.place, 1, 1000, 1), prize: num(s.prize), field: int(s.field, 2, 1000, field), left: int(s.left, 0, 1000, 0), chips: num(s.chips), bb: num(s.bb, 100) }; }
+    if (Array.isArray(x.final)) r.final = list(x.final, f => f && typeof f === 'object' ? { n: str(f.n, 24), pl: f.pl == null ? null : int(f.pl, 1, 1000, 1), bb: int(f.bb, 0, 1e7, 0), hero: !!f.hero, pr: Math.max(0, Math.min(1, num(f.pr))) } : null, 12);
+    if (typeof x.summary === 'string') r.summary = str(x.summary, 4000);
+    if (x.tEnd != null) r.tEnd = num(x.tEnd);
+    if (x.ed != null) r.ed = num(x.ed);
+    /* A live run must be whole to resume: every seat a real player, the hero first, still in and seated, nobody seated
+       twice, and someone alive at the hero's table to play against; otherwise it comes in as ended. */
+    const seated = r.tables.flatMap(t => t.seats.filter(s => s != null));
+    const ok = r.players.length === field && r.players.every((p, i) => p.pid === i) && r.players[0].type === 'hero' && r.players[0].out === 0 &&
+      r.tables.length && r.tables.every(t => t.seats.length === size && t.seats.every(s => s == null || s < field)) &&
+      new Set(seated).size === seated.length && seated.includes(0) && r.players.filter(p => !p.out).length >= 2 &&
+      r.tables.find(t => t.seats.includes(0)).seats.some(s => s != null && s !== 0 && !r.players[s].out);
+    if (!r.players.length || r.players[0].pid !== 0) r.players = [{ pid: 0, name: 'You', type: 'hero', chips: 0, out: 0 }];
+    if (r.status === 'live' && !ok) { r.status = 'ended'; r.tables = []; }
+    return r;
+  }
+  return { hand, run };
+})();
+const newer = (x, l) => Math.max(x.t || 0, x.ed || 0) > Math.max(l.t || 0, l.ed || 0);
+async function importBackup(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch (e) { toast('That file is not valid JSON.'); return; }
+  const rawH = Array.isArray(data) ? data.filter(x => x && x.dec) : data && Array.isArray(data.hands) ? data.hands : null;
+  const rawR = Array.isArray(data) ? data.filter(x => x && x.typ === 'run') : data && Array.isArray(data.runs) ? data.runs : [];
+  if (!rawH) { toast('That file is not a Poker Decision Trainer backup.'); return; }
+  const hands = rawH.slice(0, 5000).map(BK.hand).filter(Boolean), runsIn = rawR.slice(0, 500).map(BK.run).filter(Boolean);
+  if (!hands.length && !runsIn.length) { toast('No hands or sessions found in that file.'); return; }
+  const sync = [], ids = [];
+  let add = 0, upd = 0, same = 0;
+  const hById = new Map(HIST.list.map(x => [x.id, x]));
+  for (const x of hands) {
+    const l = hById.get(x.id);
+    if (!l) { hById.set(x.id, x); add++; sync.push(x); ids.push(x.id); }
+    else if (newer(x, l)) { for (const k of Object.keys(l)) if (!(k in x)) delete l[k]; Object.assign(l, x); upd++; sync.push(l); ids.push(x.id); }
+    else same++;
+  }
+  HIST.list = [...hById.values()].sort((a, b) => b.t - a.t);
+  if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
+  let rAdd = 0, rUpd = 0;
+  const rById = new Map(RUNS.list.map(x => [x.id, x]));
+  for (const x of runsIn) {
+    const l = rById.get(x.id);
+    if (!l) { rById.set(x.id, x); rAdd++; sync.push(x); ids.push(x.id); }
+    else if (!LIVE[x.id] && newer(x, l)) { Object.assign(l, x); rUpd++; sync.push(l); ids.push(x.id); } // a run open in this tab keeps its own state
+  }
+  RUNS.list = [...rById.values()].sort((a, b) => b.t - a.t);
+  undoDel(ids); // an imported copy wins over a delete still waiting to reach the account
+  storeHands(); storeRuns();
+  for (let i = 0; i < sync.length; i += 10) await Promise.allSettled(sync.slice(i, i + 10).map(dbSet)); // dbSet queues them until the account is ready
+  const sk = rawH.length - hands.length + rawR.length - runsIn.length;
+  toast(`Imported ${add} new hand${add === 1 ? '' : 's'}${upd ? `, updated ${upd}` : ''}${same ? `, ${same} already here` : ''}${rAdd + rUpd ? `; ${rAdd + rUpd} session${rAdd + rUpd === 1 ? '' : 's'} or tournament${rAdd + rUpd === 1 ? '' : 's'}` : ''}${sk ? `; skipped ${sk} unreadable` : ''}.`);
+  refreshView();
+}
+
+/* ---------- Leak report ---------- */
+const LV = { drills: true, mode: 'all', date: 'all', icm: 'all', sort: 'total' };
+const LEAK_MIN = 5; // decisions a situation needs before it can be called your biggest leak
+const TRAIN = { 'Preflop: open first in': 'rfi', 'Preflop: BB vs open': 'bbDefend', 'Preflop: facing an open': 'vsOpen', 'Preflop: facing a 3-bet': 'vs3bet', 'Preflop: facing a 4-bet+': 'vs4bet', 'Preflop: push or fold': 'pushfold', 'Preflop: facing an all-in': 'vsJam', 'Preflop: squeeze spot': 'squeeze', 'Flop: betting as the aggressor': 'cbetIP', 'Flop: facing a bet': 'vsCbet', 'Flop: facing a raise': 'vsCheckRaise', 'Turn: betting as the aggressor': 'turnBarrel', 'Turn: facing a bet': 'vsTurnBet', 'River: betting as the aggressor': 'riverValue', 'River: facing a bet': 'riverCatch' };
+function renderLeaks() {
+  sweepCharts();
+  const el = $('#leaks');
+  const L = HIST.list.filter(r => handMatch(r, { drills: LV.drills, mode: LV.mode, date: LV.date, icm: LV.icm }) && !lockedRec(r));
+  const where = whereText();
+  const filters = `<div class="filters"><label class="fld">Hands from${selHTML('lvMode', LV.mode, MODES)}</label><label class="fld">When${selHTML('lvDate', LV.date, DATES)}</label><label class="fld">Scoring${selHTML('lvIcm', LV.icm, SCORING)}</label><label class="fld">Rank situations by${selHTML('lvSort', LV.sort, [['total', 'Total EV lost'], ['avg', 'EV lost per decision']])}</label><label class="chk"><input type="checkbox" id="lvDrills"${LV.drills ? ' checked' : ''}> Include drills</label><button class="btn ghost" id="lvHist">Manage hands in History</button></div>`;
+  const decs = L.flatMap(h => h.dec);
+  let h;
+  if (!decs.length) h = `<h1>Leak report</h1><p class="muted">${where}</p>${filters}<div class="empty">${HIST.list.length ? 'No graded decisions match these filters.' : 'No graded hands yet. Play some spots, a session or a tournament, and your leaks show up here, sorted by the EV they cost you.'}</div>`;
+  else {
+    const nD = decs.length, tot = decs.reduce((s, d) => s + d.loss, 0), good = decs.filter(d => d.v === 'best').length;
+    const by = key => { const m = new Map(); for (const d of decs) { const k = d[key]; if (!k) continue; const x = m.get(k) || { k, n: 0, loss: 0, good: 0 }; x.n++; x.loss += d.loss; if (d.v === 'best') x.good++; m.set(k, x); } return [...m.values()].sort((a, b) => b.loss - a.loss); };
+    const err = by('err'), avg = x => x.loss / x.n;
+    // situations with too few decisions rank after the rest, so one bad hand cannot headline the report
+    const ctx = by('ctx').sort((a, b) => (b.n >= LEAK_MIN) - (a.n >= LEAK_MIN) || (LV.sort === 'avg' ? avg(b) - avg(a) : b.loss - a.loss));
+    const worst = ctx.find(x => x.n >= LEAK_MIN);
+    h = `<h1>${worst && worst.loss > 0.5 ? `Your biggest leak: ${esc(worst.k.toLowerCase())}` : 'Leak report'}</h1><p class="muted">${where} ${L.length} hands${L.some(r => r.mode === 'drill') ? ', drills included' : ''}.${worst ? '' : ` A situation needs ${LEAK_MIN} graded decisions before it can be called your biggest leak.`}</p>${filters}`;
+    h += `<div class="figs"><div class="fig"><b>${nD}</b><span>Graded decisions</span></div><div class="fig"><b>${(tot / nD).toFixed(2)}bb</b><span>EV lost per decision</span></div><div class="fig"><b>${pc(good / nD)}</b><span>Decisions on the best line</span></div><div class="fig"><b>${tot.toFixed(1)}bb</b><span>Total EV lost</span></div></div>`;
+    h += '<h2>EV lost per decision over time</h2><div class="chart"><svg id="trend" role="img" aria-label="Rolling EV lost per decision"></svg></div>';
+    h += `<div class="grid2"><section><h2>By situation</h2><table class="stack"><thead><tr><th>Situation</th><th class="n">Decisions</th><th class="n">Avg lost</th><th class="n">Total</th><th></th></tr></thead><tbody>${ctx.map(x => `<tr${x.n < LEAK_MIN ? ` class="few" title="Fewer than ${LEAK_MIN} decisions"` : ''}><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n">${(x.loss / x.n).toFixed(2)}</td><td class="n">${x.loss.toFixed(1)}</td><td class="n">${TRAIN[x.k] ? `<button class="mini" data-train="${TRAIN[x.k]}">Train</button>` : ''}</td></tr>`).join('')}</tbody></table></section>`;
+    const emax = Math.max(...err.map(x => x.loss), 0.01);
+    h += `<section><h2>By mistake type</h2>${err.length ? err.map(x => `<div class="row"><span>${esc(x.k)} <span class="muted">· ${x.n}</span></span><b style="text-align:right">${x.loss.toFixed(1)}bb</b><span class="trk"><i style="width:${x.loss / emax * 100}%"></i></span></div>`).join('') : '<p class="muted">No mistakes recorded yet.</p>'}</section></div>`;
+  }
+  el.innerHTML = h;
+  $('#lvMode').onchange = e => { LV.mode = e.target.value; renderLeaks(); };
+  $('#lvDate').onchange = e => { LV.date = e.target.value; renderLeaks(); };
+  $('#lvIcm').onchange = e => { LV.icm = e.target.value; renderLeaks(); };
+  $('#lvSort').onchange = e => { LV.sort = e.target.value; renderLeaks(); };
+  $('#lvDrills').onchange = e => { LV.drills = e.target.checked; renderLeaks(); };
+  $('#lvHist').onclick = () => setTab('history', { fresh: true });
+  el.querySelectorAll('[data-train]').forEach(b => b.onclick = () => { PICK.sit = b.dataset.train; PICK.pos = 'any'; PICK.hero = []; PICK.board = []; setTab('pick', { fresh: true, noSheet: true }); });
+  const s = $('#trend');
+  if (s) {
+    const ds = L.slice().reverse().flatMap(r => r.dec);
+    const k = Math.min(25, Math.max(3, Math.round(ds.length / 8))), pts = [];
+    for (let i = 0; i < ds.length; i++) { let a = 0, c = 0; for (let j = Math.max(0, i - k + 1); j <= i; j++) { a += ds[j].loss; c++; } pts.push(a / c); }
+    chart(s, () => lineChart(s, pts, { zero: true, color: '#ff6b52', fill: 'rgba(255,107,82,.12)', fmt: v => v.toFixed(1), xlabel: s.clientWidth < 520 ? 'decisions' : `decisions (rolling average of ${k})`, empty: 'Play more hands to see a trend', tip: (i, v) => `Decision ${i + 1}: ${v.toFixed(2)}bb lost (average of the last ${Math.min(k, i + 1)})` }));
+  }
+}
+
+/* ---------- Start ---------- */
+/* Seats are placed in percentages, so the table only needs a full redraw when it crosses the 560px layout
+   breakpoint; plain width changes (a scrollbar appearing when the grade panel opens) are ignored. */
+let twNarrow = null;
+const tableRO = new ResizeObserver(() => {
+  const w = $('#tw').clientWidth; if (!w) return; // hidden on another tab
+  const nw = w < 560;
+  if (nw === twNarrow) return;
+  twNarrow = nw;
+  if (G && pane === 'play') render();
+});
+tableRO.observe($('#tw'));
+syncBar(); fillPick();
+PT.initStrategy();
+setTab('random', { fresh: true });
