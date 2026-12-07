@@ -15,36 +15,54 @@
                  { id, type: 'dropped' }                 superseded or cancelled before it ran
                  { id, type: 'error', code, message }    code 'stale' when `of` is not the kept evaluation
    Requests are handled in order; of several evaluate requests waiting at once, only the newest runs.
-   After 'ready' the worker warms up in a few short steps (see warmUp); waiting requests go first. */
+   After 'ready' the worker warms up in a few short steps (see warmUp); waiting requests go first.
+
+   The deep worker (worker.js?role=deep, started by solver.js next to this one) grades in the background:
+   Messages in:  { type: 'deep', id, G, h, extra? }       the deep grade of a heads-up turn or river (PT.evaluate with
+                                                         deep; extra: custom raise sizes to put on the tree)
+                 { type: 'cancel', ids }                 as above; a deep request already running finishes
+   Messages out: { id, type: 'result', E, ms }           E: the deep evaluation without its closures
+                 { id, type: 'result', E: null, fail }   no deep grade for this spot (why)
+   It runs one deep request per task, so cancels that arrive during a long solve are read before the next one, and
+   it starts none before its WebAssembly module has loaded (or failed to). It loads that module with its own thread
+   pool (see deepThreads) and skips the warm-up. */
 'use strict';
 const T0 = performance.now();
 importScripts('core.js', 'eqdata.js', 'strategy.js', 'game.js', 'river_cfr.js', 'street_cfr.js', 'cfvn_leaf.js', 'pushfold_cfr.js', 'preflop_data.js', 'evaluate.js', 'session.js', 'wasm_solver.js');
 const PT = self.PT;
 PT.initStrategy();
+const DEEP = !!(self.location && /[?&]role=deep\b/.test(self.location.search || ''));
 let cur = null; // { id, G, h, E }: the newest evaluation, kept for custom raise sizes
-const queue = [];
-let scheduled = false;
+const queue = [], dead = new Set(); // dead: cancelled ids not yet reached
+let scheduled = false, wasmSettled = true;
 const strip = E => { const r = Object.assign({}, E); delete r.ctx; return r; };
+const schedule = () => { if (!scheduled) { scheduled = true; setTimeout(drain, 0); } };
 
-self.onmessage = e => {
-  queue.push(e.data);
-  if (!scheduled) { scheduled = true; setTimeout(drain, 0); }
-};
+self.onmessage = e => { queue.push(e.data); schedule(); };
 function drain() {
   scheduled = false;
-  const msgs = queue.splice(0), cancelled = new Set();
-  for (const m of msgs) if (m && m.type === 'cancel') for (const id of m.ids || []) cancelled.add(id);
+  if (!wasmSettled && queue.some(m => m && m.type === 'deep')) return; // the load's end schedules the drain again
+  const msgs = queue.splice(0);
+  for (const m of msgs) if (m && m.type === 'cancel') for (const id of m.ids || []) dead.add(id);
+  if (dead.size > 512) dead.clear(); // ids of requests that had already finished; nothing waits on them
   let last = -1;
-  msgs.forEach((m, i) => { if (m && m.type === 'evaluate' && !cancelled.has(m.id)) last = i; });
-  msgs.forEach((m, i) => {
-    if (!m || m.type === 'cancel') return;
-    if (m.type === 'drop') { cur = null; return; }
-    if (cancelled.has(m.id) || (m.type === 'evaluate' && i !== last)) { self.postMessage({ id: m.id, type: 'dropped' }); return; }
+  msgs.forEach((m, i) => { if (m && m.type === 'evaluate' && !dead.has(m.id)) last = i; });
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (!m || m.type === 'cancel') continue;
+    if (m.type === 'drop') { cur = null; continue; }
+    if (dead.has(m.id) || (m.type === 'evaluate' && i !== last)) { dead.delete(m.id); self.postMessage({ id: m.id, type: 'dropped' }); continue; }
     try { handle(m); } catch (err) { self.postMessage({ id: m.id, type: 'error', code: 'failed', message: String(err && err.message || err) }); }
-  });
+    // a deep grade takes seconds: read what arrived meanwhile (cancels above all) before the next request
+    if (m.type === 'deep') { const rest = msgs.slice(i + 1).filter(x => !(x && x.type === 'cancel')); if (rest.length) { queue.unshift(...rest); schedule(); } return; }
+  }
 }
 function handle(m) {
-  if (m.type === 'evaluate') {
+  if (m.type === 'deep') {
+    const t0 = performance.now(), E = PT.evaluate(m.G, m.h, { deep: true, extra: m.extra }), ms = performance.now() - t0;
+    if (E.fail) self.postMessage({ id: m.id, type: 'result', E: null, fail: E.fail, ms });
+    else self.postMessage({ id: m.id, type: 'result', E: strip(E), ms });
+  } else if (m.type === 'evaluate') {
     if (m.seed != null) PT.seed(m.seed);
     const t0 = performance.now(), E = PT.evaluate(m.G, m.h, { budget: m.budget, mode: m.mode }), ms = performance.now() - t0;
     cur = { id: m.id, G: m.G, h: m.h, E };
@@ -65,10 +83,21 @@ self.postMessage({ type: 'ready', ms: performance.now() - T0 });
 /* The WebAssembly solver (public/pkg-mt or pkg-st, one folder up): loaded in the background; requests that arrive
    meanwhile are solved in JS. Once loaded, a short solve lets the browser compile its hot code fully. (A worker always
    has self.location; the tests' stand-in for one does not, and keeps the JS solvers.) */
+/* The deep worker's pool: the cores the engine worker's pool (hardware threads − 2, at most 6) leaves, at most 6, and
+   at least 2 (fewer than the cores only on small machines) */
+function deepThreads() {
+  const hc = (self.navigator && self.navigator.hardwareConcurrency) || 4, quick = Math.min(6, hc - 2);
+  return Math.max(Math.min(2, hc), Math.min(6, hc - 2 - quick));
+}
 if (typeof PT.wasmLoad === 'function' && self.location && typeof URL === 'function') {
-  PT.wasmLoad({ base: new URL('../', self.location.href).href })
+  wasmSettled = false;
+  PT.wasmLoad(Object.assign({ base: new URL('../', self.location.href).href }, DEEP ? { threads: deepThreads() } : {}))
     .then(st => { if (st.ready) { try { PT.wasmWarm(); } catch (e) { /* only saves time later */ } } self.postMessage({ type: 'wasm', status: PT.wasmStatus() }); })
-    .catch(e => self.postMessage({ type: 'wasm', status: { ready: false, error: String(e && e.message || e) } }));
+    .catch(e => self.postMessage({ type: 'wasm', status: { ready: false, error: String(e && e.message || e) } }))
+    .then(() => { wasmSettled = true; if (queue.length) schedule(); });
+  // a load that never settles (a thread pool that never starts) must not hold deep requests forever: after 30 s they
+  // run without it (rivers in JS; turns then report that the exact solver is not loaded)
+  if (DEEP) setTimeout(() => { if (!wasmSettled) { wasmSettled = true; if (queue.length) schedule(); } }, 30000);
 }
 
 /* Warm-up. In a fresh worker the flop/turn precompute needs three to five calls before the JIT has fully compiled it
@@ -123,4 +152,4 @@ function warmUp() {
   };
   setTimeout(step, 0);
 }
-warmUp();
+if (!DEEP) warmUp();

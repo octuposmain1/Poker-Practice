@@ -30,7 +30,7 @@ const miniCards = s => txtCards(s).map(c => cardHTML(c)).join('');
 function load(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : Array.isArray(d) ? (Array.isArray(v) ? v : d) : Object.assign({}, d, v); } catch (e) { return d; } }
 function store(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 
-const S = load('pdt-settings', { fmt: 'cash', n: 6, depth: 100, stage: 'chip', opp: 'mix', level: 'intermediate', auto: true, speed: 'normal', autoNext: true, fourColor: true, hideTypes: false, evView: 'base', rvChart: 'net', solveBadge: true, engine: 'dcfr' });
+const S = load('pdt-settings', { fmt: 'cash', n: 6, depth: 100, stage: 'chip', opp: 'mix', level: 'intermediate', auto: true, speed: 'normal', autoNext: true, fourColor: true, hideTypes: false, evView: 'base', rvChart: 'net', solveBadge: true, engine: 'dcfr', deep: true });
 const applyLook = () => document.body.classList.toggle('four-color', !!S.fourColor);
 applyLook();
 const PICK = { sit: 'any', pos: 'any', stack: '', ante: true, hero: [], board: [], target: 'hero' };
@@ -56,13 +56,13 @@ for (const [id, key, num] of [['#fFmt', 'fmt'], ['#fN', 'n', 1], ['#fDepth', 'de
 const delay = () => ({ instant: 0, fast: 280, normal: 650, slow: 1100 }[S.speed] ?? 650);
 $('#bSettings').onclick = () => {
   $('#sLevel').value = S.level; $('#sSpeed').value = S.speed; $('#sAuto').checked = !!S.auto; $('#sNext').checked = !!S.autoNext; $('#sFour').checked = !!S.fourColor; $('#sHideT').checked = !!S.hideTypes;
-  $('#sBadge').checked = S.solveBadge !== false; $('#sEngine').value = S.engine === 'fast' ? 'fast' : 'dcfr';
+  $('#sBadge').checked = S.solveBadge !== false; $('#sEngine').value = S.engine === 'fast' ? 'fast' : 'dcfr'; $('#sDeep').checked = S.deep !== false;
   const c = COACH.cfg();
   $('#sCoach').value = c.mode; $('#sProxy').value = c.proxyUrl; $('#sBase').value = c.baseUrl; $('#sModel').value = c.model; $('#sKey').value = COACH.key(); $('#sKeyP').checked = c.keyPersist;
   syncCoachFields(); paintRuntime(); openSheet('#setSheet');
 };
 $('#sDone').onclick = () => { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
-  S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr';
+  S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr'; S.deep = $('#sDeep').checked;
   COACH.save({ mode: $('#sCoach').value, proxyUrl: $('#sProxy').value, baseUrl: $('#sBase').value, model: $('#sModel').value, keyPersist: $('#sKeyP').checked }, $('#sKey').value);
   coachSync();
   store('pdt-settings', S); applyLook(); closeSheet('#setSheet'); if (G && pane === 'play') render(); if (H) renderGrade(); if (pane === 'results') renderResults();
@@ -90,7 +90,10 @@ function paintRuntime() {
   const w = st.wasm, wasm = st.mode !== 'worker' ? '' : !w ? ' · solvers loading' : w.ready
     ? ` · river solver in WebAssembly (${w.kind === 'mt' ? w.threads + ' threads' : 'single thread'}${/simd/.test(w.features || '') ? ', SIMD' : ''})`
     : ' · solvers in JavaScript (WebAssembly unavailable)';
-  $('#sRuntime').textContent = `Runtime: ${st.isolated ? 'cross-origin isolated' : 'not cross-origin isolated'} · ${eng}${wasm} · history in ${PDS.label()}`;
+  const dp = st.deep, dw = dp && dp.wasm;
+  const deep = !dp || st.mode !== 'worker' ? '' : dp.mode === 'broken' ? ` · no deep grades (${dp.error})` : dp.mode === 'off' ? ' · deep grades start with the first turn or river'
+    : ` · deep grades in a second worker${dw ? dw.ready ? ` (${dw.kind === 'mt' ? dw.threads + ' threads' : 'single thread'})` : ' (rivers only: no WebAssembly)' : ''}${dp.pending ? `, ${dp.pending} running or waiting` : ''}`;
+  $('#sRuntime').textContent = `Runtime: ${st.isolated ? 'cross-origin isolated' : 'not cross-origin isolated'} · ${eng}${wasm}${deep} · history in ${PDS.label()}`;
 }
 let lastFocus = null;
 function openSheet(id) { lastFocus = document.activeElement; $(id).hidden = false; const f = $(id).querySelector('select,button,input'); if (f) f.focus(); }
@@ -366,7 +369,7 @@ function step() {
     H.timer = setTimeout(() => {
       SOLVER.evaluate(G, G.toAct, { mode: S.engine === 'fast' ? 'fast' : 'dcfr' }).then(E => {
         if (H !== hh || G !== g || G.history.length !== at || !heroTurn()) return;
-        H.E = E; renderActions();
+        H.E = E; H.deep = startDeep(E, []); renderActions();
       }, err => {
         if (err && err.name === 'StaleError') return;
         console.error(err);
@@ -376,8 +379,105 @@ function step() {
     }, SOLVER.mode === 'main' ? 30 : 0);
   }
 }
-/* Stop engine work for a decision that is no longer on screen (new hand, tab switch, replay) */
-function cancelSolve() { if (typeof SOLVER !== 'undefined') SOLVER.cancel(); if (H) H.solving = false; }
+/* Stop engine work for a decision that is no longer on screen (new hand, tab switch, replay). Deep grades of moves
+   already made keep running: they regrade those moves. */
+function cancelSolve() {
+  if (typeof SOLVER !== 'undefined') SOLVER.cancel();
+  if (H) { H.solving = false; H.deep = null; }
+  for (const j of DEEPQ.slice()) if (!j.d) dropDeep(j);
+}
+
+/* ---------- Deep grades: heads-up turns and rivers, refined in the background ---------- */
+/* Once the quick grade is in, the deep worker (solver.js) solves the spot again: a river to 0.01% of the pot, a turn
+   exactly, through every river card. If it is back before you act, it grades your move; if it comes later, it
+   regrades the move, and the saved hand, the session's totals and an explanation written for the old grade follow.
+   job: { G (the state at the decision), h, E (the quick grade), extra (custom sizes on its tree), p (the request),
+   d (the decision, once you act), chosen ({ kind, to }), res (the deep E), fail, done } */
+const DEEPQ = [], DEEP_MAX = 4;
+function startDeep(E, extra) {
+  if (S.engine === 'fast' || S.deep === false || typeof SOLVER === 'undefined' || !SOLVER.deepOK || !SOLVER.deepOK()) return null;
+  if (!E || E.nOpp !== 1 || !(G.street === 2 || G.street === 3) || !PT.SOLVED_METHODS[E.method] || typeof structuredClone !== 'function') return null;
+  let Gs;
+  try { Gs = structuredClone(G); } catch (e) { return null; }
+  const job = { G: Gs, h: G.toAct, E, extra: extra.slice(), d: null, chosen: null, res: null, fail: null, done: false };
+  job.p = SOLVER.deep(Gs, job.h, { extra: job.extra });
+  job.p.then(r => { job.done = true; job.res = r.E || null; job.fail = r.E ? null : r.fail || 'no deep grade'; deepBack(job); },
+    err => { job.done = true; job.fail = err && err.name === 'StaleError' ? 'skipped' : String(err && err.message || err); deepBack(job); });
+  DEEPQ.push(job);
+  // too many waiting (fast play): skip the oldest one still queued behind the running one
+  if (DEEPQ.filter(j => !j.done).length > DEEP_MAX) { const old = DEEPQ.find((j, i) => i > 0 && !j.done && j !== job); if (old) dropDeep(old); }
+  return job;
+}
+function dropDeep(job) { job.dropped = true; if (job.p && job.p.cancel) job.p.cancel(); }
+function deepBack(job) {
+  const i = DEEPQ.indexOf(job); if (i >= 0) DEEPQ.splice(i, 1);
+  if (job.d) applyDeep(job);
+}
+/* At your move: tie the deep job to the decision (a custom size it does not have: ask again with that size) */
+function linkDeep(job, d, chosen) {
+  if (chosen.kind === 'raise' && chosen.custom && !job.extra.includes(chosen.to)) {
+    dropDeep(job);
+    job = startDeep(job.E, job.extra.concat([chosen.to]));
+    if (!job) return;
+  }
+  job.d = d; job.chosen = { kind: chosen.kind, to: chosen.to };
+  d.solve.deep = 'run';
+  if (job.done) applyDeep(job);
+}
+function applyDeep(job) {
+  const d = job.d, Ed = job.res;
+  let g = null;
+  if (Ed) { try { g = PT.grade(job.G, job.h, Ed, job.chosen); } catch (e) { console.error(e); } }
+  if (!g || !Ed.opts[g.idx] || Ed.opts[g.idx].kind !== job.chosen.kind || (job.chosen.kind === 'raise' && Ed.opts[g.idx].to !== job.chosen.to)) {
+    d.solve.deep = job.dropped || job.fail === 'skipped' ? 'skip' : 'fail'; d.solve.deepWhy = Ed ? 'your move is not on the exact tree' : job.fail;
+    return deepShown(d, false);
+  }
+  const was = { loss: d.loss, v: d.v, best: d.opts[d.best].label };
+  Object.assign(d, gradeOf(Ed, g, d.solve));
+  d.solve.deep = 'done';
+  const changed = d.v !== was.v || d.opts[d.best].label !== was.best || Math.abs(d.loss - was.loss) >= 0.05;
+  // an explanation written for the quick grade quotes its numbers: drop it (and stop one being written)
+  if (changed && (d.coach || d.cs === 'loading')) { d.cgen = (d.cgen || 0) + 1; if (d.cs === 'loading') stopCoach(); d.coach = ''; d.cs = 'idle'; }
+  const link = DREC.get(d);
+  if (link && link.rec.dec[link.k]) {
+    const rec = link.rec;
+    rec.dec[link.k] = packDec(d);
+    rec.loss = +rec.dec.reduce((s, x) => s + x.loss, 0).toFixed(3);
+    rec.ed = Date.now(); persistHand(rec);
+    if (rec.run) runRegrade(rec, d.loss - was.loss, (d.v === 'best' ? 1 : 0) - (was.v === 'best' ? 1 : 0));
+  }
+  deepShown(d, changed);
+}
+/* A saved hand's regrade, in its session's totals (EV lost, good decisions, the EV-lost graph from that hand on) */
+function runRegrade(rec, dLoss, dGood) {
+  const run = RUNS.list.find(r => r.id === rec.run);
+  if (!run || !run.stats || (!dLoss && !dGood)) return;
+  run.stats.loss = Math.max(0, run.stats.loss + dLoss); run.stats.good = Math.max(0, run.stats.good + dGood);
+  if (run.evGraph && rec.rh) for (let i = rec.rh; i < run.evGraph.length; i++) run.evGraph[i] = +(run.evGraph[i] + dLoss).toFixed(2);
+  if (run.sum) { const s = run.stats; Object.assign(run.sum, { evLoss: s.loss, perDec: s.nDec ? s.loss / s.nDec : 0, acc: s.nDec ? s.good / s.nDec : 0 }); }
+  saveRun(run);
+}
+function deepShown(d, changed) {
+  const onScreen = pane === 'play' && H && H.decisions.includes(d);
+  if (onScreen) { if (H.decisions[H.sel] === d) renderGrade(); render(); }
+  // the automatic explanation waited for the final grade
+  if (d.autoEx) {
+    d.autoEx = false;
+    if (onScreen && H.decisions[H.sel] === d && !exam() && S.auto && coach.ok && !d.coach && d.cs !== 'loading' && (d.v === 'mistake' || d.v === 'blunder')) explain(d);
+  }
+}
+/* The decision's grade fields from an evaluation E and PT.grade's answer g (solve: the decision's, for its deep state) */
+function gradeOf(E, g, solve) {
+  const potBB = E.pot / BB, chosen = E.opts[g.idx], best = E.opts[g.bestI], v = verdictOf(g.loss, potBB);
+  // freq: how often a solver plays each option with this hand; pp: its share of the prize pool (ICM solves)
+  const opts = E.opts.map((o, i) => ({ label: o.label, kind: o.kind, ev: E.res.base[i].ev, act: E.res.act ? E.res.act[i].ev : null, pf: E.res.base[i].pAllFold || 0, share: E.res.base[i].share || 0, R: E.res.base[i].R || 1, custom: !!o.custom, freq: E.res.base[i].freq == null ? null : E.res.base[i].freq, pp: E.res.base[i].pp == null ? null : E.res.base[i].pp }));
+  return {
+    v, loss: g.loss, idx: g.idx, best: g.bestI, opts, potBB, potRaw: E.potRaw / BB, toCall: E.toCall / BB, eq: E.eqNow, need: E.need, BF: E.BF,
+    solve: Object.assign({}, solve || {}, { m: E.method || 'Lookahead', ms: E.ms, where: E.where || 'main', expl: E.expl == null ? null : E.expl, prizes: E.cfr && E.cfr.prizeTotal || null, engine: E.cfr && E.cfr.engine || null, sizes: E.cfr && E.cfr.sizes || null }),
+    err: v === 'best' ? null : PT.errorType(chosen, best),
+    exploit: g.exploit ? { label: E.opts[g.exploit.idx].label, gain: g.exploit.gain, lossAct: g.exploit.lossAct } : null
+  };
+}
 function verdictOf(loss, potBB) {
   if (loss <= Math.max(0.05, 0.01 * potBB)) return 'best';
   if (loss <= Math.max(0.5, 0.04 * potBB)) return 'inacc';
@@ -408,23 +508,18 @@ function choose(ch) {
     }
   }
   const facts = spotFacts(h);
-  const g = PT.grade(G, h, E, ch), potBB = E.pot / BB;
-  const chosen = E.opts[g.idx], best = E.opts[g.bestI];
-  const v = verdictOf(g.loss, potBB);
-  // freq: how often a solver plays each option with this hand; pp: its share of the prize pool (ICM solves)
-  const opts = E.opts.map((o, i) => ({ label: o.label, kind: o.kind, ev: E.res.base[i].ev, act: E.res.act ? E.res.act[i].ev : null, pf: E.res.base[i].pAllFold || 0, share: E.res.base[i].share || 0, R: E.res.base[i].R || 1, custom: !!o.custom, freq: E.res.base[i].freq == null ? null : E.res.base[i].freq, pp: E.res.base[i].pp == null ? null : E.res.base[i].pp }));
-  const d = {
-    v, loss: g.loss, idx: g.idx, best: g.bestI, opts, potBB, potRaw: E.potRaw / BB, toCall: E.toCall / BB, eq: E.eqNow, need: E.need, BF: E.BF, street: G.street, hi,
-    solve: { m: E.method || 'Lookahead', ms: E.ms, where: E.where || 'main', expl: E.expl == null ? null : E.expl, prizes: E.cfr && E.cfr.prizeTotal || null, engine: E.cfr && E.cfr.engine || null },
-    ctx: PT.decisionContext(G, h), err: v === 'best' ? null : PT.errorType(chosen, best), facts,
-    exploit: g.exploit ? { label: E.opts[g.exploit.idx].label, gain: g.exploit.gain, lossAct: g.exploit.lossAct } : null, coach: '', cs: 'idle',
-    rng: rangeSnap(h)
-  };
+  const g = PT.grade(G, h, E, ch), chosen = E.opts[g.idx];
+  const d = Object.assign(gradeOf(E, g), { street: G.street, hi, ctx: PT.decisionContext(G, h), facts, coach: '', cs: 'idle', rng: rangeSnap(h) });
+  // the deep grade for this spot (before the move changes G: a custom size is solved again from here)
+  const job = H.deep && H.deep.E === E ? H.deep : null;
+  H.deep = null;
+  if (job) linkDeep(job, d, chosen);
   H.decisions.push(d); H.sel = H.decisions.length - 1;
   doAct({ i: h, kind: chosen.kind, to: chosen.to });
   H.E = null;
   renderGrade(); render();
-  if (!exam() && S.auto && (v === 'mistake' || v === 'blunder') && coach.ok) explain(d);
+  // the automatic explanation waits for a deep grade that is on its way
+  if (!exam() && S.auto && coach.ok) { if (d.solve.deep === 'run') d.autoEx = true; else if (d.v === 'mistake' || d.v === 'blunder') explain(d); }
   H.timer = setTimeout(step, Math.max(250, delay()));
 }
 /* The opponents' ranges as the hand stands, folded into the 13×13 starting-hand grid: one weight per hand class
@@ -464,6 +559,7 @@ function slimD(d) {
   for (const k of ['v', 'loss', 'idx', 'best', 'potBB', 'potRaw', 'toCall', 'eq', 'need', 'BF', 'street', 'ctx', 'err', 'exploit', 'coach', 'hi']) o[k] = d[k];
   o.opts = d.opts.map(x => Object.assign({ label: x.label, kind: x.kind, ev: +x.ev.toFixed(3), act: x.act == null ? null : +x.act.toFixed(3), pf: +x.pf.toFixed(3), share: +x.share.toFixed(3), R: +x.R.toFixed(3), custom: x.custom }, x.freq == null ? {} : { freq: +x.freq.toFixed(3) }));
   if (d.solve && d.solve.m !== 'Lookahead') o.m = d.solve.m;
+  if (d.solve && d.solve.deep === 'done') o.dp = 1; // refined by the deep grade
   o.facts = Object.assign({}, d.facts, { log: String(d.facts.log || '').slice(-600) });
   return o;
 }
@@ -724,7 +820,7 @@ function goBack() {
 /* ---------- Grading panel ---------- */
 /* "42% Check / 58% Bet 7.5bb (75%)": a solver's frequencies for this hand, options played at least 1% of the time */
 function solverMix(d) {
-  if (!d.solve || !['River CFR', 'Street CFR', 'Push/fold CFR'].includes(d.solve.m)) return '';
+  if (!d.solve || !['River CFR', 'Street CFR', 'Exact turn', 'Push/fold CFR'].includes(d.solve.m)) return '';
   const xs = d.opts.filter((o, i) => o.freq != null && o.freq >= 0.01 && (!o.custom || i === d.idx));
   if (!xs.length) return '';
   return xs.sort((a, b) => b.freq - a.freq).map(o => Math.round(o.freq * 100) + '% ' + o.label).join(' / ');
@@ -732,9 +828,19 @@ function solverMix(d) {
 /* "Lookahead · 4 ms" now; the CFR solvers add their exploitability, e.g. "River CFR · 18 ms · 0.14% pot", and a
    river solve run in WebAssembly says so ("· WebAssembly") */
 function solveBadge(s) {
-  const ms = s.ms == null ? '' : s.ms < 1 ? '<1 ms' : Math.round(s.ms) + ' ms';
+  const ms = s.ms == null ? '' : s.ms < 1 ? '<1 ms' : s.ms < 1000 ? Math.round(s.ms) + ' ms' : (s.ms / 1000).toFixed(1) + ' s';
   const eng = s.engine && /^wasm/.test(s.engine) ? 'WebAssembly' + (s.engine === 'wasm-mt' ? ' (threads)' : '') : '';
-  return [s.m, ms, s.expl != null ? (s.expl * 100).toFixed(2) + '% pot' : '', eng].filter(Boolean).join(' · ');
+  // the deep grade's state: refining (the quick grade shows meanwhile), refined, or why it could not be had
+  const deep = s.deep === 'run' ? 'refining: exact solve running' : s.deep === 'done' ? 'refined' : s.deep === 'fail' ? 'exact solve unavailable' + (s.deepWhy ? ` (${s.deepWhy})` : '') : s.deep === 'skip' ? 'exact solve skipped' : '';
+  return [s.m === 'River CFR' && s.deep === 'done' ? 'River CFR (deep)' : s.m, ms, s.expl != null ? (s.expl * 100).toFixed(s.expl < 0.001 ? 3 : 2) + '% pot' : '', eng, deep].filter(Boolean).join(' · ');
+}
+/* An exact turn solve's bet sizes, " (bets of 33%, 75% and 150% of the pot or all-in on the turn, 75% of the pot or
+   all-in on the river)"; '' without them (saved hands keep only the method) */
+function treeSizes(z) {
+  if (!z || !z.turn || !z.river) return '';
+  const list = xs => xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1] : xs[0];
+  const one = t => t.bets && t.bets.length ? list(t.bets.map(x => Math.round(x * 100) + '%')) + ' of the pot' + (t.allIn ? ' or all-in' : '') : t.allIn ? 'all-in' : 'checks only';
+  return ` (bets of ${one(z.turn)} on the turn, ${one(z.river)} on the river)`;
 }
 function renderGrade() {
   const box = $('#grade');
@@ -759,11 +865,13 @@ function renderGrade() {
   h += `<p class="vs">You: <b>${esc(ch.label)}</b>${d.idx === d.best ? ' — the top play.' : `<br>Best: <b>${esc(best.label)}</b>`}</p>`;
   if (hasAct) h += `<div class="seg evpill" role="group" aria-label="Show EV against"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>`;
   h += `<div class="evs">${list.map(({ o, i }) => { const v = val(o); return `<div class="ev${i === d.best ? ' best' : ''}${i === d.idx ? ' you' : ''}"><span class="lb"><span class="lt">${esc(o.label)}</span>${i === d.best ? '<span class="tag b">Best</span>' : ''}${i === topAct && i !== d.best ? '<span class="tag t">Top vs table</span>' : ''}${i === d.idx ? '<span class="tag y">You</span>' : ''}</span><span class="val">${sgn(v)}</span><span class="trk${v < lo ? ' cut' : ''}"><i style="width:${Math.max(2, (v - lo) / span * 100)}%"></i></span></div>`; }).join('')}</div>`;
-  const solved = d.solve && d.solve.m === 'River CFR', pfSolved = d.solve && d.solve.m === 'Push/fold CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
+  const solved = d.solve && (d.solve.m === 'River CFR' || d.solve.m === 'Exact turn'), pfSolved = d.solve && d.solve.m === 'Push/fold CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
+  const exTurn = d.solve && d.solve.m === 'Exact turn', refining = d.solve && d.solve.deep === 'run';
   const mix = solverMix(d);
   if (mix) h += `<p class="mix"><b>Solver mix</b> with your hand: ${esc(mix)}</p>`;
-  h += view === 'act' ? `<p class="muted">EV in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.</p>` : `<p class="muted">EV in big blinds from this point, against balanced opponents. Folding is 0. ${solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}</p>`;
-  if (d.solve && S.solveBadge !== false) { const w = d.solve.where === 'worker' ? 'computed in a background worker' : 'computed on the page'; h += `<p class="solvebadge" title="${w[0].toUpperCase() + w.slice(1)}" aria-label="${esc(solveBadge(d.solve))}, ${w}">${esc(solveBadge(d.solve))}</p>`; }
+  h += view === 'act' ? `<p class="muted">EV in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.</p>` : `<p class="muted">EV in big blinds from this point, against balanced opponents. Folding is 0. ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}</p>`;
+  if (refining) h += `<p class="muted refining" role="status">An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
+  if (d.solve && !d.solve.saved && S.solveBadge !== false) { const w = d.solve.where === 'worker' ? 'computed in a background worker' : 'computed on the page'; h += `<p class="solvebadge" title="${w[0].toUpperCase() + w.slice(1)}" aria-label="${esc(solveBadge(d.solve))}, ${w}">${esc(solveBadge(d.solve))}</p>`; }
   h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
   if (d.exploit && !hideT) {
     const types = [...new Set(d.facts.opp.filter(o => o.type !== 'reg').map(o => typeOf(o.type).label.toLowerCase()))];
@@ -809,7 +917,7 @@ function notes(d) {
   if (aggr(best) && best.pf > 0.02) out.push(`${best.label} wins the pot at once ${pc(best.pf)} of the time${best.share > 0 && best.pf < 0.98 ? ` and has ${pc(best.share)} equity when called` : ''}.`);
   else if (!aggr(best) && best.kind !== 'fold' && !beg) out.push(`${best.label} keeps their weaker hands in and avoids a raise.`);
   if (d.idx !== d.best && aggr(ch) && !beg) out.push(`Your ${ch.label.toLowerCase()} folds them out ${pc(ch.pf)} of the time${ch.share > 0 && ch.pf < 0.98 ? `, with ${pc(ch.share)} equity when called` : ''}.`);
-  const solved = d.solve && d.solve.m === 'River CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
+  const solved = d.solve && (d.solve.m === 'River CFR' || d.solve.m === 'Exact turn'), stSolved = d.solve && d.solve.m === 'Street CFR';
   if (adv && best.kind !== 'fold' && !solved && !stSolved) out.push(`The engine assumes you realise ${pc(Math.min(1.3, best.R))} of your equity on the best line.`);
   // ICM river solves: each option's expected share of the prize pool
   if (adv && (solved || stSolved) && d.solve.prizes) { const ps = d.opts.filter((o, i) => o.pp != null && (!o.custom || i === d.idx)); if (ps.length) out.push(`Prize pool: ${ps.map(o => `${o.label} ${(100 * o.pp / d.solve.prizes).toFixed(2)}%`).join(', ')}.`); }
@@ -869,7 +977,7 @@ function coachPrompt(d) {
     `Opponents still in: ${f.opp.map(o => `${o.name} (${o.pos}, ${hideT ? 'style unknown' : typeOf(o.type).label}, ${o.stack}bb)`).join(', ')}.`,
     `Pot ${d.potBB.toFixed(1)}bb, to call ${d.toCall.toFixed(1)}bb. Hero equity vs their likely ranges: ${pc(d.eq)}.${d.toCall > 0 ? ` Equity needed to call: ${pc(d.need)}.` : ''}${d.BF > 1.01 ? ` ICM bubble factor ${d.BF.toFixed(2)}.` : ''}`,
     `Engine EV of each option vs balanced opponents (bb, fold = 0): ${opts}.`,
-    solverMix(d) ? `${d.solve.m === 'Push/fold CFR' ? 'Push/fold equilibrium' : d.solve.m === 'Street CFR' ? 'Heads-up solver for this street (later streets estimated)' : 'Exact heads-up river solver'}: with this hand it plays ${solverMix(d)}.` : '',
+    solverMix(d) ? `${d.solve.m === 'Push/fold CFR' ? 'Push/fold equilibrium' : d.solve.m === 'Street CFR' ? 'Heads-up solver for this street (later streets estimated)' : d.solve.m === 'Exact turn' ? 'Exact heads-up turn solver (every river card)' : 'Exact heads-up river solver'}: with this hand it plays ${solverMix(d)}.` : '',
     `Best: ${d.opts[d.best].label}. Hero chose: ${d.opts[d.idx].label} (EV lost ${d.loss.toFixed(2)}bb, graded ${VLABEL[d.v]}).`,
     d.exploit && !hideT ? `Exploit: against these opponents' real tendencies, ${d.exploit.label} earns ${d.exploit.gain.toFixed(2)}bb more than the balanced play.` : ''
   ].filter(Boolean).join('\n');
@@ -883,16 +991,17 @@ async function explain(d) {
   // reading an explanation should not be cut short by the run's auto-deal
   if (H && H.auto && H.decisions.includes(d)) { clearTimeout(H.timer); H.auto = 0; renderActions(); }
   const ctl = new AbortController(); coach.ctl = ctl;
-  const prev = d.coach;
+  const prev = d.coach, gen = d.cgen || 0; // a deep regrade bumps d.cgen: this answer is then for a grade that is gone
   d.cs = 'loading'; d.coach = ''; paintCoach(d);
   try {
-    const r = await coach.fn(coachPrompt(d), { signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.textContent = text; } });
-    if (ctl.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const r = await coach.fn(coachPrompt(d), { signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.textContent = text; } });
+    if (ctl.signal.aborted || (d.cgen || 0) !== gen) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     d.coach = r.text || d.coach; d.cs = 'done';
     const link = DREC.get(d);
     if (link && link.rec.dec[link.k] && link.rec.dec[link.k].g) { link.rec.dec[link.k].g.coach = d.coach; link.rec.ed = Date.now(); persistHand(link.rec); }
   } catch (e) {
-    if (ctl.signal.aborted) { d.coach = prev; d.cs = prev ? 'done' : 'idle'; }
+    if ((d.cgen || 0) !== gen) { d.coach = ''; d.cs = 'idle'; }
+    else if (ctl.signal.aborted) { d.coach = prev; d.cs = prev ? 'done' : 'idle'; }
     else if (e && e.code === 'not_granted') { coachSync(); d.cs = 'idle'; d.coach = prev; }
     else if (e && e.code === 'rate_limited') { d.cs = 'busy'; d.coach = prev; }
     else { d.cs = 'error'; d.cErr = coachErrText(e); d.coach = prev; }

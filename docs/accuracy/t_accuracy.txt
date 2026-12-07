@@ -1,0 +1,188 @@
+
+== 1 hand evaluator: every seven-card hand ==
+   high card          23294460  exact   23294460  same
+   one pair           58627800  exact   58627800  same
+   two pair           31433400  exact   31433400  same
+   three of a kind     6461620  exact    6461620  same
+   straight            6180020  exact    6180020  same
+   flush               4047644  exact    4047644  same
+   full house          3473184  exact    3473184  same
+   four of a kind       224848  exact     224848  same
+   straight flush        41584  exact      41584  same
+   royal flush            4324  exact       4324
+PASS 1 evalCards over all 133,784,560 seven-card hands: every category count is exact (38.1 s)
+
+== 2 preflop all-in equities: the shipped table against exact enumeration ==
+PASS 2 exact table: 2,598,960 boards (134,459 suit-isomorphism classes), every class pair's card-disjoint combo pairs equal PAIR_CNT (0 differ)
+PASS 2 exact table: equity(A vs B) + equity(B vs A) = 1 for every pair (worst 0.0e+0)
+   AA vs KK    JavaScript enumeration  81.95% (3 suit patterns)   exact table  81.95%   shipped table  81.20%
+   AKs vs QQ   JavaScript enumeration  46.05% (2 suit patterns)   exact table  46.05%   shipped table  46.80%
+   72o vs AA   JavaScript enumeration  11.80% (4 suit patterns)   exact table  11.80%   shipped table  11.20%
+   T9s vs 66   JavaScript enumeration  50.88% (2 suit patterns)   exact table  50.88%   shipped table  50.40%
+PASS 2 the exact table matches a separate JavaScript enumeration on 4 matchups (worst |Δ| 5.0e-11, 9.9 s)
+   shipped table − exact over 28,392 class matchups: mean |Δ| 0.42 points (weighted by how often each matchup is dealt 0.43), median 0.35, p95 1.04, max 2.18
+   1699 matchups (5.98%) off by more than 1 point, 6 by more than 2; mean signed error 0.00 points
+   in standard errors of 8,000-sample Monte Carlo plus the 1/250 rounding: spread 0.98 (pure sampling noise gives 1.00)
+   largest errors: Q2o vs 95s 56.80% (exact 54.62%); 95s vs Q2o 43.20% (exact 45.38%); 95s vs Q6o 38.80% (exact 40.93%); Q6o vs 95s 61.20% (exact 59.07%); K3s vs 84s 55.60% (exact 57.71%); 84s vs K3s 44.40% (exact 42.29%)
+   each class against a random hand: mean |Δ| 0.04 points, max 0.16 (A4s)
+
+== 3 push/fold (heads-up, chip EV, no antes): the shipped solve against a solve on exact equities ==
+   stack  push% shipped/exact  call% shipped/exact  classes that switch (SB / BB)  worst EV shown  shipped strategy exploitable in the exact game
+     2bb  91.62% / 89.73%    100.00% / 100.00%    42s+ 83o+      / –               0.025bb (call 93o)  0.284 mbb per deal (its own table says 0.295)
+     3bb  78.70% / 77.79%    93.32% / 92.10%    –              / 63o+            0.022bb (call J9o)  0.252 mbb per deal (its own table says 0.270)
+     4bb  73.68% / 73.76%    73.93% / 73.49%    –              / –               0.018bb (call 94s)  0.304 mbb per deal (its own table says 0.305)
+     5bb  70.06% / 71.50%    60.41% / 61.42%    94s− 84s− 86o− 53s− 43s− / T4s− 95s− 97o−  0.062bb (call T7o)  0.768 mbb per deal (its own table says 0.776)
+     6bb  66.59% / 68.52%    52.59% / 53.80%    T2s− 84s− 86o− 43s− / T6s− 98o−       0.077bb (call 97s)  0.865 mbb per deal (its own table says 0.889)
+     7bb  64.21% / 66.29%    47.11% / 47.94%    T3s− 84s− 76o− 63s− 43s− / J6s− 97s−       0.102bb (call T9o)  0.912 mbb per deal (its own table says 0.903)
+     8bb  61.94% / 61.87%    42.63% / 44.25%    Q4o+           / J7s− T9o− 98s−  0.079bb (push AA)  1.137 mbb per deal (its own table says 1.107)
+     9bb  59.39% / 59.95%    38.91% / 39.86%    T7o− 76o− Q5o+ / T8s− J9o−       0.105bb (call T9s)  1.071 mbb per deal (its own table says 1.060)
+    10bb  57.36% / 58.28%    35.73% / 36.66%    T4s− 84s− Q6o+ 76o− 63s+ / J8s−            0.128bb (call J9s)  1.123 mbb per deal (its own table says 1.057)
+    11bb  54.46% / 54.50%    33.71% / 34.24%    T5s− 74s−      / T9s−            0.040bb (call KK)  0.824 mbb per deal (its own table says 0.859)
+    12bb  53.12% / 53.31%    31.36% / 32.24%    Q2s− 74s− K2o+ / JTo−            0.071bb (call QJo)  1.092 mbb per deal (its own table says 1.129)
+    13bb  50.27% / 51.57%    29.35% / 30.16%    J4s− 95s− 87o− / K5s− Q8s− J9s−  0.197bb (call Q8s)  1.396 mbb per deal (its own table says 1.434)
+    14bb  48.28% / 48.39%    28.14% / 28.50%    95s− Q8o+ 87o− / –               0.119bb (call JTs)  1.128 mbb per deal (its own table says 1.163)
+    15bb  45.06% / 45.65%    26.69% / 27.66%    T8o− 85s−      / Q9s− QTo−       0.127bb (call JTs)  1.250 mbb per deal (its own table says 1.280)
+PASS 3 the exact-game evaluator reproduces the push/fold solver's own exploitability on exact equities (worst |Δ| 1.2e-18 bb)
+
+== 4 river: the app's River CFR grade against a deep solve of the same game ==
+   #1013975226 2-handed cash: app 0.19% pot, 125 iterations; reference 0.01% pot, 400 iterations, 362 ms; 6 hands: worst option EV 4.362bb, worst cost of the app's best 9.92% pot — RE-ROOT DIFFERS for 6/6 hands (reference solved from the decision)
+   #3668410987 6-handed cash: app 0.13% pot, 100 iterations; reference 0.01% pot, 475 iterations, 100 ms; 6 hands: worst option EV 1.482bb, worst cost of the app's best 0.12% pot
+   #2027879452 2-handed cash: app 0.19% pot, 175 iterations; reference 0.01% pot, 1375 iterations, 658 ms; 6 hands: worst option EV 0.335bb, worst cost of the app's best 0.00% pot
+   #387347917 6-handed cash: app 0.17% pot, 50 iterations; reference 0.01% pot, 325 iterations, 38 ms; 6 hands: worst option EV 1.730bb, worst cost of the app's best 0.00% pot
+   #3041783678 2-handed cash: app 0.98% pot, 260 iterations; reference 0.01% pot, 2650 iterations, 3525 ms; 6 hands: worst option EV 0.678bb, worst cost of the app's best 2.28% pot — RE-ROOT DIFFERS for 6/6 hands (reference solved from the decision)
+   #1401252143 6-handed cash: app 0.24% pot, 282 iterations; reference 0.01% pot, 2350 iterations, 938 ms; 6 hands: worst option EV 0.203bb, worst cost of the app's best 0.03% pot
+   #4055687904 2-handed cash: app 0.20% pot, 150 iterations; reference 0.01% pot, 1000 iterations, 353 ms; 6 hands: worst option EV 0.812bb, worst cost of the app's best 0.01% pot
+   #774624834 6-handed cash: app 0.12% pot, 25 iterations; reference 0.01% pot, 125 iterations, 4 ms; 6 hands: worst option EV 2.947bb, worst cost of the app's best 0.15% pot
+   #3429060595 2-handed cash: app 0.93% pot, 266 iterations; reference 0.01% pot, 7400 iterations, 3318 ms; 6 hands: worst option EV 1.954bb, worst cost of the app's best 0.03% pot
+   #1788529060 6-handed cash: app 0.16% pot, 150 iterations; reference 0.01% pot, 900 iterations, 339 ms; 6 hands: worst option EV 0.266bb, worst cost of the app's best 0.02% pot
+   #147997525 2-handed cash: app 0.09% pot, 75 iterations; reference 0.01% pot, 225 iterations, 82 ms; 6 hands: worst option EV 0.663bb, worst cost of the app's best 0.54% pot
+   #3816337512 6-handed cash: app 0.21% pot, 223 iterations; reference 0.01% pot, 1625 iterations, 828 ms; 6 hands: worst option EV 0.868bb, worst cost of the app's best 0.00% pot
+   #2654507761 4-handed mtt ICM: app 0.15% pot, 100 iterations; reference 0.01% pot, 600 iterations, 147 ms; 6 hands: worst option EV 0.178bb, worst cost of the app's best 0.09% pot
+   #3668411987 4-handed mtt ICM: app 0.11% pot, 50 iterations; reference 0.00% pot, 25 iterations, 18 ms; 6 hands: worst option EV 37.831bb, worst cost of the app's best 52.21% pot — RE-ROOT DIFFERS for 6/6 hands (reference solved from the decision)
+   #387348917 4-handed mtt ICM: app 0.14% pot, 75 iterations; reference 0.01% pot, 350 iterations, 84 ms; 6 hands: worst option EV 0.983bb, worst cost of the app's best 0.02% pot
+   #3041784678 4-handed mtt ICM: app 0.16% pot, 50 iterations; reference 0.01% pot, 325 iterations, 26 ms; 6 hands: worst option EV 1.328bb, worst cost of the app's best 0.08% pot
+   #1401253143 4-handed mtt ICM: app 0.20% pot, 150 iterations; reference 0.01% pot, 1450 iterations, 428 ms; 6 hands: worst option EV 0.474bb, worst cost of the app's best 0.03% pot
+   #4055688904 4-handed mtt ICM: app 0.13% pot, 125 iterations; reference 0.01% pot, 775 iterations, 264 ms; 6 hands: worst option EV 0.202bb, worst cost of the app's best 0.07% pot
+   River CFR at the app's budget (the quick grade) against the deep solve: 108 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.061bb, p90 0.584bb, max 3.674bb (as % of the pot: median 0.41%, max 14.41%)
+     EV of the options it never plays with the hand, worst per hand: median 0.324bb, max 37.831bb
+     any option's EV, worst per hand: median 0.474bb, p90 2.728bb, max 37.831bb (as % of the pot: median 1.78%, max 61.51%)
+     the EV loss the grade reports, worst per hand: median 0.364bb, p90 2.668bb, max 32.107bb
+     best option: the same in 82/108; the app's best costs (in the reference) ≤ 1% pot in 105/108, mean 0.61%, max 52.21% of the pot (32.107bb)
+     the hand's solver mix against the reference's: median total variation 0.067
+   the same without the 18 hands where the app and the reference re-root differently: 90 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.065bb, p90 0.568bb, max 1.542bb (as % of the pot: median 0.42%, max 14.41%)
+     EV of the options it never plays with the hand, worst per hand: median 0.246bb, max 2.947bb
+     any option's EV, worst per hand: median 0.304bb, p90 1.482bb, max 2.947bb (as % of the pot: median 1.49%, max 18.26%)
+     the EV loss the grade reports, worst per hand: median 0.285bb, p90 1.541bb, max 2.881bb
+     best option: the same in 68/90; the app's best costs (in the reference) ≤ 1% pot in 90/90, mean 0.01%, max 0.54% of the pot (0.201bb)
+     the hand's solver mix against the reference's: median total variation 0.064
+PASS 4 every reference river solve reached 0.02% pot or better (worst 0.01%)
+   the deep grade (River CFR to 0.01% pot, in the background) against the deep solve: 108 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.000bb, p90 0.000bb, max 0.000bb (as % of the pot: median 0.00%, max 0.00%)
+     EV of the options it never plays with the hand, worst per hand: median 0.000bb, max 0.000bb
+     any option's EV, worst per hand: median 0.000bb, p90 0.000bb, max 0.000bb (as % of the pot: median 0.00%, max 0.00%)
+     the EV loss the grade reports, worst per hand: median 0.000bb, p90 0.000bb, max 0.000bb
+     best option: the same in 108/108; the app's best costs (in the reference) ≤ 1% pot in 108/108, mean 0.00%, max 0.00% of the pot (0.000bb)
+     the hand's solver mix against the reference's: median total variation 0.000
+PASS 4 deep river grade: 108/108 hands graded, re-rooted as the reference for all but 0, its best costs at most 0.00% pot (limit 0.1%), played-option EV max 0.000bb
+
+== 5 turn: the app's Street CFR grade against the exact turn→river solve ==
+   #73000 deep grade: 276 nodes, 125 iterations, 0.15% pot, 9.3 s, 216 MB; worst option EV 0.237bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #73000 8sQs2d9d 2-handed, pot 13.60bb, stacks behind 33.20bb, line: first to act (100.00% of the opponent's range takes it in the exact solve): exact 420 nodes, 200 iterations, 0.08% pot, 32.3 s, 396 MB; Street CFR reports 0.17% pot (converged 0.04%); 6 hands: worst option EV 1.235bb (converged 1.300bb) [193.4s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      Ts7d* check 1.91/1.91/2.29/2.26  R4.5 1.71/2.01/2.42/2.46  R6.8 1.97/1.98/2.49/2.49  R10.2 2.05/2.14/2.53/2.50  R13.6 1.91/2.10/2.36/2.36  R20.4 0.29/0.31/0.85/0.91  R33.2 0.40/0.49/0.86/0.79   best R10.2/R10.2/R10.2, cost 0.00%/0.00%
+      KhJc  check 2.27/2.32/1.63/1.64  R4.5 1.28/1.40/1.52/1.63  R6.8 1.52/1.44/1.40/1.64  R10.2 1.83/1.84/1.53/1.62  R13.6 1.85/2.01/1.61/1.60  R20.4 0.06/0.09/0.58/0.61  R33.2 -0.83/-0.71/-0.28/-0.36   best check/check/check, cost 0.00%/0.00%
+      QdJs  check 12.41/12.30/12.47/12.46  R4.5 12.36/12.25/12.40/12.44  R6.8 12.39/12.20/12.41/12.44  R10.2 12.32/12.09/12.49/12.47  R13.6 12.19/12.08/12.42/12.44  R20.4 12.24/12.16/12.36/12.37  R33.2 12.36/12.33/12.24/12.28   best check/R10.2/R10.2, cost 0.04%/0.00%
+      9h8d  check 15.98/15.82/16.09/16.03  R4.5 15.35/15.28/16.06/15.94  R6.8 15.29/15.14/15.97/15.96  R10.2 15.25/15.05/15.91/15.95  R13.6 15.07/14.98/15.82/15.78  R20.4 15.14/15.08/15.15/15.13  R33.2 15.27/15.22/15.25/15.29   best check/check/check, cost 0.00%/0.00%
+      As6c  check 1.82/1.89/0.59/0.59  R4.5 0.61/0.78/0.35/0.39  R6.8 0.74/0.67/0.04/0.09  R10.2 1.12/1.16/-0.04/-0.05  R13.6 1.03/1.26/0.35/0.34  R20.4 -0.60/-0.57/0.40/0.37  R33.2 -3.39/-3.10/-2.93/-3.02   best check/check/check, cost 0.00%/0.00%
+      Js8c  check 5.07/5.02/4.29/4.34  R4.5 3.67/3.72/3.86/3.97  R6.8 3.15/2.94/3.52/3.62  R10.2 3.15/2.95/3.11/3.06  R13.6 3.19/3.23/2.76/2.84  R20.4 1.57/1.55/0.89/1.09  R33.2 1.43/1.61/1.74/1.80   best check/check/check, cost 0.00%/0.00%
+   #2654508761 deep grade: 612 nodes, 350 iterations, 0.18% pot, 61.9 s, 571 MB; worst option EV 3.316bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #2654508761 8sAcKc9d 6-handed, pot 7.70bb, stacks behind 96.90bb, line: first to act (100.00% of the opponent's range takes it in the exact solve): exact 1308 nodes, 550 iterations, 0.10% pot, 237.8 s, 1435 MB; Street CFR reports 0.22% pot (converged 0.05%); 6 hands: worst option EV 4.577bb (converged 4.577bb) [553.3s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      8c3d* check -0.00/-0.00/-0.00/-0.00  R2.5 -1.15/-1.14/-0.42/-0.31  R3.9 -1.03/-1.03/-0.26/-0.09  R5.8 -0.74/-0.72/-0.03/-0.05  R7.7 -1.28/-1.27/-0.17/-0.06  R11.6 -1.68/-1.57/-0.04/-0.04  R96.9 -4.46/-4.46/-9.16/-9.04   best check/check/check, cost 0.00%/0.00%
+      Ah7d  check 4.65/4.58/3.87/3.80  R2.5 3.87/3.87/3.74/3.70  R3.9 3.36/3.36/3.70/3.64  R5.8 3.41/3.43/3.76/3.78  R7.7 3.45/3.45/3.66/3.72  R11.6 3.28/3.40/3.67/3.66  R96.9 -4.23/-4.23/-3.42/-6.73   best check/check/check, cost 0.00%/0.00%
+      8d4d  check -0.00/-0.00/-0.00/-0.00  R2.5 -1.22/-1.20/-0.22/-0.28  R3.9 -1.15/-1.15/-0.17/-0.18  R5.8 -0.89/-0.85/-0.12/-0.13  R7.7 -1.44/-1.43/-0.42/-0.16  R11.6 -1.98/-1.86/-0.11/-0.26  R96.9 -5.79/-5.79/-9.80/-9.89   best check/check/check, cost 0.00%/0.00%
+      Jc6c  check -0.00/-0.00/0.24/0.31  R2.5 -0.59/-0.54/-0.13/-0.08  R3.9 -0.48/-0.48/-0.43/-0.33  R5.8 -0.37/-0.34/-0.15/-0.17  R7.7 -0.56/-0.55/-0.24/-0.15  R11.6 -0.94/-0.80/-0.01/0.01  R96.9 -3.16/-3.16/-6.45/-6.65   best check/check/check, cost 0.00%/0.00%
+      Qh8h  check 0.00/-0.00/-0.00/0.00  R2.5 -1.12/-1.09/-0.20/-0.23  R3.9 -1.06/-1.06/-0.14/-0.10  R5.8 -0.79/-0.75/-0.15/-0.07  R7.7 -1.32/-1.31/-0.41/-0.08  R11.6 -1.87/-1.74/-0.09/-0.22  R96.9 -5.80/-5.80/-9.92/-9.85   best check/check/check, cost 0.00%/0.00%
+      7c4c  check -0.02/-0.00/0.08/0.07  R2.5 -0.74/-0.69/-0.71/-0.57  R3.9 -0.57/-0.53/-0.74/-0.70  R5.8 -0.47/-0.35/-0.31/-0.33  R7.7 -0.64/-0.60/-0.49/-0.43  R11.6 -1.10/-0.92/-0.57/-0.50  R96.9 -3.06/-3.00/-6.14/-6.48   best check/check/check, cost 0.00%/0.00%
+   #3668412987 deep grade: 636 nodes, 400 iterations, 0.17% pot, 72.9 s, 600 MB; worst option EV 1.514bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #3668412987 Kh6sQh3s 2-handed, pot 11.60bb, stacks behind 194.20bb, line: first to act (100.00% of the opponent's range takes it in the exact solve): exact 1416 nodes, 625 iterations, 0.10% pot, 269.8 s, 1569 MB; Street CFR reports 0.85% pot (converged 0.05%); 6 hands: worst option EV 3.907bb (converged 2.525bb) [970.0s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      Kc9d* check 10.13/9.98/9.53/9.51  R3.8 10.00/9.98/9.51/9.49  R5.8 9.92/9.85/9.52/9.49  R8.7 9.81/9.92/9.52/9.49  R11.6 10.01/9.99/9.46/9.49  R17.4 10.12/9.93/9.28/9.36  R194.2 -1.17/-1.17/-0.78/-1.57   best check/check/check, cost 0.00%/0.00%
+      Ad4h  check 1.47/1.63/0.93/0.92  R3.8 1.27/1.37/0.87/0.92  R5.8 0.90/1.18/0.65/0.57  R8.7 0.42/0.80/0.47/0.44  R11.6 0.27/0.54/0.43/0.33  R17.4 -1.06/0.32/0.05/-0.01  R194.2 -9.65/-9.65/-10.23/-11.74   best check/check/R3.8, cost 0.01%/0.01%
+      Jh9h  check 4.12/4.36/6.00/6.13  R3.8 3.69/3.90/5.64/5.64  R5.8 3.40/3.76/5.74/5.76  R8.7 3.07/3.62/5.78/5.78  R11.6 2.77/3.54/5.87/5.92  R17.4 2.01/3.39/5.84/5.91  R194.2 0.28/0.28/-0.14/-0.96   best check/check/check, cost 0.00%/0.00%
+      Ac7d  check 1.58/1.75/1.00/0.96  R3.8 1.27/1.38/0.89/0.91  R5.8 0.86/1.12/0.56/0.50  R8.7 0.41/0.79/0.39/0.25  R11.6 0.24/0.51/0.33/0.06  R17.4 -1.08/0.28/-0.13/-0.27  R194.2 -9.74/-9.74/-10.32/-11.84   best check/check/check, cost 0.00%/0.00%
+      QdTs  check 6.06/6.09/5.38/5.38  R3.8 6.15/6.26/5.35/5.36  R5.8 6.03/6.21/5.32/5.36  R8.7 5.85/5.91/5.10/5.04  R11.6 5.28/5.36/4.57/4.64  R17.4 4.44/4.58/3.67/3.62  R194.2 -6.14/-6.14/-6.61/-7.99   best R3.8/check/check, cost 0.11%/0.00%
+      Kd3h  check 15.57/14.18/15.48/15.72  R3.8 15.62/13.95/15.43/15.71  R5.8 15.23/14.23/15.47/15.72  R8.7 15.65/14.47/15.46/15.71  R11.6 15.33/14.74/15.46/15.71  R17.4 15.62/14.46/15.44/15.71  R194.2 11.85/11.85/12.52/13.21   best R8.7/check/check, cost 0.09%/0.00%
+   #387349917 deep grade: 232 nodes, 175 iterations, 0.20% pot, 8.3 s, 123 MB; worst option EV 0.762bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #387349917 Jc5h4d2d 6-handed, pot 16.50bb, stacks behind 32.50bb, line: check (89.39% of the opponent's range takes it in the exact solve): exact 346 nodes, 350 iterations, 0.09% pot, 24.7 s, 221 MB; Street CFR reports 0.19% pot (converged 0.04%); 6 hands: worst option EV 14.089bb (converged 14.088bb) [1011.9s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      Ad3d* check 16.15/16.15/30.15/30.24  R5.4 24.61/24.48/30.14/30.24  R8.3 24.60/24.43/30.19/30.27  R12.4 24.19/24.09/29.85/29.91  R16.5 24.39/24.35/29.46/29.50  R24.8 25.00/25.19/28.37/28.53  R32.5 25.35/25.41/28.62/28.53   best R32.5/R8.3/R8.3, cost 10.53%/0.00%
+      AsKh  check 8.18/8.12/6.28/6.21  R5.4 6.89/6.86/6.25/6.20  R8.3 6.42/6.40/6.22/6.17  R12.4 6.32/6.31/6.23/6.16  R16.5 6.31/7.32/5.62/5.53  R24.8 7.48/7.92/5.28/5.28  R32.5 7.87/7.80/5.04/5.10   best check/check/check, cost 0.00%/0.00%
+      AcAh  check 15.25/15.23/26.46/26.88  R5.4 22.42/22.26/26.37/26.78  R8.3 22.34/22.17/26.51/26.92  R12.4 22.57/22.49/26.49/26.89  R16.5 22.83/22.50/26.37/26.71  R24.8 23.10/23.09/26.23/26.47  R32.5 23.28/23.30/26.12/26.29   best R32.5/R8.3/R8.3, cost 3.79%/0.00%
+      Ac2c  check 8.86/8.79/8.39/8.29  R5.4 7.86/7.82/8.37/8.28  R8.3 7.27/7.24/8.41/8.30  R12.4 7.26/7.42/8.36/8.27  R16.5 7.70/8.86/7.68/7.48  R24.8 8.98/9.16/7.77/7.30  R32.5 9.19/9.31/7.78/7.61   best R32.5/R8.3/R8.3, cost 4.13%/0.00%
+      Kd9d  check 4.91/4.90/6.72/6.60  R5.4 2.87/2.89/6.68/6.59  R8.3 4.66/4.83/6.69/6.60  R12.4 6.03/6.13/6.59/6.53  R16.5 6.77/6.70/5.92/5.78  R24.8 7.45/7.50/5.89/5.97  R32.5 7.68/7.66/5.86/5.67   best R32.5/check/check, cost 5.66%/0.00%
+      AhQd  check 6.16/6.13/4.38/4.47  R5.4 4.15/4.16/4.33/4.46  R8.3 4.33/4.40/4.39/4.48  R12.4 4.09/4.13/4.19/4.27  R16.5 4.34/5.04/3.03/2.73  R24.8 5.29/5.94/2.22/2.98  R32.5 6.08/6.12/1.45/1.83   best check/R8.3/R8.3, cost 0.02%/0.00%
+   #1401254143 deep grade: 552 nodes, 225 iterations, 0.20% pot, 37.6 s, 505 MB; worst option EV 3.679bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #1401254143 Qd2dQc2s 2-handed, pot 11.00bb, stacks behind 94.50bb, line: first to act (100.00% of the opponent's range takes it in the exact solve): exact 1080 nodes, 525 iterations, 0.10% pot, 176.0 s, 1161 MB; Street CFR reports 0.39% pot (converged 0.05%); 6 hands: worst option EV 3.985bb (converged 4.437bb) [1264.3s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      Kh7h* check 1.50/1.58/0.11/0.09  R3.6 1.26/1.52/-0.08/-0.07  R5.5 0.72/0.74/-0.10/-0.08  R8.3 0.17/0.21/-0.32/-0.12  R11.0 0.15/0.44/-0.21/-0.11  R16.5 -0.19/0.06/-0.55/-0.10  R94.5 -12.19/-12.19/-16.00/-13.28   best check/check/check, cost 0.00%/0.00%
+      Js8h  check 1.03/1.10/0.10/0.06  R3.6 0.63/0.93/-0.10/-0.11  R5.5 0.24/0.28/-0.11/-0.09  R8.3 -0.48/-0.22/-0.22/-0.12  R11.0 -0.28/0.03/-0.15/-0.18  R16.5 -0.41/-0.11/-0.55/-0.06  R94.5 -12.44/-12.44/-16.09/-13.31   best check/check/check, cost 0.00%/0.00%
+      KhTs  check 1.51/1.59/0.14/0.11  R3.6 1.29/1.66/-0.08/-0.10  R5.5 0.77/0.79/-0.08/-0.08  R8.3 0.18/0.26/-0.31/-0.14  R11.0 0.20/0.49/-0.16/-0.10  R16.5 -0.17/0.08/-0.59/-0.04  R94.5 -12.04/-12.04/-15.88/-12.99   best check/check/check, cost 0.00%/0.00%
+      Qs4h  check 17.23/16.70/20.97/21.03  R3.6 17.12/16.75/20.68/20.78  R5.5 16.83/16.50/20.66/20.60  R8.3 16.72/16.25/20.50/20.56  R11.0 16.71/16.26/20.58/20.69  R16.5 16.80/16.29/20.14/19.69  R94.5 16.29/16.29/20.33/19.87   best check/check/check, cost 0.00%/0.00%
+      Jd5d  check 2.26/2.33/1.24/1.25  R3.6 1.88/1.83/0.94/0.98  R5.5 1.67/1.71/0.90/0.86  R8.3 1.21/1.37/0.76/0.75  R11.0 1.16/1.48/0.71/0.94  R16.5 1.23/1.49/0.49/0.63  R94.5 -11.38/-11.38/-14.36/-10.68   best check/check/check, cost 0.00%/0.00%
+      6d4d  check 1.60/1.69/0.99/0.99  R3.6 1.32/1.72/0.70/0.68  R5.5 1.33/1.39/0.51/0.61  R8.3 0.87/1.12/0.67/0.56  R11.0 0.99/1.32/0.45/0.47  R16.5 1.09/1.35/0.37/0.07  R94.5 -11.59/-11.59/-14.79/-11.13   best check/check/check, cost 0.00%/0.00%
+   #2415158369 deep grade: 388 nodes, 150 iterations, 0.18% pot, 14.4 s, 288 MB; worst option EV 2.956bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #2415158369 Ks5s6d4c 6-handed, pot 44.90bb, stacks behind 178.30bb, line: first to act (100.00% of the opponent's range takes it in the exact solve): exact 646 nodes, 300 iterations, 0.10% pot, 47.1 s, 566 MB; Street CFR reports 0.14% pot (converged 0.04%); 6 hands: worst option EV 10.527bb (converged 10.477bb) [1341.4s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      AdKc* check 31.79/32.02/31.48/31.98  R14.8 31.08/30.89/31.38/31.96  R22.5 29.50/29.51/30.83/31.96  R33.7 29.77/29.77/29.28/31.93  R44.9 29.77/29.77/30.04/30.41  R67.4 26.03/26.02/26.01/24.33  R178.3 23.63/23.61/24.32/23.78   best check/check/check, cost 0.00%/0.00%
+      9c9s  check 3.32/2.97/1.71/1.61  R14.8 0.54/0.10/0.78/1.02  R22.5 -0.53/-0.53/-0.04/-0.23  R33.7 -4.21/-4.21/-0.17/-1.34  R44.9 -4.20/-4.20/-1.29/-1.50  R67.4 -12.66/-12.61/-3.34/-3.61  R178.3 -42.00/-41.94/-36.48/-38.09   best check/check/check, cost 0.00%/0.00%
+      KhQc  check 21.12/21.30/19.25/19.45  R14.8 20.27/20.61/19.24/19.46  R22.5 19.81/19.81/18.55/18.77  R33.7 16.95/16.95/17.42/17.44  R44.9 18.39/18.39/14.74/17.70  R67.4 14.44/14.46/9.89/7.87  R178.3 -7.75/-7.74/-3.33/-5.33   best check/check/R14.8, cost 0.03%/0.03%
+      AcJh  check 2.18/2.29/1.49/1.52  R14.8 0.98/0.58/1.28/1.54  R22.5 0.80/0.80/0.28/-0.21  R33.7 -2.77/-2.77/-0.28/-0.59  R44.9 -1.95/-1.95/-0.48/-0.05  R67.4 -9.17/-9.13/-2.21/-1.74  R178.3 -40.06/-40.01/-31.42/-32.44   best check/check/R14.8, cost 0.02%/0.02%
+      AcQc  check 2.84/2.86/1.90/1.91  R14.8 2.45/2.00/1.82/1.90  R22.5 2.13/2.13/0.77/0.98  R33.7 -1.16/-1.16/0.30/-0.11  R44.9 -0.63/-0.63/-0.01/-0.33  R67.4 -7.63/-7.58/-1.58/-1.54  R178.3 -37.48/-37.42/-28.92/-29.98   best check/check/check, cost 0.00%/0.00%
+      8c8d  check 6.21/6.26/5.70/5.34  R14.8 3.82/3.50/5.63/5.35  R22.5 2.65/2.65/4.03/4.29  R33.7 -0.86/-0.86/3.88/3.61  R44.9 -0.29/-0.29/3.65/3.97  R67.4 -8.02/-7.97/2.59/2.51  R178.3 -21.46/-21.42/-17.58/-18.91   best check/check/R14.8, cost 0.03%/0.03%
+   #1788531060 deep grade: 568 nodes, 350 iterations, 0.18% pot, 56.1 s, 538 MB; worst option EV 0.068bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #1788531060 4hAdTs8s 2-handed, pot 2.00bb, stacks behind 39.00bb, line: check (96.04% of the opponent's range takes it in the exact solve): exact 1252 nodes, 725 iterations, 0.10% pot, 276.9 s, 1388 MB; Street CFR reports 0.62% pot (converged 0.05%); 6 hands: worst option EV 0.686bb (converged 0.898bb) [1735.2s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      4s3s* check 1.56/1.57/1.85/1.92  R1.0 1.86/1.86/1.93/1.96  R1.5 1.86/1.89/1.92/1.96  R2.0 1.81/1.83/1.93/1.95  R3.0 1.69/1.71/1.86/1.86  R39.0 1.49/1.58/1.04/1.04   best R1.5/R1.0/R1.0, cost 0.11%/0.00%
+      6d2c  check 0.28/0.28/0.33/0.32  R1.0 0.32/0.34/0.33/0.32  R1.5 0.30/0.33/0.33/0.32  R2.0 0.28/0.32/0.33/0.31  R3.0 0.25/0.27/0.30/0.29  R39.0 0.02/0.09/-0.41/-0.38   best R1.0/R1.0/R1.0, cost 0.00%/0.00%
+      Qh6c  check 1.00/1.00/0.72/0.71  R1.0 0.77/0.80/0.64/0.64  R1.5 0.69/0.74/0.67/0.67  R2.0 0.68/0.72/0.67/0.66  R3.0 0.65/0.67/0.68/0.66  R39.0 0.24/0.39/-0.14/-0.12   best check/check/check, cost 0.00%/0.00%
+      Qc9d  check 1.19/1.19/1.10/1.08  R1.0 1.05/1.06/1.01/1.01  R1.5 1.00/1.05/1.07/1.05  R2.0 1.00/1.02/1.09/1.08  R3.0 0.95/1.03/1.10/1.08  R39.0 0.59/0.72/0.39/0.40   best check/R3.0/R3.0, cost 0.02%/0.00%
+      5d2d  check 0.39/0.39/0.73/0.71  R1.0 0.46/0.49/0.73/0.71  R1.5 0.46/0.51/0.72/0.70  R2.0 0.47/0.52/0.72/0.70  R3.0 0.46/0.49/0.72/0.71  R39.0 0.33/0.43/0.02/0.04   best R2.0/R1.0/R1.0, cost 0.13%/0.00%
+      Kd4c  check 1.49/1.48/1.59/1.56  R1.0 1.60/1.59/1.59/1.58  R1.5 1.60/1.58/1.58/1.58  R2.0 1.57/1.53/1.58/1.58  R3.0 1.44/1.38/1.53/1.53  R39.0 0.96/1.18/0.26/0.28   best R1.0/check/R1.0, cost 0.00%/1.00%
+   #147999525 deep grade: 176 nodes, 100 iterations, 0.15% pot, 3.7 s, 88 MB; worst option EV 1.610bb; PT.evaluate deep on the hero's hand Exact turn, within 0.0e+0bb of the same solve
+   #147999525 6sQd2sTs 6-handed, pot 47.50bb, stacks behind 76.50bb, line: check (29.09% of the opponent's range takes it in the exact solve): exact 230 nodes, 150 iterations, 0.07% pot, 7.1 s, 134 MB; Street CFR reports 0.17% pot (converged 0.05%); 6 hands: worst option EV 13.558bb (converged 14.729bb) [1750.2s]
+      hand   option app/converged/deep/exact EV (bb) ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve
+      KhQs* check 40.07/40.75/45.65/45.69  R15.7 46.21/48.14/46.55/46.65  R23.8 46.63/48.67/46.33/46.45  R35.6 46.99/48.82/46.18/46.36  R47.5 46.72/48.77/46.04/46.29  R76.5 46.45/48.04/46.17/45.90   best R35.6/R15.7/R15.7, cost 0.61%/0.00%
+      AsTd  check 38.25/37.63/41.56/43.15  R15.7 41.12/39.10/41.67/43.14  R23.8 41.21/39.46/41.49/43.04  R35.6 41.39/39.84/41.59/42.89  R47.5 40.75/39.13/41.12/42.73  R76.5 39.40/37.20/41.34/42.49   best R35.6/R15.7/check, cost 0.53%/0.01%
+      TcTd  check 39.30/39.17/52.20/52.35  R15.7 42.66/41.91/52.02/52.33  R23.8 41.77/42.13/51.33/51.73  R35.6 41.84/41.55/50.18/50.67  R47.5 42.76/42.22/49.86/50.20  R76.5 44.11/43.93/50.06/50.14   best R76.5/check/check, cost 4.67%/0.00%
+      Ac9h  check 6.95/7.43/3.35/3.29  R15.7 7.31/7.48/3.53/3.35  R23.8 7.25/6.87/3.17/3.28  R35.6 7.21/7.90/2.99/2.69  R47.5 7.47/7.90/2.45/1.80  R76.5 4.96/6.14/-9.50/-8.59   best R47.5/R15.7/R15.7, cost 3.27%/0.00%
+      AhJh  check 10.74/11.17/7.50/7.44  R15.7 9.76/10.21/7.71/7.60  R23.8 10.43/10.65/7.45/7.44  R35.6 10.30/11.03/6.56/6.76  R47.5 10.58/11.55/3.83/3.67  R76.5 9.54/11.37/-1.89/-1.03   best check/R15.7/R15.7, cost 0.34%/0.00%
+      6c6d  check 38.55/38.60/48.34/48.10  R15.7 42.96/42.66/48.43/48.14  R23.8 43.17/42.49/48.03/48.02  R35.6 43.44/43.18/48.19/47.92  R47.5 43.81/43.29/47.58/47.39  R76.5 45.19/44.20/47.26/46.81   best R76.5/R15.7/R15.7, cost 2.81%/0.00%
+   Street CFR at the app's budget (the quick grade) against the exact solve: 48 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.843bb, p90 4.576bb, max 13.055bb (as % of the pot: median 5.52%, max 34.51%)
+     EV of the options it never plays with the hand, worst per hand: median 2.452bb, max 14.089bb
+     any option's EV, worst per hand: median 2.507bb, p90 10.577bb, max 14.089bb (as % of the pot: median 17.86%, max 85.39%)
+     the EV loss the grade reports, worst per hand: median 1.925bb, p90 8.427bb, max 11.381bb
+     best option: the same in 27/48; the app's best costs (in the reference) ≤ 1% pot in 41/48, mean 0.77%, max 10.53% of the pot (2.217bb)
+     the hand's solver mix against the reference's: median total variation 0.142
+   Street CFR converged against the exact solve: 48 hands
+     EV of the options the reference plays with the hand, worst per hand: median 1.035bb, p90 4.750bb, max 13.184bb (as % of the pot: median 6.37%, max 39.37%)
+     EV of the options it never plays with the hand, worst per hand: median 2.452bb, max 14.729bb
+     any option's EV, worst per hand: median 2.507bb, p90 11.652bb, max 14.729bb (as % of the pot: median 18.07%, max 85.38%)
+     the EV loss the grade reports, worst per hand: median 2.069bb, p90 8.448bb, max 11.391bb
+     best option: the same in 23/48; the app's best costs (in the reference) ≤ 1% pot in 36/48, mean 1.11%, max 10.53% of the pot (3.925bb)
+     the hand's solver mix against the reference's: median total variation 0.244
+   the deep grade (exact turn solve to 0.2% pot, in the background) against the exact solve: 48 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.059bb, p90 0.317bb, max 1.587bb (as % of the pot: median 0.43%, max 3.34%)
+     EV of the options it never plays with the hand, worst per hand: median 0.469bb, max 3.679bb
+     any option's EV, worst per hand: median 0.469bb, p90 2.885bb, max 3.679bb (as % of the pot: median 2.84%, max 43.06%)
+     the EV loss the grade reports, worst per hand: median 0.354bb, p90 2.813bb, max 3.676bb
+     best option: the same in 42/48; the app's best costs (in the reference) ≤ 1% pot in 48/48, mean 0.02%, max 1.00% of the pot (0.020bb)
+     the hand's solver mix against the reference's: median total variation 0.020
+PASS 5 PT.evaluate deep on each spot's own hand: the exact turn solve, the same values as the harness's (8/8; worst 0.0e+0bb)
+PASS 5 deep turn grade: its best costs at most 1.00% pot in the exact solve (limit 1%), ≤ 1% in 48/48; played-option EV median 0.059bb, max 1.587bb
+PASS 5 exact turn solves compared on 8 of 8 spots (each 0.20% pot or better; reached: median 0.10%, worst 0.10%); 0 left out as too slow to solve
+
+10 passed, 0 failed (1750.2s)

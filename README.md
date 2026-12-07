@@ -21,21 +21,38 @@ node tests/t_phase2.js     # server, storage, worker, coach, page
 node tests/t_cfr.js        # river and push/fold solvers, preflop table
 node tests/t_street.js     # flop and turn solver
 node tests/t_wasm.js       # WebAssembly solver against the JS solvers
+node tests/t_deep.js       # the background deep grade: exact turn solve, deep river, deep worker and client
+node tests/t_accuracy.js   # accuracy against exact values (about an hour; see docs/accuracy)
 ```
 
 Each prints PASS or FAIL per check and exits with code 1 on any failure. `docs/phase1` to `docs/phase5` hold the
-results of each phase.
+results of each phase, and `docs/accuracy` how close the grades are to exact values.
 
 ## Deploying
 
 Publish the `public/` folder as it is: there is no build step, and the WebAssembly bundles (`public/pkg-st`,
 `public/pkg-mt`) are committed.
 
-- **Cloudflare Pages:** create a project from the repository with no framework preset, an empty build command and
-  `public` as the build output directory, or upload the folder directly: `npx wrangler pages deploy public`.
+- **Cloudflare Pages (recommended):** push the repository to GitHub. In the Cloudflare dashboard, create a Pages
+  project, connect it to the repository and set: production branch `main`, framework preset none, build command
+  empty, build output directory `public`. Every push to `main` then redeploys the site, and other branches get
+  preview addresses. To upload without GitHub instead: `npx wrangler pages deploy public`.
   `public/_headers` sets the headers.
 - **Vercel:** import the repository with the "Other" framework preset and no build command. `vercel.json` sets
   `outputDirectory: public` and the same headers. From the command line: `npx vercel --prod`.
+- **GitHub Pages** cannot send the cross-origin isolation headers. The app works there, but single-threaded: the
+  quick grades are unaffected, while the background exact turn solves take 3 to 4 times longer, and more of them reach
+  their 60-second limit and keep the quick grade.
+
+### What changes on a hosted copy
+
+- **Everything runs in each visitor's browser.** The host only serves files. Each visitor's hands, sessions and
+  settings stay in their own browser's storage; nothing is sent anywhere unless they set up the coach.
+- **The AI coach** has no Claude connection outside claude.ai. Visitors can enter their own OpenAI-compatible API in
+  Settings, or you can run a coach proxy (see below). A proxy that uses your key pays for everyone's coaching.
+- **The background exact solve** ("Refine turn and river grades", on by default) uses up to 768 MB of memory and up
+  to 6 threads on the visitor's device while it solves. On a phone or a small laptop it can be slow or fail; the grade
+  then keeps its quick value and says why.
 
 ### Verifying cross-origin isolation (COOP/COEP)
 

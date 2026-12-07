@@ -355,19 +355,58 @@ function streetRows(G, h, opts, budget, asmsLook, t0) {
   const pre = D.pre;
   return rowsFromDecision(G, h, opts, D, asmsLook, v, b, { ms: D.ms, setup: { ms: pre.ms }, buckets: [pre.BO, pre.BI], runouts: pre.runouts, exact: pre.exact, leaf: D.spec.leaf.describe(), leafKind: D.spec.leaf.kind });
 }
-/* Replace a lookahead evaluation's rows with a heads-up solver's, when one takes the spot */
-function useSolver(G, h, E, budget, t0) {
-  const R = G.street === 3 ? riverRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms)
+/* ---------- The deep grade: what a background worker computes after the quick one ---------- */
+/* river: riverDecision run to 0.01% of the pot (the accuracy reference of docs/accuracy); turn: the exact turn solve
+   (wasm_solver.js) to 0.2% of the pot, at most a minute per solve, kept if it reaches 0.5%, within a memory budget
+   that leaves room in pkg-mt's 1 GB */
+const DEEP_BUDGET = {
+  river: { maxMs: 30000, maxIter: 50000, target: 0.0001, lockMs: 10000 },
+  turn: { maxMs: 60000, maxIter: 3000, target: 0.002, keep: 0.005, maxBytes: 768 * 1048576 }
+};
+/* Turn rows from the exact turn solve, or { fail: why }. The exact solve has no style lock, so the act rows (vs. Table)
+   come from the street solver's locked solve, as the quick grade has them. */
+function turnRows(G, h, opts, budget, asmsLook) {
+  if (!PT.wasmTurnDecision || G.street !== 2 || !G.streetStart) return { fail: 'no exact turn solver' };
+  const v = soleOpponent(G, h);
+  if (v < 0) return { fail: 'not heads-up' };
+  const b = Object.assign({}, DEEP_BUDGET.turn, budget || {});
+  const D = PT.wasmTurnDecision(G, h, 'base', opts.filter(o => o.kind === 'raise').map(o => o.to), { solve: { maxMs: b.maxMs, maxIter: b.maxIter, target: b.target }, keep: b.keep, maxBytes: b.maxBytes });
+  if (!D || D.fail) return { fail: D ? D.fail : 'no exact turn spot' };
+  const R = rowsFromDecision(G, h, opts, D, asmsLook, v, b, { ms: D.ms, trees: D.sol.trees, sizes: D.sol.sizes, memory: D.sol.memory, exact: true });
+  if (!R) return { fail: 'an option is not on the exact tree' };
+  delete R.res.act;
+  if (asmsLook.includes('act')) {
+    const Q = streetRows(G, h, opts, null, asmsLook, Date.now());
+    if (Q && Q.res.act) { R.res.act = Q.res.act; R.info.lock = Q.info.lock; R.info.actFrom = 'Street CFR'; }
+  }
+  R.asms = Object.keys(R.res);
+  return R;
+}
+/* Rows for the deep grade, or { fail: why } */
+function deepRows(G, h, opts, budget, asmsLook) {
+  if (G.street === 3) return riverRows(G, h, opts, Object.assign({}, DEEP_BUDGET.river, budget || {}), asmsLook) || { fail: 'no river solve' };
+  if (G.street === 2) return turnRows(G, h, opts, budget, asmsLook);
+  return { fail: 'only turns and rivers get a deep grade' };
+}
+
+/* Replace a lookahead evaluation's rows with a heads-up solver's, when one takes the spot (deep: the deep grade's) */
+function useSolver(G, h, E, budget, t0, deep) {
+  let R;
+  if (deep) {
+    R = deepRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms);
+    if (R.fail) { E.deepFail = R.fail; return false; }
+  } else R = G.street === 3 ? riverRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms)
     : G.street === 1 || G.street === 2 ? streetRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms, t0 || Date.now()) : null;
   if (!R) return false;
   if (E.lazy) { if (!E.lookAsms) E.lookAsms = E.asms; } else if (!E.look) { E.look = E.res; E.lookAsms = E.asms; E.lookEq = E.eqNow; }
   // the chips each option puts in (A) and the part no one can match (excess) describe the option, not its value
   const risk = E.opts.map(o => riskOf(G, h, o));
   for (const a of R.asms) R.res[a].forEach((r, i) => { if (risk[i]) { r.A = risk[i].A; r.excess = risk[i].excess; } });
-  E.res = R.res; E.asms = R.asms; E.method = G.street === 3 ? 'River CFR' : 'Street CFR'; E.expl = R.expl; E.eqNow = R.eq; E.cfr = R.info; E.budget = R.budget;
+  E.res = R.res; E.asms = R.asms; E.method = G.street === 3 ? 'River CFR' : deep ? 'Exact turn' : 'Street CFR'; E.expl = R.expl; E.eqNow = R.eq; E.cfr = R.info; E.budget = R.budget;
+  if (deep) E.deep = true;
   return true;
 }
-const SOLVED = { 'River CFR': 1, 'Street CFR': 1 };
+const SOLVED = { 'River CFR': 1, 'Street CFR': 1, 'Exact turn': 1 };
 /* An option's chips in, as the lookahead bills them: what the hero adds (A) less what no opponent can match (excess) */
 function riskOf(G, h, o) {
   if (o.kind === 'fold') return null;
@@ -382,9 +421,17 @@ function riskOf(G, h, o) {
    tests pass an iteration cap with no time limit so that two machines (or a worker and the page) give identical answers.
    o.mode: 'dcfr' (default) solves heads-up flops, turns and rivers; 'fast' keeps the one-step lookahead there (for slow
    devices; short-stack push/fold, a table lookup and a 2 ms solve, stays). o.look: where a solver answers, also compute
-   the lookahead's rows and keep them in E.look (tests compare the two; the app skips them to save the time). */
+   the lookahead's rows and keep them in E.look (tests compare the two; the app skips them to save the time).
+   o.deep: the deep grade of a heads-up turn or river (DEEP_BUDGET; o.budget adjusts it): E.method 'Exact turn' or
+   'River CFR' with E.deep set, or { fail: why } when it cannot be had (other spots, no WebAssembly for the turn, too
+   big, not converged); it never falls back to a quicker method. o.extra: raise sizes (raise-to, chips) to add as
+   custom options before solving, so they are on the solver's tree from the start. */
 function evaluate(G, h, o) {
   const t0 = Date.now(), p = G.players[h], L = PT.legal(G, h), opts = heroOptions(G, h);
+  if (o && o.extra && L.canRaise) for (const x of o.extra) {
+    const to = Math.max(L.minTo, Math.min(L.maxTo, Math.round(x)));
+    if (!opts.some(y => y.kind === 'raise' && y.to === to)) opts.push({ kind: 'raise', to, label: raiseLabel(G, h, to), custom: true, key: 'raise:' + to });
+  }
   const vis = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
   const ctx = { street: G.street, vis, icm: !!G.prizes, bf: (j, lose, win) => PT.bfAt(G, h, j, lose, win) };
   /* the bubble factor shown with a call: against the player whose bet is faced, for the chips the call risks and the pot
@@ -401,6 +448,13 @@ function evaluate(G, h, o) {
   /* A heads-up solver answers first; the lookahead runs only when no solver takes the spot (or when o.look asks for
      its rows too, kept in E.look), so the solver's budget is the whole wait */
   const solvable = E.mode === 'dcfr' && G.street > 0 && vis.length === 1;
+  if (o && o.deep) {
+    if (!(vis.length === 1 && (G.street === 2 || G.street === 3))) return { fail: 'only heads-up turns and rivers get a deep grade' };
+    E.lazy = true; E.look = null;
+    if (!useSolver(G, h, E, o.budget, t0, true)) return { fail: E.deepFail || 'no deep solve' };
+    E.ms = Date.now() - t0;
+    return E;
+  }
   if (solvable && !(o && o.look)) { E.lazy = true; E.look = null; }
   if (!(E.lazy && useSolver(G, h, E, o && o.budget, t0))) {
     const tried = E.lazy;
@@ -447,7 +501,7 @@ function evalCustom(G, h, E, to) {
   if (SOLVED[E.method]) {
     // the solver re-solves with the new size on the tree: every row changes
     if (E.look) E.look = E.lookAsms.reduce((m, a) => (m[a] = E.look[a].concat([evOption(G, h, o, a, E.ctx)]), m), {});
-    if (useSolver(G, h, E, E.budget)) return o;
+    if (useSolver(G, h, E, E.budget, 0, !!E.deep)) return o;
     // not solvable with this size (should not happen): back to the lookahead for every option, so rows stay comparable
     if (E.look) { E.res = E.look; E.asms = E.lookAsms; E.eqNow = E.lookEq; } else { E.asms = E.lookAsms || E.asms; lookahead(G, h, E); }
     E.method = 'Lookahead'; E.expl = null; E.cfr = null; E.lazy = false;
@@ -496,5 +550,5 @@ function errorType(a, b) {
   return 'Other';
 }
 
-Object.assign(PT, { evaluate, evalCustom, riverRows, streetRows, RIVER_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
+Object.assign(PT, { evaluate, evalCustom, riverRows, streetRows, turnRows, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
 })(typeof window !== 'undefined' ? window : globalThis);

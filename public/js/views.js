@@ -578,7 +578,8 @@ function replayGo(s) {
     const ok = rec.dec.every(d => d.g) && !lockedRec(rec);
     // copies: coach state (loading, errors, half-written text) must not leak into the saved record;
     // a finished explanation is written back through DREC by explain()
-    const copy = g => Object.assign({}, g, { opts: (g.opts || []).map(o => Object.assign({}, o)), facts: Object.assign({}, g.facts), cs: 'idle' });
+    // solve: the saved method (no timing: the badge is left out), so the panel describes it as it did at the time
+    const copy = g => Object.assign({}, g, { opts: (g.opts || []).map(o => Object.assign({}, o)), facts: Object.assign({}, g.facts), cs: 'idle' }, g.m ? { solve: { m: g.m, deep: g.dp ? 'done' : null, saved: true } } : {});
     H = { decisions: ok ? rec.dec.map(d => copy(d.g)) : [], log: [], E: null, sel: -1, saved: true, timer: 0, lastStreet: -1, rec };
     H.decisions.forEach((d, k) => DREC.set(d, { rec, k }));
     seen = new Set(); logStreet();
@@ -732,7 +733,7 @@ const BK = (() => {
     return {
       v: one(g.v, Object.keys(VRANK), 'best'), loss: Math.max(0, num(g.loss)), idx: int(g.idx, 0, opts.length - 1, 0), best: int(g.best, 0, opts.length - 1, 0),
       potBB: num(g.potBB), potRaw: num(g.potRaw, num(g.potBB)), toCall: num(g.toCall), eq: num(g.eq), need: num(g.need), BF: num(g.BF, 1), street: int(g.street, 0, 3, 0),
-      ctx: str(g.ctx, 80), err: g.err == null ? null : str(g.err, 60), coach: str(g.coach, 4000), hi: int(g.hi, 0, 400, 0), m: g.m == null ? undefined : one(g.m, ['River CFR', 'Push/fold CFR', 'Street CFR', 'Preflop table'], undefined),
+      ctx: str(g.ctx, 80), err: g.err == null ? null : str(g.err, 60), coach: str(g.coach, 4000), hi: int(g.hi, 0, 400, 0), m: g.m == null ? undefined : one(g.m, ['River CFR', 'Push/fold CFR', 'Street CFR', 'Exact turn', 'Preflop table'], undefined), dp: g.dp ? 1 : undefined,
       exploit: g.exploit && typeof g.exploit === 'object' ? { label: str(g.exploit.label, 60), gain: num(g.exploit.gain), lossAct: num(g.exploit.lossAct) } : null,
       opts,
       facts: { fmt: str(f.fmt, 60), n: int(f.n, 2, 9, 6), ante: !!f.ante, pos: str(f.pos, 8), cards: str(f.cards, 12), board: str(f.board, 20), street: str(f.street, 10), eff: str(f.eff, 12), stack: str(f.stack, 12), pot: str(f.pot, 12), log: str(f.log, 600), sit: f.sit == null ? null : str(f.sit, 80), opp: list(f.opp, q => q && typeof q === 'object' ? { name: str(q.name, 24), pos: str(q.pos, 8), type: one(q.type, TY, 'reg'), stack: str(q.stack, 12) } : null, 9) }

@@ -331,6 +331,8 @@ tr.me td{color:var(--sel);font-weight:700}
     <label class="fld">Grading engine<select id="sEngine" aria-describedby="sEngineH"><option value="dcfr">Equilibrium (DCFR)</option><option value="fast">Fast (1-step)</option></select></label>
   </div>
   <p class="muted" id="sEngineH">Equilibrium solves heads-up flops, turns and rivers (about a tenth of a second each, in the background). Fast uses the one-step estimate everywhere, for slower devices.</p>
+  <label class="chk"><input type="checkbox" id="sDeep" aria-describedby="sDeepH"> Refine turn and river grades with an exact solve in the background</label>
+  <p class="muted" id="sDeepH">After the quick grade, a second worker solves heads-up turns exactly (every river card) and rivers to 0.01% of the pot. That takes from under a second to about a minute; the grade, the saved hand and the session totals then update. Turn it off to save battery.</p>
   <label class="chk"><input type="checkbox" id="sAuto"> Explain automatically when I make a mistake (uses the AI coach)</label>
   <label class="chk"><input type="checkbox" id="sNext"> In sessions and tournaments, deal the next hand automatically after I fold</label>
   <label class="chk"><input type="checkbox" id="sFour"> Four-colour deck (blue diamonds, green clubs)</label>

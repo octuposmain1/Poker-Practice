@@ -215,12 +215,15 @@ function turnGame(spec) {
 }
 /* The exact turn solve's betting: fewer sizes than a river solve's, since every river card has its own river tree */
 const TURN_TREES = { turn: { bets: [0.33, 0.75], raises: [2.5], allIn: true, maxRaises: 2 }, river: { bets: [0.75], raises: [], allIn: true, maxRaises: 2 } };
-function turnSpec(G, h, asm, sizes) {
+/* reroot: the spot from the decision itself (the pot and bets as they stand, the tracked ranges now), as the river
+   and street solvers re-root when the opponent almost never reaches the decision in equilibrium */
+function turnSpec(G, h, asm, sizes, reroot) {
   const S = G.streetStart;
   if (!S || S.street !== 2 || G.street !== 2 || typeof PT.cfrSpotMoney !== 'function') return null;
-  const M = PT.cfrSpotMoney(G, h, S, false);
+  const M = PT.cfrSpotMoney(G, h, S, !!reroot);
   if (!M) return null;
-  const rng = [(asm === 'act' && S.act[0]) || S.base[0], (asm === 'act' && S.act[1]) || S.base[1]];
+  const rng = reroot ? M.seats.map(s => (asm === 'act' && G.trk.act[s]) || G.trk.base[s])
+    : [(asm === 'act' && S.act[0]) || S.base[0], (asm === 'act' && S.act[1]) || S.base[1]];
   const dead = new Uint8Array(52); for (const c of G.board) dead[c] = 1;
   const hh = G.players[h].hand, heroK = hh ? PT.CIDX[hh[0] * 52 + hh[1]] : -1;
   const mx = rng.map(w => { let m = 0; for (let k = 0; k < PT.NC; k++) if (w[k] > m) m = w[k]; return m; });
@@ -293,5 +296,121 @@ function turnSolve(spec) {
   };
 }
 
-Object.assign(PT, { wasmLoad: load, wasmUse: use, wasmStatus: status, wasmRiver: river, wasmWarm: warm, wasmTurnGame: turnGame, wasmTurn: turnSolve, wasmTurnSpec: turnSpec, WASM_TURN_TREES: TURN_TREES, wasmFlatTree: flatTree, wasmRunLoop: runLoop, _wasm: W });
+/* ---------- the exact turn decision (the deep grade) ---------- */
+/* The trees of the deep turn grade, tried in order until one fits the memory budget: the street solver's turn tree
+   (33%, 75% and 150% bets, 2.5x raises, all-in, 3 raises), then the lighter one of TURN_TREES. Each river card gets a
+   river tree with a 75% bet and all-in. (docs/accuracy: how these compare with a richer river tree.) */
+const DEEP_TREES = [
+  { name: 'full', turn: { bets: [0.33, 0.75, 1.5], raises: [2.5], allIn: true, maxRaises: 3 }, river: { bets: [0.75], raises: [], allIn: true, maxRaises: 2 } },
+  { name: 'light', turn: TURN_TREES.turn, river: TURN_TREES.river }
+];
+/* Bytes a turn solve will hold, an upper bound before it is built: regrets, strategy sums and current strategies
+   (f32) of every decision node for every hand, the river nodes once per river card (no isomorphism assumed), and as
+   much again for keep-best's snapshot */
+function turnBytes(spec) {
+  const g = turnGame(spec), n = spec.combos.a.length;
+  let k0 = 0, k1 = 0, chance = 0;
+  for (const nd of g.nodes) {
+    if (nd.type === 0) { if (nd.street === 0) k0 += nd.kids.length; else k1 += nd.kids.length; }
+    else if (nd.type === 3 && nd.street === 0) chance++;
+  }
+  const cards = 52 - spec.board.length, per = spec.keepBest === false ? 12 : 24;
+  // plus each river instance's two output rows, and a few MB of per-thread scratch
+  return { bytes: per * n * (k0 + k1 * cards) + 8 * n * chance * cards + 8e6, nodes: g.nodes.length };
+}
+/* The hero's all-in equity on the turn against each hand j of the spot (every river card neither holds), where w[j] */
+function turnEquities(spec, i, w) {
+  const a = spec.combos.a, b = spec.combos.b, N = a.length, ha = a[i], hb = b[i], bd = spec.board.slice(0, 4);
+  const dead = new Uint8Array(52); for (const c of bd) dead[c] = 1; dead[ha] = dead[hb] = 1;
+  const full = bd.concat([0]), hs = new Int32Array(52), eq = new Float64Array(N);
+  for (let r = 0; r < 52; r++) if (!dead[r]) { full[4] = r; hs[r] = PT.eval2b(ha, hb, full); }
+  for (let j = 0; j < N; j++) {
+    if (!w[j] || a[j] === ha || a[j] === hb || b[j] === ha || b[j] === hb) continue;
+    let s = 0, m = 0;
+    for (let r = 0; r < 52; r++) {
+      if (dead[r] || r === a[j] || r === b[j]) continue;
+      full[4] = r; const vs = PT.eval2b(a[j], b[j], full);
+      s += hs[r] > vs ? 1 : hs[r] === vs ? 0.5 : 0; m++;
+    }
+    eq[j] = m ? s / m : 0.5;
+  }
+  return eq;
+}
+/* A heads-up turn decision solved exactly: the turn's betting, every river card and the river's betting, read at the
+   hero's node with valuesAt's fields (river_cfr.js), so the evaluator turns it into rows as it does a river's.
+   As riverDecision does, a decision the opponent almost never reaches in equilibrium (or one off the tree) is solved
+   again from the decision itself with the tracked ranges. The solver is freed before this returns.
+   opt: { solve: { maxMs (each solve), maxIter, target (share of the pot), checkEvery }, keep (the worst exploitability
+   accepted, share of the pot), maxBytes, trees (DEEP_TREES), minShare (re-root when the opponent reaches the
+   decision with at most this share of its range: 1e-4, as the other solvers) }.
+   → { spec, sol (its figures), node, v, rerooted, toBB, lockSol: null, lv: null, ms } or { fail: why } */
+function turnDecision(G, h, asm, sizes, opt) {
+  if (!W.mod) return { fail: 'no WebAssembly module' };
+  opt = opt || {};
+  const t0 = now(), so = opt.solve || {}, trees = opt.trees || DEEP_TREES, maxBytes = opt.maxBytes || 800 * 1048576;
+  const keep = opt.keep == null ? 0.005 : opt.keep;
+  const make = reroot => {
+    const base = turnSpec(G, h, asm, sizes, reroot);
+    if (!base || base.heroIdx < 0) return { fail: 'no exact turn spot' };
+    let need = null;
+    for (const tr of trees) {
+      const sp = Object.assign({}, base, { tree: Object.assign({}, base.tree, tr.turn), riverTree: Object.assign({}, tr.river) });
+      Object.assign(sp, { maxIter: so.maxIter || 3000, maxMs: so.maxMs == null ? 60000 : so.maxMs, target: so.target == null ? 0.002 : so.target, checkEvery: so.checkEvery || 25 });
+      const est = turnBytes(sp);
+      if (est.bytes <= maxBytes) { sp.trees = tr.name; sp.treeDef = tr; sp.bytes = est.bytes; return sp; }
+      need = est.bytes;
+    }
+    return { fail: `too big for memory (${Math.round(need / 1048576)} MB)` };
+  };
+  const solve = sp => { try { return PT.wasmTurn(sp); } catch (e) { return null; } };
+  const read = (sp, sol, node) => {
+    const nd = sol.tree[node];
+    if (!nd || nd.type !== 0 || nd.p !== sp.hp) return null;
+    const N = sol.N, i = sp.heroIdx, nv = sol.nodeValues(node), ro = sol.reachAt(node)[1 - sp.hp];
+    const a = sp.combos.a, b = sp.combos.b, ha = a[i], hb = b[i];
+    const ok = j => ro[j] > 0 && a[j] !== ha && a[j] !== hb && b[j] !== ha && b[j] !== hb;
+    const eqv = turnEquities(sp, i, ro);
+    let mass = 0, eqS = 0;
+    for (let j = 0; j < N; j++) if (ok(j)) { mass += ro[j]; eqS += ro[j] * eqv[j]; }
+    const vals = [], freq = [], pFold = [], share = [];
+    nd.kids.forEach((kidId, k) => {
+      vals.push(nv.vals[k * N + i]); freq.push(nv.strat[k * N + i]);
+      const kid = sol.tree[kidId];
+      if (kid && kid.type === 0 && kid.p !== sp.hp && isAgg(nd.acts[k].kind)) {
+        const St = sol.strategyAt(kidId); // fold is action 0 when facing a bet
+        let f = 0, m = 0, wc = 0, ec = 0;
+        for (let j = 0; j < N; j++) { if (!ok(j)) continue; const x = ro[j], fj = St[j]; m += x; f += x * fj; wc += x * (1 - fj); ec += x * (1 - fj) * eqv[j]; }
+        pFold.push(m > 0 ? f / m : 0); share.push(wc > 0 ? ec / wc : 0);
+      } else { pFold.push(0); share.push(0); }
+    });
+    return { p: nd.p, acts: nd.acts.map(x => Object.assign({}, x)), vals, freq, pFold, share, eq: mass > 0 ? eqS / mass : 0.5, oppMass: mass, c: [nd.c0, nd.c1] };
+  };
+  const figures = (sp, sol) => ({ iters: sol.iters, bestAt: sol.bestAt, stop: sol.stop, N: sol.N, nodes: sol.nodes, ms: sol.ms, engine: sol.engine,
+    expl: sol.expl, exploitPct: sol.exploitPct, memory: sol.memory, hands: sol.hands, solved: sol.solved, dealt: sol.dealt, trees: sp.trees,
+    // the bet sizes the solve used (the hero's own sizes come on top), for the grade's explanation
+    sizes: { turn: { bets: sp.treeDef.turn.bets.slice(), allIn: !!sp.treeDef.turn.allIn }, river: { bets: sp.treeDef.river.bets.slice(), allIn: !!sp.treeDef.river.allIn } } });
+  let spec = make(false);
+  if (spec.fail) return spec;
+  let sol = solve(spec);
+  if (!sol) return { fail: 'the solve failed: ' + (W.lastError || 'unknown') };
+  let node = sol.nodeAt(spec.tree.line), rerooted = false, v = node >= 0 ? read(spec, sol, node) : null, fig = figures(spec, sol);
+  sol.free();
+  let rootMass = 0; for (const x of spec.w[1 - spec.hp]) rootMass += x;
+  if (!v || !(v.oppMass > rootMass * (opt.minShare == null ? 1e-4 : opt.minShare)) || v.vals.some(x => !Number.isFinite(x))) {
+    spec = make(true);
+    if (spec.fail) return spec;
+    sol = solve(spec);
+    if (!sol) return { fail: 'the solve failed: ' + (W.lastError || 'unknown') };
+    node = 0; rerooted = true; v = read(spec, sol, 0); fig = figures(spec, sol);
+    sol.free();
+    if (!v || v.vals.some(x => !Number.isFinite(x))) return { fail: 'no values at the decision' };
+  }
+  if (!(fig.exploitPct <= keep)) return { fail: `not converged (${(fig.exploitPct * 100).toFixed(2)}% pot)`, sol: fig };
+  const ch = v.c[spec.hp];
+  const toBB = vals => vals.map(x => PT.cfrToBB(spec, G, h, x, ch, v.c));
+  return { spec, sol: fig, node, v, rerooted, toBB, lockSol: null, lv: null, ms: now() - t0 };
+}
+
+Object.assign(PT, { wasmLoad: load, wasmUse: use, wasmStatus: status, wasmRiver: river, wasmWarm: warm, wasmTurnGame: turnGame, wasmTurn: turnSolve, wasmTurnSpec: turnSpec, WASM_TURN_TREES: TURN_TREES, wasmFlatTree: flatTree, wasmRunLoop: runLoop, _wasm: W,
+  wasmTurnDecision: turnDecision, wasmTurnBytes: turnBytes, WASM_DEEP_TREES: DEEP_TREES });
 })(typeof window !== 'undefined' ? window : globalThis);
