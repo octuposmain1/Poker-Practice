@@ -38,6 +38,9 @@ Publish the `public/` folder as it is: there is no build step, and the WebAssemb
   empty, build output directory `public`. Every push to `main` then redeploys the site, and other branches get
   preview addresses. To upload without GitHub instead: `npx wrangler pages deploy public`.
   `public/_headers` sets the headers.
+- **Cloudflare Workers** (what the dashboard's "Import a repository" creates): `wrangler.jsonc` tells the default
+  deploy command, `npx wrangler deploy`, to serve `public/` as static assets; `public/_headers` sets the headers here
+  too. Its `name` must match the Worker's name in the dashboard. Leave the build command empty.
 - **Vercel:** import the repository with the "Other" framework preset and no build command. `vercel.json` sets
   `outputDirectory: public` and the same headers. From the command line: `npx vercel --prod`.
 - **GitHub Pages** cannot send the cross-origin isolation headers. The app works there, but single-threaded: the

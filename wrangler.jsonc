@@ -1,0 +1,9 @@
+// Cloudflare Workers: serve public/ as static assets, with no Worker script. public/_headers supplies the
+// cross-origin isolation headers. "name" must match the Worker's name in the Cloudflare dashboard.
+{
+  "name": "poker-practice",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public"
+  }
+}
