@@ -71,7 +71,7 @@ function make(opts) {
     p.resolve(m.o);
   }
   /* A solver re-solve changed every row: take the new evaluation's options and rows (E keeps its identity) */
-  const ADOPT = ['opts', 'res', 'asms', 'method', 'expl', 'eqNow', 'cfr', 'look', 'lookAsms', 'lookEq', 'budget', 'mode'];
+  const ADOPT = ['opts', 'res', 'asms', 'method', 'expl', 'eqNow', 'eqAct', 'cfr', 'look', 'lookAsms', 'lookEq', 'lookEqAct', 'budget', 'mode'];
   const solved = E => !!(PT.SOLVED_METHODS && PT.SOLVED_METHODS[E.method]);
   function adopt(E, F) { for (const k of ADOPT) if (k in F) E[k] = F[k]; }
   /* Main-thread path, for one request */

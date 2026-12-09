@@ -304,6 +304,9 @@ const DEEP_TREES = [
   { name: 'full', turn: { bets: [0.33, 0.75, 1.5], raises: [2.5], allIn: true, maxRaises: 3 }, river: { bets: [0.75], raises: [], allIn: true, maxRaises: 2 } },
   { name: 'light', turn: TURN_TREES.turn, river: TURN_TREES.river }
 ];
+/* The deep grade's re-solve of a rare line (turnDecision): below this share of the opponent's range reaching the
+   decision (and above the re-root threshold, PT.REROOT_SHARE), for at most RESOLVE_MS */
+const RESOLVE_SHARE = 0.05, RESOLVE_MS = 8000;
 /* Bytes a turn solve will hold, an upper bound before it is built: regrets, strategy sums and current strategies
    (f32) of every decision node for every hand, the river nodes once per river card (no isomorphism assumed), and as
    much again for keep-best's snapshot */
@@ -339,11 +342,14 @@ function turnEquities(spec, i, w) {
 /* A heads-up turn decision solved exactly: the turn's betting, every river card and the river's betting, read at the
    hero's node with valuesAt's fields (river_cfr.js), so the evaluator turns it into rows as it does a river's.
    As riverDecision does, a decision the opponent almost never reaches in equilibrium (or one off the tree) is solved
-   again from the decision itself with the tracked ranges. The solver is freed before this returns.
+   again from the decision itself with the tracked ranges. A decision it reaches rarely (below RESOLVE_SHARE) is solved
+   again from the decision with the first solve's own reach there. The solver is freed before this returns.
    opt: { solve: { maxMs (each solve), maxIter, target (share of the pot), checkEvery }, keep (the worst exploitability
    accepted, share of the pot), maxBytes, trees (DEEP_TREES), minShare (re-root when the opponent reaches the
-   decision with at most this share of its range: 1e-4, as the other solvers) }.
-   → { spec, sol (its figures), node, v, rerooted, toBB, lockSol: null, lv: null, ms } or { fail: why } */
+   decision with at most this share of its range: 1e-4, as the other solvers), resolveShare, resolveMs (the rare-line
+   re-solve: below this share, for at most this long; 0 turns it off) }.
+   → { spec, sol (its figures), node, v, rerooted, resolved (null, or the re-solve's figures and whether its values
+   were used), share, toBB, lockSol: null, lv: null, ms } or { fail: why } */
 function turnDecision(G, h, asm, sizes, opt) {
   if (!W.mod) return { fail: 'no WebAssembly module' };
   opt = opt || {};
@@ -394,9 +400,12 @@ function turnDecision(G, h, asm, sizes, opt) {
   let sol = solve(spec);
   if (!sol) return { fail: 'the solve failed: ' + (W.lastError || 'unknown') };
   let node = sol.nodeAt(spec.tree.line), rerooted = false, v = node >= 0 ? read(spec, sol, node) : null, fig = figures(spec, sol);
+  const reach = v && node > 0 ? sol.reachAt(node) : null;
   sol.free();
   let rootMass = 0; for (const x of spec.w[1 - spec.hp]) rootMass += x;
-  if (!v || !(v.oppMass > rootMass * (opt.minShare == null ? 1e-4 : opt.minShare)) || v.vals.some(x => !Number.isFinite(x))) {
+  const share = v && rootMass > 0 && Number.isFinite(v.oppMass) ? v.oppMass / rootMass : 0;
+  let resolved = null;
+  if (!v || !(v.oppMass > rootMass * (opt.minShare == null ? PT.REROOT_SHARE : opt.minShare)) || v.vals.some(x => !Number.isFinite(x))) {
     spec = make(true);
     if (spec.fail) return spec;
     sol = solve(spec);
@@ -404,13 +413,35 @@ function turnDecision(G, h, asm, sizes, opt) {
     node = 0; rerooted = true; v = read(spec, sol, 0); fig = figures(spec, sol);
     sol.free();
     if (!v || v.vals.some(x => !Number.isFinite(x))) return { fail: 'no values at the decision' };
+  } else if (reach && share < (opt.resolveShare == null ? RESOLVE_SHARE : opt.resolveShare) && opt.resolveMs !== 0 && fig.exploitPct <= keep) {
+    /* A rare line (1e-4 to 5% of the opponent's range): the whole-street solve weighs this decision by how often it is
+       reached, so its values here are the least converged of the solve. Solve the decision again on its own, with
+       both ranges set to this solve's reach there, over the same hands, for at most resolveMs; its values replace the
+       whole-street ones only if it converges (docs/accuracy, section 5: JcTc on #3189714203 called for +0.09bb here,
+       the reference folds; the re-solve folds). */
+    const rs = make(true);
+    if (!rs.fail) {
+      Object.assign(rs, { keep: spec.keep.slice(), combos: { a: spec.combos.a.slice(), b: spec.combos.b.slice() }, w: [Float64Array.from(reach[0]), Float64Array.from(reach[1])], heroIdx: spec.heroIdx,
+        maxMs: opt.resolveMs == null ? RESOLVE_MS : opt.resolveMs });
+      const est = turnBytes(rs);
+      const rsol = est.bytes <= maxBytes ? solve(rs) : null;
+      if (rsol) {
+        const rv = read(rs, rsol, 0), rfig = figures(rs, rsol);
+        rsol.free();
+        resolved = { used: false, iters: rfig.iters, exploitPct: rfig.exploitPct, ms: rfig.ms, nodes: rfig.nodes };
+        // used only with every action of the whole-street decision on its root (the grade maps the options onto them)
+        if (rv && !rv.vals.some(x => !Number.isFinite(x)) && rfig.exploitPct <= keep && v.acts.every(a => rv.acts.some(b => sameAct(a, b)))) {
+          resolved.used = true; spec = rs; v = rv; node = 0;
+        }
+      }
+    }
   }
   if (!(fig.exploitPct <= keep)) return { fail: `not converged (${(fig.exploitPct * 100).toFixed(2)}% pot)`, sol: fig };
   const ch = v.c[spec.hp];
   const toBB = vals => vals.map(x => PT.cfrToBB(spec, G, h, x, ch, v.c));
-  return { spec, sol: fig, node, v, rerooted, toBB, lockSol: null, lv: null, ms: now() - t0 };
+  return { spec, sol: fig, node, v, rerooted, resolved, share, toBB, lockSol: null, lv: null, ms: now() - t0 };
 }
 
 Object.assign(PT, { wasmLoad: load, wasmUse: use, wasmStatus: status, wasmRiver: river, wasmWarm: warm, wasmTurnGame: turnGame, wasmTurn: turnSolve, wasmTurnSpec: turnSpec, WASM_TURN_TREES: TURN_TREES, wasmFlatTree: flatTree, wasmRunLoop: runLoop, _wasm: W,
-  wasmTurnDecision: turnDecision, wasmTurnBytes: turnBytes, WASM_DEEP_TREES: DEEP_TREES });
+  wasmTurnDecision: turnDecision, wasmTurnBytes: turnBytes, WASM_DEEP_TREES: DEEP_TREES, WASM_RESOLVE: { share: RESOLVE_SHARE, ms: RESOLVE_MS } });
 })(typeof window !== 'undefined' ? window : globalThis);

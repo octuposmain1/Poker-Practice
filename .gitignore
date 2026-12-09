@@ -1,6 +1,7 @@
 node_modules/
 /target/
 solver-wasm/target/
+tools/flop_ref/target/
 *.log
 .DS_Store
 .claude/

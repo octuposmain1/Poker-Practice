@@ -101,8 +101,21 @@ if (want(1)) {
   const seats = rs.seats, trkSame = seats.every((s, j) => { const w = F.trk.base[s]; return rs.keep.every((k, i) => rs.w[j][i] === 0 || rs.w[j][i] === w[k]); });
   ok(!Dr.fail && Dr.rerooted && Dr.node === 0 && rs.tree.line.length === 0 && rs.tree.start && rs.tree.start.c.some(x => x > 0) && trkSame && maxDiff(Dr.v.vals, rdirect) === 0 && finite(Dr.v.vals),
     `1 re-root (forced, facing ${F.history.filter(x => x.street === 2).map(x => x.kind + (x.to ? ' ' + x.to / BB + 'bb' : '')).join(', ')} in #${FACING.seed}): solved from the decision (bets in [${rs.tree.start.c.map(x => x / BB).join(', ')}]bb, the tracked ranges), the same values as a direct re-rooted solve`);
-  const Dn = PT.wasmTurnDecision(F, hf, 'base', sf, { solve: LOOSE, keep: 1 });
-  ok(!Dn.fail && finite(Dn.v.vals), `1 the same spot with the default rule: ${Dn.rerooted ? 're-rooted' : 'kept the whole turn'} (the opponent reaches the decision with ${(100 * Dn.v.oppMass / [...(PT.wasmTurnSpec(F, hf, 'base', sf).w[1 - Dn.spec.hp])].reduce((s, x) => s + x, 0)).toFixed(2)}% of its range) [${lap()}]`);
+  /* the same spot with the default rule: the opponent reaches the decision with under PT.WASM_RESOLVE.share of its
+     range, so the decision is solved again from the whole-street solve's reach there (no clock here), and those values
+     are the grade: the same as a direct solve of that game, bit for bit. With the re-solve off, the whole turn stays. */
+  const Dn = PT.wasmTurnDecision(F, hf, 'base', sf, { solve: LOOSE, keep: 1, resolveMs: 1e9 });
+  const ws = PT.wasmTurnSpec(F, hf, 'base', sf);
+  ws.tree = Object.assign({}, ws.tree, tr.turn); ws.riverTree = Object.assign({}, tr.river); Object.assign(ws, { maxIter: LOOSE.maxIter, maxMs: LOOSE.maxMs, target: LOOSE.target, checkEvery: 25 });
+  const wsol = PT.wasmTurn(ws), wnode = wsol.nodeAt(ws.tree.line), reach = wsol.reachAt(wnode), wnv = wsol.nodeValues(wnode), whole = wnv.acts.map((a, j) => wnv.vals[j * wsol.N + ws.heroIdx]); wsol.free();
+  const rr = PT.wasmTurnSpec(F, hf, 'base', sf, true);
+  Object.assign(rr, { keep: ws.keep.slice(), combos: { a: ws.combos.a.slice(), b: ws.combos.b.slice() }, w: [Float64Array.from(reach[0]), Float64Array.from(reach[1])], heroIdx: ws.heroIdx });
+  rr.tree = Object.assign({}, rr.tree, tr.turn); rr.riverTree = Object.assign({}, tr.river); Object.assign(rr, { maxIter: LOOSE.maxIter, maxMs: LOOSE.maxMs, target: LOOSE.target, checkEvery: 25 });
+  const rrsol = PT.wasmTurn(rr), rrnv = rrsol.nodeValues(0), rrdirect = rrnv.acts.map((a, j) => rrnv.vals[j * rrsol.N + rr.heroIdx]); rrsol.free();
+  const D0 = PT.wasmTurnDecision(F, hf, 'base', sf, { solve: LOOSE, keep: 1, resolveMs: 0 }), share = D0.share;
+  ok(share > PT.REROOT_SHARE && share < PT.WASM_RESOLVE.share && !Dn.fail && !Dn.rerooted && Dn.resolved && Dn.resolved.used && Dn.node === 0 && Dn.share === share && maxDiff(Dn.v.vals, rrdirect) === 0 && finite(Dn.v.vals),
+    `1 the same spot with the default rule: the opponent reaches the decision with ${(100 * share).toFixed(2)}% of its range (under ${100 * PT.WASM_RESOLVE.share}%), so it is solved again from the deep solve's reach there (${Dn.resolved ? `${Dn.resolved.nodes} nodes, ${Dn.resolved.iters} iterations, ${(100 * Dn.resolved.exploitPct).toFixed(2)}% of its pot, ${Dn.resolved.used ? 'used' : 'not used'}` : 'not run'}), the same values as a direct solve of that game`);
+  ok(!D0.fail && !D0.rerooted && !D0.resolved && D0.node === wnode && maxDiff(D0.v.vals, whole) === 0, `1 with the re-solve off (resolveMs 0): the whole-street values, as a direct solve [${lap()}]`);
 }
 
 /* ---------- 2. PT.evaluate with deep ---------- */
@@ -125,6 +138,18 @@ if (want(2)) {
   ok(!!ox && Ex.method === 'Exact turn' && Number.isFinite(Ex.res.base[Ex.opts.indexOf(ox)].ev) && Ex.opts.length === Et.opts.length + 1, `2 extra size ${ox && ox.label}: a custom option on the exact tree from the start (${Ex.opts.length} options)`);
   const xs2 = Math.round((L.minTo + (L.maxTo - L.minTo) / 3) / 10) * 10, o2 = PT.evalCustom(T, ht, Et, xs2);
   ok(Et.method === 'Exact turn' && Et.opts.includes(o2) && Number.isFinite(Et.res.base[Et.opts.indexOf(o2)].ev), `2 a size added afterwards (${o2.label}) re-solves on the exact tree: still Exact turn`);
+  /* the rare-line re-solve through PT.evaluate: #3189714203 (docs/accuracy, section 5), JcTc facing a 12.3bb bet that
+     1.4% of the opponent's range makes. The whole-street deep solve calls (+0.09bb); the exact reference folds (calling
+     loses 0.22bb), and so does the re-solve from the deep solve's reach. No clock, as the accuracy run. */
+  {
+    const G5 = SP.spotAt(2, 3189714203, { format: 'cash', tableSize: 6, depth: 100, stage: 'chip', ante: false }), h5 = G5.hero;
+    G5.players[h5].hand = [PT.parseCard('Jc'), PT.parseCard('Tc')];
+    const E1 = PT.evaluate(G5, h5, { deep: true, budget: { maxMs: 1e9, resolveMs: 1e9 } }), E0 = PT.evaluate(G5, h5, { deep: true, budget: { maxMs: 1e9, resolveMs: 0 } });
+    const bestOf = E => E.opts[E.res.base.reduce((b, r, i, a) => r.ev > a[b].ev ? i : b, 0)].kind;
+    const callEV = E => E.res.base[E.opts.findIndex(o => o.kind === 'call')].ev;
+    ok(E1.method === 'Exact turn' && E0.method === 'Exact turn' && E1.cfr.resolved && E1.cfr.resolved.used && !E0.cfr.resolved && bestOf(E0) === 'call' && bestOf(E1) === 'fold',
+      `2 rare line #3189714203 (JcTc facing 12.3bb, the deep solve's line share ${(100 * E1.cfr.lineShare).toFixed(2)}%): the whole-street deep grade calls (${callEV(E0).toFixed(2)}bb), the re-solve from its reach folds (call ${callEV(E1).toFixed(2)}bb${E1.cfr.resolved ? `; ${E1.cfr.resolved.nodes} nodes, ${(E1.cfr.resolved.ms / 1000).toFixed(1)} s` : ''}), as the exact reference does`);
+  }
   // spots without a deep grade
   const flop = spreadSpots(1, 1, cashOpt, 75000, chipHU)[0];
   // a multiway turn (tests/lib/spots.js keeps heads-up streets only): the hero calls or checks to the turn against calling stations

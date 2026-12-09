@@ -516,6 +516,13 @@ function styleLock(T, sol, strength) {
 }
 /* Solve the hero's heads-up river decision. Returns the solution, the node, the hero combo's values and how to
    turn them into big blinds from this point (fold = 0), or null when the spot is not a heads-up river. */
+/* Re-root when the opponent reaches the decision with less than this share of its river-start range in the solve.
+   Below PROVISIONAL_SHARE in the quick grade's solve, the line is rare enough that the converged solve may drop it
+   and re-root where the quick grade did not, so the grade is marked provisional until the final grade lands.
+   tests/t_reroot.js measures both: raising REROOT_SHARE does not make the quick and the final grade agree more often
+   (their disagreements come from quick-solve shares of 5-10%, far above any threshold), and the band below 10%
+   catches them while flagging about one river spot in twenty. */
+const REROOT_SHARE = 1e-4, PROVISIONAL_SHARE = 0.1;
 function riverDecision(G, h, asm, sizes, opt) {
   opt = opt || {};
   const wantLock = !!(opt.lockType && opt.lockType !== PT.TYPES.reg);
@@ -526,7 +533,9 @@ function riverDecision(G, h, asm, sizes, opt) {
   let v = node >= 0 ? sol.valuesAt(node, spec.heroIdx) : null;
   // the line left the tree, or the opponent almost never gets here in equilibrium: solve from the decision instead
   const rootMass = (() => { let s = 0; const w = spec.w[1 - spec.hp]; for (let i = 0; i < w.length; i++) s += w[i]; return s; })();
-  if (!v || !(v.oppMass > rootMass * 1e-4) || v.vals.some(x => !Number.isFinite(x))) {
+  // the opponent's reach at the decision as a share of its river-start range (0 when the line left the tree)
+  const share = v && rootMass > 0 && Number.isFinite(v.oppMass) ? v.oppMass / rootMass : 0;
+  if (!v || !(v.oppMass > rootMass * REROOT_SHARE) || v.vals.some(x => !Number.isFinite(x))) {
     spec = riverSpec(G, h, asm, sizes, true, wantLock);
     if (!spec || spec.heroIdx < 0) return null;
     sol = run(spec, opt.solve); node = 0; rerooted = true;
@@ -541,7 +550,7 @@ function riverDecision(G, h, asm, sizes, opt) {
   }
   const ch = spec.hp === 0 ? v.c[0] : v.c[1];
   const toBB = vals => vals.map(x => toBBOne(spec, G, h, x, ch, v.c));
-  return { spec, sol, node, v, rerooted, toBB, lockSol, lv };
+  return { spec, sol, node, v, rerooted, share, toBB, lockSol, lv };
 }
 /* A value relative to the river start (or the reroot point) → big blinds won from this point, folding = 0 */
 function toBBOne(spec, G, h, x, ch, c) {
@@ -555,5 +564,5 @@ function toBBOne(spec, G, h, x, ch, c) {
   return (eq - eF) / Math.max(m, 1e-12) / BB;
 }
 
-Object.assign(PT, { riverSolve, riverTree: buildTree, riverSpec, riverDecision, riverStyleLock: styleLock, cfrSpotMoney: spotMoney, cfrToBB: toBBOne });
+Object.assign(PT, { REROOT_SHARE, PROVISIONAL_SHARE, riverSolve, riverTree: buildTree, riverSpec, riverDecision, riverStyleLock: styleLock, cfrSpotMoney: spotMoney, cfrToBB: toBBOne });
 })(typeof window !== 'undefined' ? window : globalThis);

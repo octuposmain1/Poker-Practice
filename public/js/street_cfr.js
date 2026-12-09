@@ -27,7 +27,7 @@
    to 1, so the game stays constant-sum in chips.
 
    PT.streetSpec(G, h, asm, sizes, reroot, withAct, opt) → solver input, or null when the spot is not a heads-up flop or turn
-   PT.streetDecision(G, h, asm, sizes, opt)        → { spec, sol, node, v, rerooted, toBB, lockSol, lv, ms, pre }
+   PT.streetDecision(G, h, asm, sizes, opt)        → { spec, sol, node, v, rerooted, share, toBB, lockSol, lv, ms, pre }
                                                       opt: { budget, lockType, leaf }; leaf as streetSpec takes it
    PT.STREET_BUDGET                                 the default limits: setup and solving together in maxMs
    PT.streetLeaf(pre)                                the default leaf for a precomputed spot
@@ -346,7 +346,8 @@ function streetDecision(G, h, asm, sizes, opt) {
   let sol = run(spec), node = sol.nodeAt(spec.tree.line), rerooted = false;
   let v = node >= 0 ? sol.valuesAt(node, spec.heroIdx) : null;
   const rootMass = (() => { let s = 0; const w = spec.w[1 - spec.hp]; for (let i = 0; i < w.length; i++) s += w[i]; return s; })();
-  if (!v || !(v.oppMass > rootMass * 1e-4) || v.vals.some(x => !Number.isFinite(x))) {
+  const share = v && rootMass > 0 && Number.isFinite(v.oppMass) ? v.oppMass / rootMass : 0;
+  if (!v || !(v.oppMass > rootMass * PT.REROOT_SHARE) || v.vals.some(x => !Number.isFinite(x))) {
     spec = streetSpec(G, h, asm, sizes, true, wantLock, opt);
     if (!spec) return null;
     sol = run(spec); node = 0; rerooted = true;
@@ -379,7 +380,7 @@ function streetDecision(G, h, asm, sizes, opt) {
   }
   const ch = spec.hp === 0 ? v.c[0] : v.c[1];
   const toBB = vals => vals.map(x => PT.cfrToBB(spec, G, h, x, ch, v.c));
-  return { spec, sol, node, v, rerooted, toBB, lockSol, lv, ms: now() - t0, pre: spec.pre };
+  return { spec, sol, node, v, rerooted, share, toBB, lockSol, lv, ms: now() - t0, pre: spec.pre };
 }
 
 Object.assign(PT, { streetSpec, streetDecision, streetLeaf, STREET_BUDGET, STREET_RHO, streetPrecompute: precomputed, streetBucketize: bucketize,

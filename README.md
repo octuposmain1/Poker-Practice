@@ -22,8 +22,15 @@ node tests/t_cfr.js        # river and push/fold solvers, preflop table
 node tests/t_street.js     # flop and turn solver
 node tests/t_wasm.js       # WebAssembly solver against the JS solvers
 node tests/t_deep.js       # the background deep grade: exact turn solve, deep river, deep worker and client
+node tests/t_fixes.js      # equivalent all-ins, the exact preflop table, the vs. Table equity
+node tests/t_reroot.js     # when a river grade re-roots, and when a quick grade is marked provisional (4 minutes)
 node tests/t_accuracy.js   # accuracy against exact values (about an hour; see docs/accuracy)
 ```
+
+Section 9 of `t_accuracy.js` measures the flop grades against exact flop solves from `tools/flop_ref`, a
+developer-only tool built on postflop-solver (AGPL-3.0). It is never part of the app; see
+[tools/flop_ref/README.md](tools/flop_ref/README.md). Without it built, the section is skipped. It needs about 11 GB of
+memory and 5 minutes per spot.
 
 Each prints PASS or FAIL per check and exits with code 1 on any failure. `docs/phase1` to `docs/phase5` hold the
 results of each phase, and `docs/accuracy` how close the grades are to exact values.

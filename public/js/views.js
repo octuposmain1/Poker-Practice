@@ -732,7 +732,7 @@ const BK = (() => {
     const f = g.facts && typeof g.facts === 'object' ? g.facts : {};
     return {
       v: one(g.v, Object.keys(VRANK), 'best'), loss: Math.max(0, num(g.loss)), idx: int(g.idx, 0, opts.length - 1, 0), best: int(g.best, 0, opts.length - 1, 0),
-      potBB: num(g.potBB), potRaw: num(g.potRaw, num(g.potBB)), toCall: num(g.toCall), eq: num(g.eq), need: num(g.need), BF: num(g.BF, 1), street: int(g.street, 0, 3, 0),
+      potBB: num(g.potBB), potRaw: num(g.potRaw, num(g.potBB)), toCall: num(g.toCall), eq: num(g.eq), eqAct: g.eqAct == null ? null : num(g.eqAct), need: num(g.need), BF: num(g.BF, 1), street: int(g.street, 0, 3, 0),
       ctx: str(g.ctx, 80), err: g.err == null ? null : str(g.err, 60), coach: str(g.coach, 4000), hi: int(g.hi, 0, 400, 0), m: g.m == null ? undefined : one(g.m, ['River CFR', 'Push/fold CFR', 'Street CFR', 'Exact turn', 'Preflop table'], undefined), dp: g.dp ? 1 : undefined,
       exploit: g.exploit && typeof g.exploit === 'object' ? { label: str(g.exploit.label, 60), gain: num(g.exploit.gain), lossAct: num(g.exploit.lossAct) } : null,
       opts,

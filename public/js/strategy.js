@@ -11,10 +11,15 @@ const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
 let EQ = null, SIZE = null, PCT = null, RANK = null, EQR = null;
 function init() {
   if (EQ) return;
-  const b64 = PT.EQ_B64;
+  // eqdata.js: the exact table's pairs A < B as 16-bit equity × 65535, little-endian; B vs A = 1 − that, A vs A = 1/2
+  const b64 = PT.EQ_TRI16;
   const bin = typeof atob === 'function' ? atob(b64) : Buffer.from(b64, 'base64').toString('binary');
   EQ = new Float32Array(28561);
-  for (let i = 0; i < 28561; i++) EQ[i] = bin.charCodeAt(i) / 250;
+  let o = 0;
+  for (let a = 0; a < 169; a++) {
+    EQ[a * 169 + a] = 0.5;
+    for (let b = a + 1; b < 169; b++, o += 2) { const v = (bin.charCodeAt(o) | (bin.charCodeAt(o + 1) << 8)) / 65535; EQ[a * 169 + b] = v; EQ[b * 169 + a] = 1 - v; }
+  }
   SIZE = new Float32Array(169);
   for (let c = 0; c < 169; c++) SIZE[c] = PT.classSize(c);
   EQR = new Float32Array(169);
@@ -409,8 +414,10 @@ function boardInfo(board) {
    card in the suit is higher (a board ace doesn't matter: both flushes share it). Samples at most 220 opponent combos. This drives the opponents' calls only; the hero's
    own equities are enumerated exactly in evaluate.js. */
 const OPPK = new Int32Array(PT.NC), OPPW = new Float32Array(PT.NC);
+// the chance that o outs come: both hands are known here (combo against combo), so 45 cards are unseen on the flop
+// (then 44 for the river) and 44 on the turn
 const OUT_EQ = [[], [], []];
-for (let o = 0; o <= 12; o++) { OUT_EQ[1][o] = 1 - (1 - o / 47) * (1 - o / 46); OUT_EQ[2][o] = o / 46; OUT_EQ[0][o] = 0; }
+for (let o = 0; o <= 12; o++) { OUT_EQ[1][o] = 1 - (1 - o / 45) * (1 - o / 44); OUT_EQ[2][o] = o / 44; OUT_EQ[0][o] = 0; }
 /* per-board arrays for catchUp, built on first use */
 function catchPrep(bi) {
   if (bi.cu) return bi.cu;

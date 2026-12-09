@@ -36,6 +36,14 @@ function isIP(G, h, js) { const r = G.postOrd.indexOf(h); return js.every(j => G
 /* ---------- Options ---------- */
 const r10 = x => Math.round(x / 10) * 10;
 function fmtBB(chips) { const b = chips / BB; return (Math.abs(b - Math.round(b)) < 0.05 ? Math.round(b) : b.toFixed(1)) + 'bb'; }
+/* The most player h's raise can make anyone put in this street: the largest live opponent's committed chips plus its
+   stack (at least the bet already faced). A raise to this or more plays exactly like the all-in, since the rest of it
+   comes back uncalled. */
+function coverTo(G, h) {
+  const p = G.players[h]; let c = G.curBet;
+  for (const q of G.players) if (q !== p && !q.folded) c = Math.max(c, q.committed + q.stack);
+  return Math.min(c, p.committed + p.stack);
+}
 function heroOptions(G, h) {
   const p = G.players[h], L = PT.legal(G, h), pot = PT.effPot(G, h), opts = [];
   if (L.toCall > 0) opts.push({ kind: 'fold', label: 'Fold' });
@@ -64,9 +72,11 @@ function heroOptions(G, h) {
       if (L.toCall === 0) { for (const f of [0.33, 0.5, 0.75, 1, 1.5]) tos.push(p.committed + Math.max(BB, r10(f * pot))); }
       else { tos.push(r10(G.curBet * 2.5), r10(G.curBet * 3.5)); }
     }
+    // sizes near or beyond what the opponents can match are the all-in: one option, not several with the same value
+    const cover = coverTo(G, h);
     for (let to of tos) {
       if (to < L.minTo) to = L.minTo;
-      if (to >= L.maxTo * 0.9) to = L.maxTo;
+      if (to >= cover * 0.9) to = L.maxTo;
       if (to <= p.committed + L.toCall) continue;
       if (!opts.some(o => o.kind === 'raise' && o.to === to)) opts.push({ kind: 'raise', to });
     }
@@ -325,11 +335,11 @@ function rowsFromDecision(G, h, opts, D, asmsLook, v, b, extra) {
   };
   const res = { base: rowsOf(D.v) };
   if (asmsLook.includes('act')) res.act = D.lv ? rowsOf(D.lv) : res.base.map(r => Object.assign({}, r));
-  const info = Object.assign({ iters: D.sol.iters, bestAt: D.sol.bestAt, stop: D.sol.stop, N: D.sol.N, nodes: D.sol.nodes, rerooted: D.rerooted, ms: D.sol.ms + (D.lockSol ? D.lockSol.ms : 0),
+  const info = Object.assign({ iters: D.sol.iters, bestAt: D.sol.bestAt, stop: D.sol.stop, N: D.sol.N, nodes: D.sol.nodes, rerooted: D.rerooted, lineShare: D.share == null ? null : D.share, ms: D.sol.ms + (D.lockSol ? D.lockSol.ms : 0),
     engine: D.sol.engine || 'js',
     lock: D.lockSol ? { type: G.players[v].type, iters: D.lockSol.iters, expl: D.lockSol.exploitPct } : null,
     prizeTotal: D.spec.icm ? D.spec.icm.total : null }, extra || {});
-  return { res, asms: Object.keys(res), expl: D.sol.exploitPct, eq: D.v.eq, info, budget: b };
+  return { res, asms: Object.keys(res), expl: D.sol.exploitPct, eq: D.v.eq, eqAct: D.lv ? D.lv.eq : null, info, budget: b };
 }
 const lockTypeFor = (G, v, asmsLook) => { const T = PT.typeFor(G, v, 'act'); return asmsLook.includes('act') && T !== PT.TYPES.reg ? T : null; };
 /* River rows, or null when the solver can't take the spot (then the lookahead's rows stand).
@@ -358,10 +368,11 @@ function streetRows(G, h, opts, budget, asmsLook, t0) {
 /* ---------- The deep grade: what a background worker computes after the quick one ---------- */
 /* river: riverDecision run to 0.01% of the pot (the accuracy reference of docs/accuracy); turn: the exact turn solve
    (wasm_solver.js) to 0.2% of the pot, at most a minute per solve, kept if it reaches 0.5%, within a memory budget
-   that leaves room in pkg-mt's 1 GB */
+   that leaves room in pkg-mt's 1 GB; at a line under 5% of the opponent's range, the decision solved again from that
+   solve's reach for at most 8 seconds */
 const DEEP_BUDGET = {
   river: { maxMs: 30000, maxIter: 50000, target: 0.0001, lockMs: 10000 },
-  turn: { maxMs: 60000, maxIter: 3000, target: 0.002, keep: 0.005, maxBytes: 768 * 1048576 }
+  turn: { maxMs: 60000, maxIter: 3000, target: 0.002, keep: 0.005, maxBytes: 768 * 1048576, resolveShare: 0.05, resolveMs: 8000 }
 };
 /* Turn rows from the exact turn solve, or { fail: why }. The exact solve has no style lock, so the act rows (vs. Table)
    come from the street solver's locked solve, as the quick grade has them. */
@@ -370,14 +381,14 @@ function turnRows(G, h, opts, budget, asmsLook) {
   const v = soleOpponent(G, h);
   if (v < 0) return { fail: 'not heads-up' };
   const b = Object.assign({}, DEEP_BUDGET.turn, budget || {});
-  const D = PT.wasmTurnDecision(G, h, 'base', opts.filter(o => o.kind === 'raise').map(o => o.to), { solve: { maxMs: b.maxMs, maxIter: b.maxIter, target: b.target }, keep: b.keep, maxBytes: b.maxBytes });
+  const D = PT.wasmTurnDecision(G, h, 'base', opts.filter(o => o.kind === 'raise').map(o => o.to), { solve: { maxMs: b.maxMs, maxIter: b.maxIter, target: b.target }, keep: b.keep, maxBytes: b.maxBytes, resolveShare: b.resolveShare, resolveMs: b.resolveMs });
   if (!D || D.fail) return { fail: D ? D.fail : 'no exact turn spot' };
-  const R = rowsFromDecision(G, h, opts, D, asmsLook, v, b, { ms: D.ms, trees: D.sol.trees, sizes: D.sol.sizes, memory: D.sol.memory, exact: true });
+  const R = rowsFromDecision(G, h, opts, D, asmsLook, v, b, { ms: D.ms, trees: D.sol.trees, sizes: D.sol.sizes, memory: D.sol.memory, exact: true, resolved: D.resolved || null });
   if (!R) return { fail: 'an option is not on the exact tree' };
   delete R.res.act;
   if (asmsLook.includes('act')) {
     const Q = streetRows(G, h, opts, null, asmsLook, Date.now());
-    if (Q && Q.res.act) { R.res.act = Q.res.act; R.info.lock = Q.info.lock; R.info.actFrom = 'Street CFR'; }
+    if (Q && Q.res.act) { R.res.act = Q.res.act; R.info.lock = Q.info.lock; R.info.actFrom = 'Street CFR'; R.eqAct = Q.eqAct; }
   }
   R.asms = Object.keys(R.res);
   return R;
@@ -398,11 +409,11 @@ function useSolver(G, h, E, budget, t0, deep) {
   } else R = G.street === 3 ? riverRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms)
     : G.street === 1 || G.street === 2 ? streetRows(G, h, E.opts, budget, E.look ? E.lookAsms : E.asms, t0 || Date.now()) : null;
   if (!R) return false;
-  if (E.lazy) { if (!E.lookAsms) E.lookAsms = E.asms; } else if (!E.look) { E.look = E.res; E.lookAsms = E.asms; E.lookEq = E.eqNow; }
+  if (E.lazy) { if (!E.lookAsms) E.lookAsms = E.asms; } else if (!E.look) { E.look = E.res; E.lookAsms = E.asms; E.lookEq = E.eqNow; E.lookEqAct = E.eqAct; }
   // the chips each option puts in (A) and the part no one can match (excess) describe the option, not its value
   const risk = E.opts.map(o => riskOf(G, h, o));
   for (const a of R.asms) R.res[a].forEach((r, i) => { if (risk[i]) { r.A = risk[i].A; r.excess = risk[i].excess; } });
-  E.res = R.res; E.asms = R.asms; E.method = G.street === 3 ? 'River CFR' : deep ? 'Exact turn' : 'Street CFR'; E.expl = R.expl; E.eqNow = R.eq; E.cfr = R.info; E.budget = R.budget;
+  E.res = R.res; E.asms = R.asms; E.method = G.street === 3 ? 'River CFR' : deep ? 'Exact turn' : 'Street CFR'; E.expl = R.expl; E.eqNow = R.eq; E.eqAct = R.eqAct == null ? null : R.eqAct; E.cfr = R.info; E.budget = R.budget;
   if (deep) E.deep = true;
   return true;
 }
@@ -429,7 +440,8 @@ function riskOf(G, h, o) {
 function evaluate(G, h, o) {
   const t0 = Date.now(), p = G.players[h], L = PT.legal(G, h), opts = heroOptions(G, h);
   if (o && o.extra && L.canRaise) for (const x of o.extra) {
-    const to = Math.max(L.minTo, Math.min(L.maxTo, Math.round(x)));
+    let to = Math.max(L.minTo, Math.min(L.maxTo, Math.round(x)));
+    if (to >= coverTo(G, h)) to = L.maxTo; // plays as the all-in
     if (!opts.some(y => y.kind === 'raise' && y.to === to)) opts.push({ kind: 'raise', to, label: raiseLabel(G, h, to), custom: true, key: 'raise:' + to });
   }
   const vis = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
@@ -443,7 +455,7 @@ function evaluate(G, h, o) {
   // the pot the hero can actually win (a bet bigger than the hero's stack is only partly in play)
   const pot = PT.effPot(G, h), potRaw = PT.potOf(G);
   const need = L.toCall > 0 ? BF * L.callAmt / (pot + BF * L.callAmt) : 0;
-  const E = { opts, res: null, asms, ctx, h, eqNow: null, need, pot, potRaw, toCall: L.callAmt, BF, street: G.street, ms: 0, nOpp: vis.length, method: 'Lookahead' };
+  const E = { opts, res: null, asms, ctx, h, eqNow: null, eqAct: null, need, pot, potRaw, toCall: L.callAmt, BF, street: G.street, ms: 0, nOpp: vis.length, method: 'Lookahead' };
   E.mode = o && o.mode === 'fast' ? 'fast' : 'dcfr';
   /* A heads-up solver answers first; the lookahead runs only when no solver takes the spot (or when o.look asks for
      its rows too, kept in E.look), so the solver's budget is the whole wait */
@@ -480,20 +492,24 @@ function lookahead(G, h, E) {
   }
   const res = {};
   for (const a of E.asms) res[a] = opts.map(o => evOption(G, h, o, a, ctx));
-  // equity now vs current ranges (baseline), multiway approximated by product
-  let eqNow = 1;
-  for (const j of vis) {
-    const w = G.trk.base[j];
-    if (G.street === 0) eqNow *= PT.eqComboVsRange(ctx.cls, ctx.av, w);
-    else { const bi = PT.boardInfo(G.board), Q = ctx.eqC[j]; let s = 0, t = 0; for (const k of bi.live) { if (ctx.dead[PT.CA[k]] || ctx.dead[PT.CB[k]] || !w[k]) continue; s += w[k] * Q[k]; t += w[k]; } eqNow *= t ? s / t : 0.5; }
-  }
-  E.res = res; E.eqNow = eqNow;
+  // equity now against the balanced ranges and against the table's real ones (vs. Table), multiway approximated by product
+  const eqVs = key => {
+    let e = 1;
+    for (const j of vis) {
+      const w = (key === 'act' && G.trk.act[j]) || G.trk.base[j];
+      if (G.street === 0) e *= PT.eqComboVsRange(ctx.cls, ctx.av, w);
+      else { const bi = PT.boardInfo(G.board), Q = ctx.eqC[j]; let s = 0, t = 0; for (const k of bi.live) { if (ctx.dead[PT.CA[k]] || ctx.dead[PT.CB[k]] || !w[k]) continue; s += w[k] * Q[k]; t += w[k]; } e *= t ? s / t : 0.5; }
+    }
+    return e;
+  };
+  E.res = res; E.eqNow = eqVs('base'); E.eqAct = E.asms.includes('act') ? eqVs('act') : null;
   return E;
 }
 function evalCustom(G, h, E, to) {
   to = Math.round(to);
   const L = PT.legal(G, h);
   to = Math.max(L.minTo, Math.min(L.maxTo, to));
+  if (to >= coverTo(G, h)) to = L.maxTo; // a raise no opponent can match in full plays as the all-in
   let o = E.opts.find(x => x.kind === 'raise' && x.to === to);
   if (o) return o;
   o = { kind: 'raise', to, label: raiseLabel(G, h, to), custom: true }; o.key = 'raise:' + to;
@@ -503,7 +519,7 @@ function evalCustom(G, h, E, to) {
     if (E.look) E.look = E.lookAsms.reduce((m, a) => (m[a] = E.look[a].concat([evOption(G, h, o, a, E.ctx)]), m), {});
     if (useSolver(G, h, E, E.budget, 0, !!E.deep)) return o;
     // not solvable with this size (should not happen): back to the lookahead for every option, so rows stay comparable
-    if (E.look) { E.res = E.look; E.asms = E.lookAsms; E.eqNow = E.lookEq; } else { E.asms = E.lookAsms || E.asms; lookahead(G, h, E); }
+    if (E.look) { E.res = E.look; E.asms = E.lookAsms; E.eqNow = E.lookEq; E.eqAct = E.lookEqAct == null ? null : E.lookEqAct; } else { E.asms = E.lookAsms || E.asms; lookahead(G, h, E); }
     E.method = 'Lookahead'; E.expl = null; E.cfr = null; E.lazy = false;
     return o;
   }
@@ -550,5 +566,5 @@ function errorType(a, b) {
   return 'Other';
 }
 
-Object.assign(PT, { evaluate, evalCustom, riverRows, streetRows, turnRows, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
+Object.assign(PT, { evaluate, evalCustom, riverRows, streetRows, turnRows, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
 })(typeof window !== 'undefined' ? window : globalThis);

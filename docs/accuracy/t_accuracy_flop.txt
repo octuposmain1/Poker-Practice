@@ -1,0 +1,134 @@
+
+== 9 flop: the app's Street CFR grade against an exact flop solve (tools/flop_ref) ==
+   check #387357917 QhAhKc9s, pot 10.00bb, behind 35.00bb, 1020 hero hands: per-hand EV of check and all-in apart by mean 1.24%, max 3.55% of the pot (actions both solves play with the hand, ≥ 5%: max 0.26%); the hero's game value 0.00% apart (bound 0.04%: app 0.01%, tool 0.01% exploitable)
+   check #774634834 8hJd2dJh, pot 21.80bb, behind 89.10bb, 787 hero hands: per-hand EV of check and all-in apart by mean 0.17%, max 1.74% of the pot (actions both solves play with the hand, ≥ 5%: max 0.26%); the hero's game value 0.00% apart (bound 0.04%: app 0.01%, tool 0.01% exploitable)
+PASS 9 the tool and the app's exact turn solver on the same turn games (check or all-in on both streets): game values within 2·(ε₁ + ε₂) in 2/2 (worst 0.00% of the pot); EVs of actions both play with the hand apart by at most 0.26% (limit 1%); all per-hand EVs apart by mean 0.70%, max 3.55%
+   #1013983226 Td6cTc 2-handed, pot 2.00bb, stacks behind 39.00bb, line: B170 (0.50% of the opponent's range takes it in the exact solve), options F C R430 R600 A3900: exact 210 iterations, 0.19% pot, 206.2 s (re-rooted at the decision: 210 iterations, 0.20% pot, 39.9 s, 2139 MB), 11015 MB (32-bit 11015 MB, 16-bit 5557 MB; each tree, 32-bit/16-bit: wide 129.6/65.3 GB, medium 15.7/7.9 GB, small 10.8/5.4 GB); Street CFR reports 6.15% pot (converged 0.05%); 6 hands: worst option EV 6.378bb (converged 5.533bb); Street CFR re-rooted for 6 hands [258.0s]
+      hand   option app/converged/exact EV (bb) [the whole-flop solve's value] ...   best option app/converged/exact, what the app's best costs in the exact solve
+      5c4s* fold 0.00/0.00/0.00 [0.00]  call -0.86/-0.78/-0.03 [-0.03]  R4.3 -0.78/-0.34/-0.08 [-0.11]  R6.0 -0.73/-0.42/-0.12 [-0.17]  R39.0 -2.60/-1.22/-6.11 [-6.06]   best fold/fold/fold, cost 0.00%
+      QdTs  fold 0.00/0.00/0.00 [0.00]  call 3.34/3.35/5.59 [5.54]  R4.3 4.17/4.81/5.58 [4.34]  R6.0 4.69/4.86/5.40 [4.11]  R39.0 2.64/4.38/3.19 [3.14]   best R6.0/R6.0/call, cost 5.20%
+      Jc3h  fold 0.00/0.00/0.00 [0.00]  call -0.17/-0.10/-0.02 [-0.02]  R4.3 -0.83/-0.09/-0.11 [-0.12]  R6.0 -0.41/-0.07/-0.13 [-0.15]  R39.0 -2.45/-1.30/-6.03 [-6.00]   best fold/fold/fold, cost 0.00%
+      Qh5h  fold 0.00/0.00/0.00 [0.00]  call -0.15/0.14/-0.02 [0.02]  R4.3 -0.51/-0.06/-0.07 [0.03]  R6.0 -0.43/-0.09/-0.06 [-0.02]  R39.0 -2.85/-1.67/-5.93 [-5.90]   best fold/call/fold, cost 0.00%
+      Ad7d  fold 0.00/0.00/0.00 [0.00]  call 0.72/0.81/0.29 [0.22]  R4.3 0.25/0.56/0.06 [0.05]  R6.0 -0.11/0.43/-0.14 [-0.06]  R39.0 -1.72/-1.15/-6.50 [-6.48]   best call/call/call, cost 0.00%
+      4c2d  fold 0.00/0.00/0.00 [0.00]  call -0.96/-0.80/-0.20 [-0.20]  R4.3 -0.48/-0.37/-0.21 [-0.28]  R6.0 -0.92/-0.49/-0.24 [-0.37]  R39.0 -0.49/-1.33/-6.86 [-6.81]   best fold/fold/fold, cost 0.00%
+      medium tree: 260 iterations, 0.14% pot, line share 0.00%, 358.3 s, 16059 MB; against it the small tree's EVs of the options played are off by at most 1.930bb, and its best option costs at most 0.42% of the pot [655.5s]
+      5c4s  fold 0.00/0.00  call -0.03/-0.20  R4.3 -0.08/-0.28  R6.0 -0.12/-0.55  R39.0 -6.11/-9.09   (small/medium tree)
+      QdTs  fold 0.00/0.00  call 5.59/3.66  R4.3 5.58/3.53  R6.0 5.40/3.31  R39.0 3.19/-1.03   (small/medium tree)
+      Jc3h  fold 0.00/0.00  call -0.02/-0.19  R4.3 -0.11/-0.31  R6.0 -0.13/-0.56  R39.0 -6.03/-9.01   (small/medium tree)
+      Qh5h  fold 0.00/0.00  call -0.02/-0.10  R4.3 -0.07/-0.25  R6.0 -0.06/-0.45  R39.0 -5.93/-8.65   (small/medium tree)
+      Ad7d  fold 0.00/0.00  call 0.29/-0.02  R4.3 0.06/-0.19  R6.0 -0.14/-0.42  R39.0 -6.50/-8.55   (small/medium tree)
+      4c2d  fold 0.00/0.00  call -0.20/-0.35  R4.3 -0.21/-0.79  R6.0 -0.24/-0.97  R39.0 -6.86/-11.34   (small/medium tree)
+   #387355917 Ts5d4s 6-handed, pot 16.50bb, stacks behind 92.50bb, line: first to act (100.00% of the opponent's range takes it in the exact solve), options X B540 B830 B1240 B1650 B2480 A9250: exact 120 iterations, 0.18% pot, 76.0 s, 6666 MB (32-bit 6666 MB, 16-bit 3366 MB; each tree, 32-bit/16-bit: wide 37.5/18.9 GB, medium 10.4/5.3 GB, small 6.5/3.3 GB); Street CFR reports 0.21% pot (converged 0.04%); 6 hands: worst option EV 6.416bb (converged 6.003bb) [734.3s]
+      hand   option app/converged/exact EV (bb) ...   best option app/converged/exact, what the app's best costs in the exact solve
+      AcKc* check 1.36/1.47/0.00  R5.4 0.32/0.40/-0.80  R8.3 -0.28/-0.08/-1.14  R12.4 -1.71/-1.44/-1.26  R16.5 -2.60/-2.43/-1.19  R24.8 -6.57/-6.16/-3.75  R92.5 -15.60/-15.60/-15.39   best check/check/check, cost 0.00%
+      AhQs  check 0.70/0.71/0.00  R5.4 -0.51/-0.44/-0.57  R8.3 -1.02/-0.85/-0.87  R12.4 -2.91/-2.67/-0.74  R16.5 -3.47/-3.32/-0.45  R24.8 -8.12/-7.73/-3.00  R92.5 -16.39/-16.39/-14.83   best check/check/check, cost 0.00%
+      Ad9d  check 0.45/0.46/0.00  R5.4 -1.57/-1.51/-1.06  R8.3 -2.27/-2.08/-1.25  R12.4 -4.80/-4.57/-1.81  R16.5 -5.41/-5.25/-1.86  R24.8 -10.30/-9.93/-4.98  R92.5 -22.83/-22.83/-21.11   best check/check/check, cost 0.00%
+      7d7h  check 2.27/2.32/0.00  R5.4 1.09/1.17/-0.22  R8.3 1.24/1.41/-0.32  R12.4 0.08/0.27/-0.41  R16.5 -1.50/-1.32/-0.46  R24.8 -4.08/-3.77/-3.15  R92.5 -19.69/-19.69/-18.80   best check/check/check, cost 0.00%
+      AdJd  check 0.58/0.59/0.00  R5.4 -0.81/-0.75/-0.42  R8.3 -1.23/-1.05/-0.56  R12.4 -3.59/-3.39/-0.67  R16.5 -4.27/-4.11/-0.66  R24.8 -8.82/-8.49/-3.19  R92.5 -17.76/-17.76/-16.64   best check/check/check, cost 0.00%
+      KdQh  check 0.24/0.25/0.00  R5.4 -2.00/-1.94/-0.54  R8.3 -2.20/-2.05/-0.90  R12.4 -4.55/-4.34/-1.11  R16.5 -4.93/-4.79/-0.96  R24.8 -9.69/-9.27/-3.27  R92.5 -22.29/-22.29/-20.69   best check/check/check, cost 0.00%
+      medium tree: 170 iterations, 0.17% pot, line share 100.00%, 176.5 s, 10663 MB; against it the small tree's EVs of the options played are off by at most 0.000bb, and its best option costs at most 0.00% of the pot [912.3s]
+      AcKc  check 0.00/0.00  R5.4 -0.80/-0.92  R8.3 -1.14/-1.14  R12.4 -1.26/-1.12  R16.5 -1.19/-1.15  R24.8 -3.75/-3.53  R92.5 -15.39/-15.07   (small/medium tree)
+      AhQs  check 0.00/0.00  R5.4 -0.57/-0.69  R8.3 -0.87/-0.79  R12.4 -0.74/-0.47  R16.5 -0.45/-0.51  R24.8 -3.00/-2.48  R92.5 -14.83/-14.44   (small/medium tree)
+      Ad9d  check 0.00/0.00  R5.4 -1.06/-0.97  R8.3 -1.25/-1.22  R12.4 -1.81/-1.54  R16.5 -1.86/-1.77  R24.8 -4.98/-4.55  R92.5 -21.11/-19.67   (small/medium tree)
+      7d7h  check 0.00/0.00  R5.4 -0.22/-0.24  R8.3 -0.32/-0.36  R12.4 -0.41/-0.52  R16.5 -0.46/-0.55  R24.8 -3.15/-2.93  R92.5 -18.80/-17.75   (small/medium tree)
+      AdJd  check 0.00/0.00  R5.4 -0.42/-0.31  R8.3 -0.56/-0.52  R12.4 -0.67/-0.61  R16.5 -0.66/-0.53  R24.8 -3.19/-2.79  R92.5 -16.64/-15.68   (small/medium tree)
+      KdQh  check 0.00/0.00  R5.4 -0.54/-0.61  R8.3 -0.90/-0.84  R12.4 -1.11/-1.04  R16.5 -0.96/-0.99  R24.8 -3.27/-2.65  R92.5 -20.69/-19.91   (small/medium tree)
+   #1401260143 Th2sJs 2-handed, pot 5.00bb, stacks behind 197.50bb, line: X B330 (11.93% of the opponent's range takes it in the exact solve), options F C R830 R1160 A19750: exact 250 iterations, 0.18% pot, 330.6 s (re-rooted at the decision: 140 iterations, 0.18% pot, 67.9 s, 4911 MB), 12358 MB (32-bit 12358 MB, 16-bit 6233 MB; each tree, 32-bit/16-bit: wide 263.5/132.7 GB, medium 19.5/9.8 GB, small 12.1/6.1 GB); Street CFR reports 2.83% pot (converged 0.05%); 6 hands: worst option EV 3.883bb (converged 3.692bb) [1319.1s]
+      hand   option app/converged/exact EV (bb) [the whole-flop solve's value] ...   best option app/converged/exact, what the app's best costs in the exact solve
+      JdTs* fold 0.00/0.00/0.00 [0.00]  call 6.74/6.66/10.21 [10.22]  R8.3 11.20/11.17/10.21 [10.16]  R11.6 11.37/10.86/10.23 [10.20]  R197.5 10.47/10.28/6.59 [8.20]   best R11.6/R8.3/R11.6, cost 0.00%
+      Ac8s  fold 0.00/0.00/0.00 [0.00]  call 0.53/0.57/0.02 [0.02]  R8.3 -0.04/0.43/-0.02 [-0.03]  R11.6 0.42/0.44/0.01 [-0.05]  R197.5 -4.55/-4.66/-4.14 [-5.87]   best call/call/call, cost 0.00%
+      Kc6d  fold 0.00/0.00/0.00 [0.00]  call -0.19/-0.20/-0.67 [-0.67]  R8.3 -0.34/-0.26/-0.89 [-0.91]  R11.6 -0.36/-0.48/-0.94 [-1.02]  R197.5 -6.46/-6.88/-5.75 [-7.38]   best fold/fold/fold, cost 0.00%
+      6s5h  fold 0.00/0.00/0.00 [0.00]  call -1.72/-1.50/-0.87 [-0.88]  R8.3 -2.01/-0.95/-0.82 [-0.87]  R11.6 -1.81/-1.19/-0.83 [-0.92]  R197.5 -9.11/-5.88/-6.32 [-8.67]   best fold/fold/fold, cost 0.00%
+      8d2d  fold 0.00/0.00/0.00 [0.00]  call 1.08/1.02/0.15 [0.15]  R8.3 0.57/0.99/0.12 [0.10]  R11.6 0.24/1.08/0.14 [0.13]  R197.5 -2.56/-0.78/-2.56 [-3.94]   best call/R11.6/call, cost 0.00%
+      Qd5d  fold 0.00/0.00/0.00 [0.00]  call -0.55/-0.31/-0.96 [-0.97]  R8.3 -0.97/-0.39/-0.98 [-1.00]  R11.6 -0.92/-0.62/-1.04 [-1.11]  R197.5 -9.51/-7.04/-5.90 [-7.62]   best fold/fold/fold, cost 0.00%
+      medium tree: 230 iterations, 0.19% pot, line share 3.34%, 546.4 s, 10049 MB (16-bit); against it the small tree's EVs of the options played are off by at most 0.191bb, and its best option costs at most 0.14% of the pot [1961.9s]
+      JdTs  fold 0.00/0.00  call 10.21/10.04  R8.3 10.21/10.02  R11.6 10.23/10.03  R197.5 6.59/5.90   (small/medium tree)
+      Ac8s  fold 0.00/0.00  call 0.02/0.08  R8.3 -0.02/-0.09  R11.6 0.01/-0.18  R197.5 -4.14/-6.59   (small/medium tree)
+      Kc6d  fold 0.00/0.00  call -0.67/-0.88  R8.3 -0.89/-1.25  R11.6 -0.94/-1.30  R197.5 -5.75/-9.46   (small/medium tree)
+      6s5h  fold 0.00/0.00  call -0.87/-1.18  R8.3 -0.82/-1.18  R11.6 -0.83/-1.24  R197.5 -6.32/-9.79   (small/medium tree)
+      8d2d  fold 0.00/0.00  call 0.15/0.14  R8.3 0.12/0.13  R11.6 0.14/0.11  R197.5 -2.56/-4.43   (small/medium tree)
+      Qd5d  fold 0.00/0.00  call -0.96/-1.10  R8.3 -0.98/-1.20  R11.6 -1.04/-1.22  R197.5 -5.90/-9.38   (small/medium tree)
+   #4055695904 7h3sTc 6-handed, pot 18.00bb, stacks behind 31.00bb, line: first to act (100.00% of the opponent's range takes it in the exact solve), options X B590 B900 B1350 B1800 B2700 A3100: exact 110 iterations, 0.18% pot, 39.0 s, 2734 MB (32-bit 2734 MB, 16-bit 1387 MB; each tree, 32-bit/16-bit: wide 6.9/3.5 GB, medium 4.1/2.1 GB, small 2.7/1.4 GB); Street CFR reports 0.21% pot (converged 0.03%); 6 hands: worst option EV 2.531bb (converged 2.567bb) [2003.2s]
+      hand   option app/converged/exact EV (bb) ...   best option app/converged/exact, what the app's best costs in the exact solve
+      7s5s* check 9.70/9.81/9.97  R5.9 9.66/9.72/10.06  R9.0 9.61/9.64/10.09  R13.5 9.42/9.42/9.82  R18.0 9.30/9.30/9.90  R27.0 9.85/9.85/9.90  R31.0 9.95/9.91/9.84   best R31.0/R31.0/R9.0, cost 1.36%
+      AdQc  check 4.13/3.84/2.93  R5.9 3.06/3.06/2.91  R9.0 2.66/2.81/2.94  R13.5 2.22/2.26/2.77  R18.0 2.72/2.73/2.68  R27.0 3.71/3.87/2.70  R31.0 3.95/4.13/2.58   best check/R31.0/R9.0, cost 0.03%
+      KcTd  check 15.34/15.33/15.76  R5.9 14.77/14.85/15.71  R9.0 15.16/15.11/15.81  R13.5 14.76/14.79/15.58  R18.0 14.69/14.70/15.52  R27.0 15.26/15.22/15.51  R31.0 15.39/15.32/15.55   best R31.0/check/R9.0, cost 1.44%
+      KhJc  check 1.37/1.40/1.04  R5.9 -1.55/-1.59/0.93  R9.0 -1.21/-1.13/1.04  R13.5 -0.26/-0.31/0.56  R18.0 0.09/0.11/0.37  R27.0 0.36/0.29/0.36  R31.0 0.61/0.52/0.42   best check/check/check, cost 0.00%
+      KsJc  check 1.35/1.38/1.04  R5.9 -1.58/-1.62/0.95  R9.0 -1.24/-1.16/1.04  R13.5 -0.29/-0.33/0.57  R18.0 0.02/0.04/0.39  R27.0 0.29/0.23/0.38  R31.0 0.55/0.46/0.44   best check/check/R9.0, cost 0.00%
+      AdJs  check 2.86/2.66/1.41  R5.9 1.06/1.04/1.39  R9.0 0.81/1.06/1.43  R13.5 1.08/1.02/1.29  R18.0 1.24/1.28/1.06  R27.0 2.26/2.44/0.95  R31.0 2.47/2.67/1.10   best check/R31.0/R9.0, cost 0.10%
+   #1013984226 3h6cAh 2-handed, pot 2.00bb, stacks behind 39.00bb, line: B170 (0.00% of the opponent's range takes it in the exact solve), options F C R430 R600 A3900: exact 160 iterations, 0.19% pot, 196.9 s (re-rooted at the decision: 200 iterations, 0.19% pot, 49.9 s, 1943 MB), 11015 MB (32-bit 11015 MB, 16-bit 5557 MB; each tree, 32-bit/16-bit: wide 129.6/65.3 GB, medium 15.7/7.9 GB, small 10.8/5.4 GB); Street CFR reports 1.03% pot (converged 0.05%); 6 hands: worst option EV 2.020bb (converged 2.112bb); Street CFR re-rooted for 6 hands [2256.1s]
+      hand   option app/converged/exact EV (bb) [the whole-flop solve's value] ...   best option app/converged/exact, what the app's best costs in the exact solve
+      Jd7s* fold 0.00/0.00/0.00 [0.00]  call 0.10/0.10/0.24 [0.11]  R4.3 -0.08/-0.08/0.24 [0.27]  R6.0 -0.09/-0.12/0.20 [0.55]  R39.0 -2.00/-1.94/-1.99 [-1.69]   best call/call/call, cost 0.00%
+      7d4h  fold 0.00/0.00/0.00 [0.00]  call 0.84/0.42/1.42 [1.15]  R4.3 0.96/0.57/1.40 [1.17]  R6.0 1.14/0.65/1.32 [1.22]  R39.0 -0.62/0.01/-1.11 [-0.76]   best R6.0/R6.0/call, cost 2.45%
+      AdJc  fold 0.00/0.00/0.00 [0.00]  call 2.42/2.75/2.93 [2.80]  R4.3 2.94/3.34/2.84 [1.71]  R6.0 2.99/3.30/2.70 [1.64]  R39.0 3.12/3.22/1.10 [1.04]   best R39.0/R4.3/call, cost 49.34%
+      Kd6h  fold 0.00/0.00/0.00 [0.00]  call 1.97/2.08/1.75 [1.49]  R4.3 1.94/2.29/1.74 [1.88]  R6.0 2.19/2.33/1.66 [1.36]  R39.0 1.01/0.77/0.33 [0.45]   best R6.0/R6.0/call, cost 2.21%
+      Ts8h  fold 0.00/0.00/0.00 [0.00]  call 0.22/0.18/0.43 [0.38]  R4.3 0.06/0.19/0.32 [0.09]  R6.0 0.02/0.18/0.27 [0.52]  R39.0 -1.78/-1.55/-2.28 [-2.02]   best call/R4.3/call, cost 0.00%
+      Qs8h  fold 0.00/0.00/0.00 [0.00]  call 0.23/0.45/0.43 [0.26]  R4.3 -0.03/0.14/0.35 [0.12]  R6.0 -0.09/0.10/0.29 [0.39]  R39.0 -1.73/-1.53/-2.38 [-2.15]   best call/call/call, cost 0.00%
+   #2415165369 KhKc9h 6-handed, pot 11.00bb, stacks behind 95.00bb, line: B940 (0.00% of the opponent's range takes it in the exact solve), options F C R2350 R3290 A9500: exact 310 iterations, 0.18% pot, 233.1 s (re-rooted at the decision: 160 iterations, 0.20% pot, 12.1 s, 633 MB), 6682 MB (32-bit 6682 MB, 16-bit 3375 MB; each tree, 32-bit/16-bit: wide 51.1/25.7 GB, medium 10.8/5.4 GB, small 6.5/3.3 GB); Street CFR reports 0.33% pot (converged 0.05%); 6 hands: worst option EV 7.341bb (converged 5.910bb) [2505.2s]
+      hand   option app/converged/exact EV (bb) [the whole-flop solve's value] ...   best option app/converged/exact, what the app's best costs in the exact solve
+      Ac6c* fold 0.00/0.00/0.00 [0.00]  call 0.01/-0.04/0.61 [2.80]  R23.5 -0.97/-1.02/-0.25 [-1.69]  R32.9 -0.49/-0.45/-1.98 [-3.82]  R95.0 -9.80/-8.58/-3.24 [-0.70]   best call/fold/call, cost 0.00%
+      Qd6s  fold 0.00/0.00/0.00 [0.00]  call -3.71/-3.28/-0.00 [1.17]  R23.5 -1.06/-0.88/0.00 [0.35]  R32.9 -1.13/-0.64/-0.16 [-3.92]  R95.0 -9.82/-7.50/-8.30 [-2.15]   best fold/fold/R23.5, cost 0.01%
+      Qs2s  fold 0.00/0.00/0.00 [0.00]  call -4.20/-4.06/-0.24 [1.01]  R23.5 -1.34/-0.97/-0.02 [1.01]  R32.9 -1.56/-0.85/-0.07 [-3.78]  R95.0 -10.12/-7.46/-8.49 [-2.61]   best fold/fold/fold, cost 0.00%
+      Qs6d  fold 0.00/0.00/0.00 [0.00]  call -3.65/-3.21/-0.00 [1.17]  R23.5 -0.98/-0.83/0.00 [0.35]  R32.9 -1.09/-0.64/-0.16 [-3.92]  R95.0 -9.72/-7.51/-8.30 [-2.15]   best fold/fold/R23.5, cost 0.01%
+      Ac5h  fold 0.00/0.00/0.00 [0.00]  call -0.81/-0.54/0.01 [0.67]  R23.5 -1.58/-1.38/-0.01 [-1.99]  R32.9 -1.64/-0.77/-1.22 [-3.37]  R95.0 -10.27/-8.84/-2.93 [-0.98]   best fold/fold/call, cost 0.04%
+      Qc8d  fold 0.00/0.00/0.00 [0.00]  call -4.46/-3.89/0.04 [2.45]  R23.5 -1.25/-0.69/0.04 [-0.53]  R32.9 -1.95/-1.03/-0.19 [-3.84]  R95.0 -10.64/-7.63/-6.98 [0.22]   best fold/fold/call, cost 0.21%
+   Street CFR at the app's budget (the quick flop grade) against the exact flop solve: 36 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.579bb, p90 3.476bb, max 4.501bb (as % of the pot: median 6.21%, max 60.98%)
+     EV of the options it never plays with the hand, worst per hand: median 2.531bb, max 7.341bb
+     any option's EV, worst per hand: median 2.818bb, p90 6.378bb, max 7.341bb (as % of the pot: median 19.41%, max 172.37%)
+     the EV loss the grade reports, worst per hand: median 3.319bb, p90 6.209bb, max 7.332bb
+     best option: the same in 23/36; the app's best costs (in the reference) ≤ 1% pot in 30/36, mean 1.73%, max 49.34% of the pot (1.826bb)
+     the hand's solver mix against the reference's: median total variation 0.388
+   Street CFR converged against the exact flop solve: 36 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.647bb, p90 3.214bb, max 3.934bb (as % of the pot: median 5.05%, max 60.76%)
+     EV of the options it never plays with the hand, worst per hand: median 1.783bb, max 6.003bb
+     any option's EV, worst per hand: median 2.513bb, p90 5.347bb, max 6.003bb (as % of the pot: median 19.72%, max 149.54%)
+     the EV loss the grade reports, worst per hand: median 3.210bb, p90 5.533bb, max 6.250bb
+     best option: the same in 18/36; the app's best costs (in the reference) ≤ 1% pot in 27/36, mean 0.69%, max 5.20% of the pot (0.606bb)
+     the hand's solver mix against the reference's: median total variation 0.432
+   first to act or checked to: the quick grade: 12 hands
+     EV of the options the reference plays with the hand, worst per hand: median 1.198bb, p90 2.272bb, max 2.282bb (as % of the pot: median 6.66%, max 13.77%)
+     EV of the options it never plays with the hand, worst per hand: median 2.531bb, max 6.416bb
+     any option's EV, worst per hand: median 2.531bb, p90 5.631bb, max 6.416bb (as % of the pot: median 14.06%, max 38.88%)
+     the EV loss the grade reports, worst per hand: median 3.319bb, p90 6.209bb, max 6.659bb
+     best option: the same in 7/12; the app's best costs (in the reference) ≤ 1% pot in 10/12, mean 0.25%, max 1.44% of the pot (0.260bb)
+     the hand's solver mix against the reference's: median total variation 0.056
+   first to act or checked to: converged: 12 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.909bb, p90 2.205bb, max 2.315bb (as % of the pot: median 5.05%, max 14.03%)
+     EV of the options it never plays with the hand, worst per hand: median 2.513bb, max 6.003bb
+     any option's EV, worst per hand: median 2.513bb, p90 5.302bb, max 6.003bb (as % of the pot: median 14.26%, max 36.38%)
+     the EV loss the grade reports, worst per hand: median 3.210bb, p90 5.888bb, max 6.250bb
+     best option: the same in 7/12; the app's best costs (in the reference) ≤ 1% pot in 9/12, mean 0.45%, max 1.96% of the pot (0.352bb)
+     the hand's solver mix against the reference's: median total variation 0.057
+   facing a bet: the quick grade: 24 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.512bb, p90 3.648bb, max 4.501bb (as % of the pot: median 6.21%, max 60.98%)
+     EV of the options it never plays with the hand, worst per hand: median 2.785bb, max 7.341bb
+     any option's EV, worst per hand: median 3.507bb, p90 6.378bb, max 7.341bb (as % of the pot: median 32.15%, max 172.37%)
+     the EV loss the grade reports, worst per hand: median 3.507bb, p90 5.959bb, max 7.332bb
+     best option: the same in 16/24; the app's best costs (in the reference) ≤ 1% pot in 20/24, mean 2.48%, max 49.34% of the pot (1.826bb)
+     the hand's solver mix against the reference's: median total variation 0.561
+   facing a bet: converged: 24 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.526bb, p90 3.280bb, max 3.934bb (as % of the pot: median 6.55%, max 60.76%)
+     EV of the options it never plays with the hand, worst per hand: median 1.189bb, max 5.910bb
+     any option's EV, worst per hand: median 3.214bb, p90 5.347bb, max 5.910bb (as % of the pot: median 23.06%, max 149.54%)
+     the EV loss the grade reports, worst per hand: median 3.213bb, p90 4.890bb, max 5.901bb
+     best option: the same in 11/24; the app's best costs (in the reference) ≤ 1% pot in 18/24, mean 0.81%, max 5.20% of the pot (0.606bb)
+     the hand's solver mix against the reference's: median total variation 0.607
+   the reference on the small tree against the same on the medium tree (how much the tree moves the reference): 18 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.000bb, p90 0.302bb, max 1.930bb (as % of the pot: median 0.00%, max 52.17%)
+     EV of the options it never plays with the hand, worst per hand: median 2.449bb, max 4.479bb
+     any option's EV, worst per hand: median 2.449bb, p90 4.228bb, max 4.479bb (as % of the pot: median 41.82%, max 121.05%)
+     the EV loss the grade reports, worst per hand: median 2.298bb, p90 3.712bb, max 4.479bb
+     best option: the same in 16/18; the app's best costs (in the reference) ≤ 1% pot in 18/18, mean 0.03%, max 0.42% of the pot (0.016bb)
+     the hand's solver mix against the reference's: median total variation 0.000
+   the whole-flop solve's values at a line's decision against the re-rooted reference (how far from converged the whole-flop solve is there): 24 hands
+     EV of the options the reference plays with the hand, worst per hand: median 0.068bb, p90 2.191bb, max 3.704bb (as % of the pot: median 1.83%, max 18.16%)
+     EV of the options it never plays with the hand, worst per hand: median 1.376bb, max 7.191bb
+     any option's EV, worst per hand: median 1.376bb, p90 6.143bb, max 7.191bb (as % of the pot: median 16.58%, max 35.25%)
+     the EV loss the grade reports, worst per hand: median 1.374bb, p90 4.972bb, max 6.059bb
+     best option: the same in 14/24; the app's best costs (in the reference) ≤ 1% pot in 19/24, mean 0.58%, max 4.20% of the pot (0.155bb)
+     the hand's solver mix against the reference's: median total variation 0.508
+   memory of an exact flop solve with 16-bit storage, over the 6 spots: wide tree 3.5–132.7 GB (under 4 GB in 1/6), medium tree 2.1–9.8 GB (under 4 GB in 1/6), small tree 1.4–6.1 GB (under 4 GB in 3/6)
+PASS 9 exact flop solves compared on 6 of 6 spots (each 0.40% pot or better; reached: median 0.18%, worst 0.19%; memory median 11015 MB, max 12358 MB; 0 not solved)
+
+2 passed, 0 failed (2505.2s)

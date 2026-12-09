@@ -6,7 +6,9 @@
      1 the bundles: pkg-st loads with SIMD; pkg-mt is built for shared memory and threads; without a bundle (or without
        cross-origin isolation for pkg-mt) the loader reports why and the solvers stay in JavaScript
      2 river parity: river_cfr.js and the WebAssembly solver on the same real spots (chip EV and ICM) for the same
-       iterations: exploitability, strategies, and every hand's action values at the hero's node (|ΔEV| < 0.02bb)
+       iterations: exploitability, strategies (1e-2), and every hand's action values at the hero's node (|ΔEV| <
+       0.02bb). A spot where regret matching sits on a near-tie amplifies any rounding: there the strategy and value
+       bounds are 4 times the spread that nudging the JS solve's own weights by one part in a million causes
      3 river convergence: both solve each spot to 0.2% pot; the JS reference (tests/lib/flat_cfr.js) re-measures the
        WebAssembly strategies' exploitability; range values at the hero's node within 0.02bb; speed
      4 turn parity: the exact turn→river solve against the JS reference on real turn spots (chip EV and ICM). After one
@@ -14,7 +16,8 @@
        every action (|ΔEV| < 0.02bb) and the exploitability to 1e-4; after 3 and 8 the exploitability still agrees,
        while hand by hand the two trajectories separate: regret matching sits on exact ties that f32 and f64 round
        apart (the solver's own spread from summing in another order is shown beside it). Merging suit-isomorphic river
-       cards is lossless.
+       cards is lossless (after one iteration to rounding; after 3 the exploitability within 1e-4, or 4 times the
+       spread a one-in-a-million nudge of the weights causes in the solve without merging).
      5 turn convergence and timing: the exact turn solve and the reference, each run to 0.2% pot with the same stopping
        rule, have range values within 0.02bb (a real spot with the shipped trees among them); exact turn solves on real
        spots: time and iterations to 0.2% pot, memory
@@ -111,6 +114,12 @@ function stratGap(A, B, ids) {
   return d;
 }
 const decIds = sol => sol.tree.map((n, id) => (n.type === 0 ? id : -1)).filter(id => id >= 0);
+/* the weights scaled by 1 ± 5e-7 (a fixed pseudo-random pattern): input noise at the level of rounding, to measure how
+   far a spot's own solve moves under it */
+function nudged(w, seed) {
+  let x = (seed >>> 0) || 1; const u = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+  return w.map(a => Float64Array.from(a, v => v * (1 + 1e-6 * (u() - 0.5))));
+}
 
 (async function main() {
   /* ========== 1. Bundles and fallback ========== */
@@ -154,17 +163,23 @@ const decIds = sol => sol.tree.map((n, id) => (n.type === 0 ? id : -1)).filter(i
         const s = RS[j], spec = RSPEC[j], o = { maxIter: it, maxMs: 1e9, target: 0, checkEvery: 1e9, keepBest: false };
         const J = PT.riverSolve(Object.assign({}, spec, o, { engine: 'js' })), Wn = PT.riverSolve(Object.assign({}, spec, o));
         const node = J.nodeAt(spec.tree.line), g = evGap(J.nodeValues(node), Wn.nodeValues(node));
-        const r = { tag: tag(s, s.G), it, engine: Wn.engine, N: J.N, dExpl: Math.abs(J.expl - Wn.expl) / Math.max(J.expl, 1e-9), dS: stratGap(J, Wn, decIds(J)), dEV: g.all / BB, msJ: J.ms, msW: Wn.ms };
+        // the JS solve against itself with its weights nudged (two patterns): the spot's own sensitivity to rounding
+        let sS = 0, sEV = 0;
+        for (const seed of [1, 2]) { const Jp = PT.riverSolve(Object.assign({}, spec, o, { engine: 'js', w: nudged(spec.w, seed) })); sS = Math.max(sS, stratGap(J, Jp, decIds(J))); sEV = Math.max(sEV, evGap(J.nodeValues(node), Jp.nodeValues(node)).all / BB); }
+        const r = { tag: tag(s, s.G), it, engine: Wn.engine, N: J.N, dExpl: Math.abs(J.expl - Wn.expl) / Math.max(J.expl, 1e-9), dS: stratGap(J, Wn, decIds(J)), dEV: g.all / BB, sS, sEV, msJ: J.ms, msW: Wn.ms };
+        r.limS = Math.max(1e-2, 4 * sS); r.limEV = Math.max(0.02, 4 * sEV);
         rows.push(r);
-        if (it === 8) console.log(`   ${r.tag} N ${r.N}: ${it} it, exploitability ${pc(J.exploitPct)} vs ${pc(Wn.exploitPct)} (rel Δ ${ex(r.dExpl)}), max |Δstrategy| ${ex(r.dS)}, max |ΔEV| ${ex(r.dEV)}bb, ${J.ms.toFixed(1)} ms JS / ${Wn.ms.toFixed(1)} ms ${Wn.engine}`);
+        if (it === 8) console.log(`   ${r.tag} N ${r.N}: ${it} it, exploitability ${pc(J.exploitPct)} vs ${pc(Wn.exploitPct)} (rel Δ ${ex(r.dExpl)}), max |Δstrategy| ${ex(r.dS)}, max |ΔEV| ${ex(r.dEV)}bb (JS against itself nudged: ${ex(sS)}, ${ex(sEV)}bb), ${J.ms.toFixed(1)} ms JS / ${Wn.ms.toFixed(1)} ms ${Wn.engine}`);
       }
     }
     M.riverParity = { spots: RS.length, maxDExpl: maxOf(rows.map(r => r.dExpl)), maxDStrategy: maxOf(rows.map(r => r.dS)), maxDEVbb: maxOf(rows.map(r => r.dEV)) };
     ok(rows.every(r => r.engine === 'wasm-st'), `2 every solve ran in WebAssembly (${rows.length} solves)`);
     // f32 against f64: regret matching divides by a hand's positive regrets, so where those are near zero a rounding
-    // difference moves its strategy far more than its values (the next check); 1e-2 still tells the same algorithm apart
-    ok(rows.every(r => r.dExpl < 1e-3 && r.dS < 1e-2), `2 ${RS.length} spots (6 chip EV, 3 ICM) after 1 and 8 iterations: exploitability within ${ex(M.riverParity.maxDExpl)} relative (want < 1e-3), strategies within ${ex(M.riverParity.maxDStrategy)} (want < 1e-2)`);
-    ok(rows.every(r => r.dEV < 0.02), `2 every hand's action values at the hero's node: max |ΔEV| ${bb(M.riverParity.maxDEVbb)} (want < 0.02bb)`);
+    // difference moves its strategy far more than its values; 1e-2 (0.02bb) tells the same algorithm apart, except on a
+    // spot that sits on a near-tie, where the JS solve moves as far under a one-in-a-million nudge of its own weights
+    const near = rows.filter(r => r.limS > 1e-2 || r.limEV > 0.02);
+    ok(rows.every(r => r.dExpl < 1e-3 && r.dS < r.limS), `2 ${RS.length} spots (6 chip EV, 3 ICM) after 1 and 8 iterations: exploitability within ${ex(M.riverParity.maxDExpl)} relative (want < 1e-3), strategies within ${ex(M.riverParity.maxDStrategy)} (want < 1e-2${near.length ? `; on ${near.map(r => r.tag + ' at ' + r.it + ' it').join(', ')}, a near-tie: < ${near.map(r => ex(r.limS)).join(', ')}, 4x the JS solve's own spread` : ''})`);
+    ok(rows.every(r => r.dEV < r.limEV), `2 every hand's action values at the hero's node: max |ΔEV| ${bb(M.riverParity.maxDEVbb)} (want < 0.02bb${near.length ? `; on the near-tie spots < ${near.map(r => bb(r.limEV)).join(', ')}` : ''})`);
   }
 
   /* ========== 3. River convergence ========== */
@@ -268,8 +283,11 @@ const decIds = sol => sol.tree.map((n, id) => (n.type === 0 ? id : -1)).filter(i
     A1.free(); B1.free();
     const A = PT.wasmTurn(o(sp1, IT)), Bn = PT.wasmTurn(o(sp1, IT, { iso: false }));
     const dS = stratSplit(decIds(A), A.tree, A.reachAt, A.strategyAt, Bn.strategyAt), g = evGap(A.nodeValues(nd), Bn.nodeValues(nd)), dE = Math.abs(A.expl - Bn.expl) / Bn.expl;
-    ok(A.symmetry > 1 && A.solved < Bn.solved && g1.reached / BB < 1e-3 && dE1 < 1e-5 && dE < 1e-4,
-      `4 suit isomorphism on ${tag(s1, s1.G)}: ${A.solved} river cards solved instead of ${Bn.solved} (group of ${A.symmetry}), ${A.ms.toFixed(0)} ms against ${Bn.ms.toFixed(0)} ms for ${IT} iterations; after 1 iteration every hand that reaches the node within ${bb(g1.reached / BB)} (want < 0.001bb), exploitability within ${ex(dE1)} relative (want < 1e-5); after ${IT}, exploitability within ${ex(dE)} (want < 1e-4), hand by hand ${ex(dS.reached)} strategy, ${bb(g.reached / BB)} (summing order alone; solver-wasm/tests/native.rs compares them converged)`);
+    // the solve without merging against itself with its weights nudged: how far rounding alone moves it in IT iterations
+    let sE = 0; for (const seed of [1, 2]) { const Bp = PT.wasmTurn(o(Object.assign({}, sp1, { w: nudged(sp1.w, seed) }), IT, { iso: false })); sE = Math.max(sE, Math.abs(Bp.expl - Bn.expl) / Bn.expl); Bp.free(); }
+    const limE = Math.max(1e-4, 4 * sE);
+    ok(A.symmetry > 1 && A.solved < Bn.solved && g1.reached / BB < 1e-3 && dE1 < 1e-5 && dE < limE,
+      `4 suit isomorphism on ${tag(s1, s1.G)}: ${A.solved} river cards solved instead of ${Bn.solved} (group of ${A.symmetry}), ${A.ms.toFixed(0)} ms against ${Bn.ms.toFixed(0)} ms for ${IT} iterations; after 1 iteration every hand that reaches the node within ${bb(g1.reached / BB)} (want < 0.001bb), exploitability within ${ex(dE1)} relative (want < 1e-5); after ${IT}, exploitability within ${ex(dE)} (want < ${limE > 1e-4 ? ex(limE) + ', 4x the ' + ex(sE) + ' a one-in-a-million nudge of the weights moves the unmerged solve' : '1e-4'}), hand by hand ${ex(dS.reached)} strategy, ${bb(g.reached / BB)} (summing order alone; solver-wasm/tests/native.rs compares them converged)`);
     A.free(); Bn.free();
   }
 

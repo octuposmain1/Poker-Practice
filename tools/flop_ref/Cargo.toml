@@ -1,0 +1,18 @@
+# A test-only reference for the accuracy run's flop section (tests/t_accuracy.js, section 9): solves a flop spot
+# exactly (the flop's, the turn's and the river's betting, every turn and river card) with postflop-solver.
+# postflop-solver is AGPL-3.0: this tool is built and run on a developer's machine only, and nothing from it is
+# bundled into the app (public/). See README.md.
+[package]
+name = "flop_ref"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+postflop-solver = { git = "https://github.com/b-inary/postflop-solver", rev = "9d1509fe5077d019825f833eed04b16d342dfda1", default-features = false, features = ["rayon"] }
+rayon = "1.8"
+
+[profile.release]
+codegen-units = 1
+lto = true

@@ -230,8 +230,27 @@ if (want(3)) {
 /* ========== 4. evaluate() ========== */
 const appSrc = fs.readFileSync(path.join(JS, 'app.js'), 'utf8');
 const solverMix = new Function((/function solverMix\(d\) \{[\s\S]*?\n\}/.exec(appSrc) || ['function solverMix() { return null; }'])[0] + '\nreturn solverMix;')();
+const rareNote = new Function('PT', (/function rareNote\(d\) \{[\s\S]*?\n\}/.exec(appSrc) || ['function rareNote() { return null; }'])[0] + '\nreturn rareNote;')(PT);
 if (want(4)) {
   console.log('\n== 4. evaluate() ==');
+  /* the "provisional" note: quick river and quick turn grades at a line under PT.PROVISIONAL_SHARE of the opponent's
+     range, until the final grade lands; never on flops, on final grades, on saved or re-rooted ones */
+  {
+    const dec = (m, street, s) => ({ street, solve: Object.assign({ m, share: 0.05 }, s) });
+    const cases = [
+      ['quick river, 5%', dec('River CFR', 3), /^Provisional: only about 5% of your opponent's range/],
+      ['quick turn, 0.47%', dec('Street CFR', 2, { share: 0.0047 }), /^Provisional: less than 1% of your opponent's range/],
+      ['quick turn, while the exact turn solve runs', dec('Street CFR', 2, { deep: 'run' }), /^Provisional: /],
+      ['quick turn, 12%', dec('Street CFR', 2, { share: 0.12 }), null],
+      ['quick flop', dec('Street CFR', 1), null],
+      ['final turn grade', dec('Exact turn', 2), null],
+      ['turn after the final grade', dec('Street CFR', 2, { deep: 'done' }), null],
+      ['re-rooted quick turn', dec('Street CFR', 2, { rerooted: true }), null],
+      ['saved quick turn', dec('Street CFR', 2, { saved: true }), null],
+      ['quick turn, share unknown', dec('Street CFR', 2, { share: null }), null]];
+    const bad = cases.filter(([, d, re]) => { const t = rareNote(d); return re ? !re.test(t || '') : t !== ''; });
+    ok(!bad.length, `4 provisional note: shown for quick river and quick turn grades under ${PT.PROVISIONAL_SHARE * 100}% of the opponent's range, not otherwise (${cases.length - bad.length}/${cases.length} cases${bad.length ? '; wrong: ' + bad.map(c => c[0]).join(', ') : ''})`);
+  }
   const s = chipSpots().find(x => PT.legal(x.G, x.G.hero).canRaise) || chipSpots()[0], G = s.G, h = G.hero;
   const E = PT.evaluate(G, h);
   const d = { solve: { m: E.method }, opts: E.opts.map((o, j) => ({ label: o.label, freq: E.res.base[j].freq, custom: o.custom })), idx: 0 };

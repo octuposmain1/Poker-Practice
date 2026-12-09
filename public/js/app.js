@@ -472,8 +472,9 @@ function gradeOf(E, g, solve) {
   // freq: how often a solver plays each option with this hand; pp: its share of the prize pool (ICM solves)
   const opts = E.opts.map((o, i) => ({ label: o.label, kind: o.kind, ev: E.res.base[i].ev, act: E.res.act ? E.res.act[i].ev : null, pf: E.res.base[i].pAllFold || 0, share: E.res.base[i].share || 0, R: E.res.base[i].R || 1, custom: !!o.custom, freq: E.res.base[i].freq == null ? null : E.res.base[i].freq, pp: E.res.base[i].pp == null ? null : E.res.base[i].pp }));
   return {
-    v, loss: g.loss, idx: g.idx, best: g.bestI, opts, potBB, potRaw: E.potRaw / BB, toCall: E.toCall / BB, eq: E.eqNow, need: E.need, BF: E.BF,
-    solve: Object.assign({}, solve || {}, { m: E.method || 'Lookahead', ms: E.ms, where: E.where || 'main', expl: E.expl == null ? null : E.expl, prizes: E.cfr && E.cfr.prizeTotal || null, engine: E.cfr && E.cfr.engine || null, sizes: E.cfr && E.cfr.sizes || null }),
+    v, loss: g.loss, idx: g.idx, best: g.bestI, opts, potBB, potRaw: E.potRaw / BB, toCall: E.toCall / BB, eq: E.eqNow, eqAct: E.eqAct == null ? null : E.eqAct, need: E.need, BF: E.BF,
+    solve: Object.assign({}, solve || {}, { m: E.method || 'Lookahead', ms: E.ms, where: E.where || 'main', expl: E.expl == null ? null : E.expl, prizes: E.cfr && E.cfr.prizeTotal || null, engine: E.cfr && E.cfr.engine || null, sizes: E.cfr && E.cfr.sizes || null,
+      share: E.cfr && E.cfr.lineShare != null ? E.cfr.lineShare : null, rerooted: !!(E.cfr && E.cfr.rerooted) }),
     err: v === 'best' ? null : PT.errorType(chosen, best),
     exploit: g.exploit ? { label: E.opts[g.exploit.idx].label, gain: g.exploit.gain, lossAct: g.exploit.lossAct } : null
   };
@@ -487,6 +488,12 @@ function verdictOf(loss, potBB) {
 function choose(ch) {
   if (!heroTurn() || H.solving) return;
   const h = G.toAct, E = H.E, hi = G.history.filter(x => x.kind !== 'post').length;
+  // a raise no opponent can match in full plays as the all-in (the rest comes back), so it is graded and played as one
+  if (ch.kind === 'raise') {
+    const L = PT.legal(G, h); let to = Math.max(L.minTo, Math.min(L.maxTo, Math.round(ch.to)));
+    if (to >= PT.coverTo(G, h)) to = L.maxTo;
+    if (to !== ch.to) ch = Object.assign({}, ch, { to });
+  }
   if (!E) { doAct({ i: h, kind: ch.kind, to: ch.to }); render(); H.timer = setTimeout(step, delay()); return; }
   // a custom raise size the evaluation does not have yet: the worker that holds the evaluation adds it first
   if (ch.kind === 'raise' && !E.ctx && !E.opts.some(o => !o.custom && o.kind === 'raise' && o.to === ch.to)) {
@@ -556,7 +563,7 @@ function spotFacts(h) {
 }
 function slimD(d) {
   const o = {};
-  for (const k of ['v', 'loss', 'idx', 'best', 'potBB', 'potRaw', 'toCall', 'eq', 'need', 'BF', 'street', 'ctx', 'err', 'exploit', 'coach', 'hi']) o[k] = d[k];
+  for (const k of ['v', 'loss', 'idx', 'best', 'potBB', 'potRaw', 'toCall', 'eq', 'eqAct', 'need', 'BF', 'street', 'ctx', 'err', 'exploit', 'coach', 'hi']) o[k] = d[k];
   o.opts = d.opts.map(x => Object.assign({ label: x.label, kind: x.kind, ev: +x.ev.toFixed(3), act: x.act == null ? null : +x.act.toFixed(3), pf: +x.pf.toFixed(3), share: +x.share.toFixed(3), R: +x.R.toFixed(3), custom: x.custom }, x.freq == null ? {} : { freq: +x.freq.toFixed(3) }));
   if (d.solve && d.solve.m !== 'Lookahead') o.m = d.solve.m;
   if (d.solve && d.solve.deep === 'done') o.dp = 1; // refined by the deep grade
@@ -825,6 +832,16 @@ function solverMix(d) {
   if (!xs.length) return '';
   return xs.sort((a, b) => b.freq - a.freq).map(o => Math.round(o.freq * 100) + '% ' + o.label).join(' / ');
 }
+/* The opening of the "provisional" note, or '': a quick river grade (River CFR) or quick turn grade (Street CFR) at a
+   line the opponent rarely takes in its solve, which the converged solve may value differently (tests/t_reroot.js;
+   docs/accuracy, sections 4 and 5: a quick turn grade at a 0.47% line picked a shove that cost 135% of the pot).
+   Not once the final grade has landed, for a saved decision, or when the quick solve already re-rooted. */
+function rareNote(d) {
+  const s = d.solve;
+  if (!s || !(s.m === 'River CFR' || (s.m === 'Street CFR' && d.street === 2))) return '';
+  if (s.deep === 'done' || s.saved || s.rerooted || s.share == null || !(s.share < PT.PROVISIONAL_SHARE)) return '';
+  return `Provisional: ${s.share < 0.01 ? 'less than 1%' : `only about ${Math.round(100 * s.share)}%`} of your opponent's range plays the hand this way in the quick solve. A quick solve can misjudge a line that rare. `;
+}
 /* "Lookahead · 4 ms" now; the CFR solvers add their exploitability, e.g. "River CFR · 18 ms · 0.14% pot", and a
    river solve run in WebAssembly says so ("· WebAssembly") */
 function solveBadge(s) {
@@ -870,7 +887,9 @@ function renderGrade() {
   const mix = solverMix(d);
   if (mix) h += `<p class="mix"><b>Solver mix</b> with your hand: ${esc(mix)}</p>`;
   h += view === 'act' ? `<p class="muted">EV in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.</p>` : `<p class="muted">EV in big blinds from this point, against balanced opponents. Folding is 0. ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}</p>`;
-  if (refining) h += `<p class="muted refining" role="status">An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
+  const rareTxt = rareNote(d), rare = !!rareTxt;
+  if (refining) h += `<p class="muted refining" role="status">${rareTxt}An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
+  else if (rare) h += `<p class="muted refining" role="status">${rareTxt}Treat this grade with care${S.deep === false ? ', or turn on "Refine turn and river grades with an exact solve" in Settings for a final grade' : ''}.</p>`;
   if (d.solve && !d.solve.saved && S.solveBadge !== false) { const w = d.solve.where === 'worker' ? 'computed in a background worker' : 'computed on the page'; h += `<p class="solvebadge" title="${w[0].toUpperCase() + w.slice(1)}" aria-label="${esc(solveBadge(d.solve))}, ${w}">${esc(solveBadge(d.solve))}</p>`; }
   h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
   if (d.exploit && !hideT) {
@@ -908,11 +927,14 @@ function rangeHTML(d, hideT) {
 function notes(d) {
   const out = [], best = d.opts[d.best], ch = d.opts[d.idx], adv = S.level === 'advanced', beg = S.level === 'beginner';
   const aggr = o => o.kind === 'raise';
+  // in the vs. Table view, the equity against the ranges these opponents really play (when the grade has it)
+  const tbl = S.evView === 'act' && d.eqAct != null && d.opts.some(o => o.act != null), eq = tbl ? d.eqAct : d.eq;
+  const vsWhat = tbl ? 'the range they really play here' : 'their likely range';
   if (d.toCall > 0) {
     out.push(`Calling costs ${d.toCall.toFixed(1)}bb to win a ${d.potBB.toFixed(1)}bb pot, so you need ${pc(d.need)} equity${d.BF > 1.01 ? ` (ICM bubble factor ${d.BF.toFixed(2)} raises the bar)` : ''}.`);
     if (d.potRaw > d.potBB + 0.05) out.push(`The other ${(d.potRaw - d.potBB).toFixed(1)}bb in the middle is more than you can match: it goes back to them or to a side pot you can't win.`);
-    out.push(`Against their likely range you have about ${pc(d.eq)}.`);
-  } else out.push(`Your equity against their likely range is about ${pc(d.eq)}.`);
+    out.push(`Against ${vsWhat} you have about ${pc(eq)}.`);
+  } else out.push(`Your equity against ${vsWhat} is about ${pc(eq)}.`);
   if (d.facts && d.facts.opp && d.facts.opp.length > 1) out.push('With several opponents, that equity is estimated as the product of your heads-up equities against each of them.');
   if (aggr(best) && best.pf > 0.02) out.push(`${best.label} wins the pot at once ${pc(best.pf)} of the time${best.share > 0 && best.pf < 0.98 ? ` and has ${pc(best.share)} equity when called` : ''}.`);
   else if (!aggr(best) && best.kind !== 'fold' && !beg) out.push(`${best.label} keeps their weaker hands in and avoids a raise.`);
