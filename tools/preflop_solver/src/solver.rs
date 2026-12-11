@@ -44,7 +44,7 @@ pub struct Opts {
     pub floor: bool,
 }
 impl Default for Opts {
-    fn default() -> Self { Opts { iters: 2000, runouts: 1, eval_per_flop: 16, seed: 1, check_every: 0, verbose: false, full_br: false, alpha: 1.5, beta: 0.0, gamma: 2.0, floor: false } }
+    fn default() -> Self { Opts { iters: 2000, runouts: 1, eval_per_flop: 64, seed: 1, check_every: 0, verbose: false, full_br: false, alpha: 1.5, beta: 0.5, gamma: 2.0, floor: false } }
 }
 
 /// what Eval saw at an exported node: each action's value vector, the opponent reach each combo faces, own reach
@@ -195,7 +195,7 @@ impl<'a> Solver<'a> {
                     (pot - rk) * e - mine * disjoint(k, opp, t, &c)
                 }).collect()
             }
-            Kind::Deal if mode == Mode::BrAbs => self.deal_abs(id, p, own, opp, ext, bd),
+            Kind::Deal if mode == Mode::BrAbs || mode == Mode::Br => self.deal_abs(id, p, mode == Mode::Br, own, opp, ext, bd),
             Kind::Deal => self.deal(id, p, mode, own, opp, ext, bd),
             Kind::Showdown => unreachable!("preflop showdown goes through Deal"),
             Kind::Decision => {
@@ -298,8 +298,11 @@ impl<'a> Solver<'a> {
         v
     }
 
-    /// the abstract best response below a flop: one action per (flop, node, bucket) over that flop's runouts
-    fn deal_abs(&self, id: usize, p: usize, own: &[f64], opp: &[f64], ext: &[f64], bd: &[Vec<Board>]) -> Vec<f64> {
+    /// a best response below a flop, over each flop's runouts at once. Abstract: one action per (flop, node, bucket).
+    /// Full (`full`): one action per combo and the cards dealt so far (flop; flop and turn; the whole board), so it
+    /// never sees a card before it falls.
+    #[allow(clippy::too_many_arguments)]
+    fn deal_abs(&self, id: usize, p: usize, full: bool, own: &[f64], opp: &[f64], ext: &[f64], bd: &[Vec<Board>]) -> Vec<f64> {
         let cb = combos();
         let child = self.tree.nodes[id].children[0];
         let np = self.tree.n_post;
@@ -309,7 +312,7 @@ impl<'a> Solver<'a> {
             };
             let (ow, op, sc) = (per(own, false), per(opp, true), per(ext, true));
             let (rg, ss) = (&self.rpost[f * np..(f + 1) * np], &self.spost[f * np..(f + 1) * np]);
-            let r = self.post_multi(child, p, &ow, &op, &sc, boards, rg, ss);
+            let r = self.post_multi(child, p, full, &ow, &op, &sc, boards, rg, ss);
             let mut v = vec![0.0; NC];
             for (bi, vb) in r.iter().enumerate() { for k in 0..NC { v[k] += self.kconst * boards[bi].w * vb[k]; } }
             v
@@ -320,7 +323,7 @@ impl<'a> Solver<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn post_multi(&self, id: usize, p: usize, own: &[Vec<f64>], opp: &[Vec<f64>], sc: &[Vec<f64>], boards: &[Board], rg: &[f32], ss: &[f32]) -> Vec<Vec<f64>> {
+    fn post_multi(&self, id: usize, p: usize, full: bool, own: &[Vec<f64>], opp: &[Vec<f64>], sc: &[Vec<f64>], boards: &[Board], rg: &[f32], ss: &[f32]) -> Vec<Vec<f64>> {
         let n = &self.tree.nodes[id];
         if n.kind != Kind::Decision {
             return boards.par_iter().enumerate().map(|(bi, b)| { let mut ar = Arena::default(); self.term(n, p, Mode::Eval, &opp[bi], &sc[bi], b, &mut ar) }).collect();
@@ -330,19 +333,27 @@ impl<'a> Solver<'a> {
         for x in 0..n.nb { row_strat(rg, ss, n.info + x * na, na, true, &mut sg[x * na..(x + 1) * na]); }
         let bk: Vec<Vec<usize>> = boards.iter().enumerate().map(|(bi, b)| (0..NC).map(|k| if sc[bi][k] == 0.0 { usize::MAX } else { self.bucket(n.street, b, k) }).collect()).collect();
         if n.player as usize == p {
-            let vals: Vec<Vec<Vec<f64>>> = (0..na).map(|a| self.post_multi(n.children[a], p, own, opp, sc, boards, rg, ss)).collect();
-            let mut score = vec![0.0; n.nb * na];
+            let vals: Vec<Vec<Vec<f64>>> = (0..na).map(|a| self.post_multi(n.children[a], p, full, own, opp, sc, boards, rg, ss)).collect();
+            // the group each (board, combo) decides in
+            let (ng, key): (usize, Vec<Vec<usize>>) = if full {
+                let mut turns: Vec<usize> = boards.iter().map(|b| b.t).collect(); turns.sort_unstable(); turns.dedup();
+                let g = |bi: usize| match n.street { 1 => 0, 2 => turns.binary_search(&boards[bi].t).unwrap(), _ => bi };
+                let ng = match n.street { 1 => 1, 2 => turns.len(), _ => boards.len() } * NC;
+                (ng, (0..boards.len()).map(|bi| (0..NC).map(|k| if bk[bi][k] == usize::MAX { usize::MAX } else { g(bi) * NC + k }).collect()).collect())
+            } else { (n.nb, bk.clone()) };
+            let mut score = vec![0.0; ng * na];
             for (bi, b) in boards.iter().enumerate() {
-                for k in 0..NC { let x = bk[bi][k]; if x == usize::MAX { continue; } for a in 0..na { score[x * na + a] += b.w * vals[a][bi][k]; } }
+                for k in 0..NC { let x = key[bi][k]; if x == usize::MAX { continue; } for a in 0..na { score[x * na + a] += b.w * vals[a][bi][k]; } }
             }
-            let best: Vec<usize> = (0..n.nb).map(|x| (0..na).max_by(|&i, &j| score[x * na + i].partial_cmp(&score[x * na + j]).unwrap().then(j.cmp(&i))).unwrap()).collect();
+            let bk = key;
+            let best: Vec<usize> = (0..ng).map(|x| (0..na).max_by(|&i, &j| score[x * na + i].partial_cmp(&score[x * na + j]).unwrap().then(j.cmp(&i))).unwrap()).collect();
             (0..boards.len()).map(|bi| (0..NC).map(|k| { let x = bk[bi][k]; if x == usize::MAX { 0.0 } else { vals[best[x]][bi][k] } }).collect()).collect()
         } else {
             let mut v = vec![vec![0.0; NC]; boards.len()];
             for a in 0..na {
                 let oa: Vec<Vec<f64>> = (0..boards.len()).map(|bi| (0..NC).map(|k| { let x = bk[bi][k]; if x == usize::MAX { 0.0 } else { opp[bi][k] * sg[x * na + a] } }).collect()).collect();
                 if oa.iter().all(|r| r.iter().all(|&x| x == 0.0)) { continue; }
-                let w = self.post_multi(n.children[a], p, own, &oa, sc, boards, rg, ss);
+                let w = self.post_multi(n.children[a], p, full, own, &oa, sc, boards, rg, ss);
                 for bi in 0..boards.len() { for k in 0..NC { v[bi][k] += w[bi][k]; } }
             }
             v
@@ -485,16 +496,22 @@ impl<'a> Solver<'a> {
         }).collect()).collect()
     }
 
-    /// the evaluation runouts: `eval_per_flop` seeded turn-river runouts for every flop of the subset
+    /// the evaluation runouts: about `eval_per_flop` per flop of the subset, as T seeded turns with R rivers each (T and R
+    /// near its square root), so a turn decision is measured over several rivers
     pub fn eval_boards(&self) -> Vec<Vec<Board>> {
         if !self.has_deal() { return vec![]; }
         let m = self.opts.eval_per_flop.max(1);
+        let nt = ((m as f64).sqrt().ceil() as usize).min(49);
+        let nr = m.div_ceil(nt).min(48);
         self.fd.iter().enumerate().map(|(f, d)| {
             let mut rng = Rng::new(self.opts.seed ^ 0xE7A1_0000 ^ (f as u64) << 8);
-            (0..m).map(|_| {
-                let t = rng.below(49); let mut r = rng.below(48); if r >= t { r += 1; }
-                Board::new(self.fd, f, t, r, d.weight / m as f64)
-            }).collect()
+            let pick = |rng: &mut Rng, n: usize, from: &mut Vec<usize>| -> Vec<usize> { (0..n).map(|_| { let i = rng.below(from.len()); from.swap_remove(i) }).collect() };
+            let turns = pick(&mut rng, nt, &mut (0..49).collect());
+            let mut out = vec![];
+            for t in turns {
+                for r in pick(&mut rng, nr, &mut (0..49).filter(|&x| x != t).collect()) { out.push(Board::new(self.fd, f, t, r, d.weight / (nt * nr) as f64)); }
+            }
+            out
         }).collect()
     }
 

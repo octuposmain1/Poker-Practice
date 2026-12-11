@@ -5,8 +5,8 @@
 //!   --depth BB (6-max default 100), --ante BB, --rake PCT,CAP (cap in bb), --open BB, --three IP,OOP (3-bet multiples,
 //!   default 3,4), --four IP,OOP (4-bet multiples, default 2.2,2.6), --iso BB, --no-limp, --limp,
 //!   --raise MULT (postflop raise-to, x the bet; 0 = all-in only), --pushfold, --flops N, --iters N,
-//!   --runouts-per-flop K (turn-river runouts per flop per iteration), --eval N (runouts per flop for the measure),
-//!   --dcfr A,B,G (discount exponents, default 1.5,0,2), --cfr-plus (negative regrets to 0), --seed N,
+//!   --runouts-per-flop K (turn-river runouts per flop per iteration), --eval N (runouts per flop for the measure, default 64),
+//!   --dcfr A,B,G (discount exponents, default 1.5,0.5,2), --cfr-plus (negative regrets to 0), --seed N,
 //!   --check N (measure every N iterations), --flop-bets 33,75 --turn-bets 75 --river-bets 75, --buckets F,T,R,
 //!   --threads N, --out FILE, --full-br (also measure against a best response that sees its exact cards)
 use preflop_solver::buckets::{build_all, BucketCfg};
