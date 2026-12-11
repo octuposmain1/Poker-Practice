@@ -91,7 +91,7 @@ fn small(cfg: Config, iters: usize, seed: u64) -> (String, Measure) {
     let tree = Tree::build(cfg.clone());
     let eq = eqtab::exact();
     let fd = build_all(&subset(6), &cfg.buckets);
-    let mut s = Solver::new(&tree, &fd, &eq, Opts { iters, boards: 4, eval_per_flop: 2, seed, check_every: 0, verbose: false, full_br: true });
+    let mut s = Solver::new(&tree, &fd, &eq, Opts { iters, eval_per_flop: 2, seed, full_br: true, ..Opts::default() });
     let m = s.run();
     let outs = export::nodes(&s);
     (export::to_json(&s, &outs, &m, &[]), m)
@@ -156,7 +156,7 @@ fn checked_down_flops_pay_the_exact_preflop_equity() {
     eprintln!("calibration: mean {:.4} worst {:.4}, was {:.4} / {:.4}", a[0], a[1], b[0], b[1]);
     let mut s = Solver::new(&tree, &fd, &eq, Opts { eval_per_flop: 300, ..Opts::default() });
     let leaf = tree.nodes.iter().position(|n| n.kind == preflop_solver::tree::Kind::Deal).unwrap();
-    let pot = tree.nodes[leaf].contrib[0] + tree.nodes[leaf].contrib[1];
+    let pot = tree.nodes[leaf].pot();
     let ones = vec![1.0; NC];
     let boards = s.eval_boards();
     let v = s.leaf_value(leaf, 0, &ones, &ones, &boards);
@@ -175,4 +175,76 @@ fn checked_down_flops_pay_the_exact_preflop_equity() {
     }
     eprintln!("check-down leaf vs exact equity: mean |error| {:.4}bb, worst {:.4}bb (pot {pot}bb)", sum / NCL as f64, worst);
     assert!(worst < 0.06 && sum / (NCL as f64) < 0.02);
+}
+
+/// every street's first decision belongs to the out-of-position seat: the big blind heads-up, the small blind against
+/// the big blind, the opener against the button
+fn first_actors(tree: &Tree) -> usize {
+    use preflop_solver::tree::Kind;
+    let mut n = 0;
+    for (id, node) in tree.nodes.iter().enumerate() {
+        for &c in &node.children {
+            let ch = &tree.nodes[c];
+            let new_street = node.kind == Kind::Deal || (ch.street > node.street && node.street > 0);
+            if !new_street || ch.kind != Kind::Decision { continue; }
+            let oop = ch.sub.pair[ch.sub.oop_player as usize];
+            assert_eq!(ch.player, oop, "node {id} -> {c}: street {} opens with seat {}, want {}", ch.street, ch.player, oop);
+            let other = ch.sub.pair[1 - ch.sub.oop_player as usize];
+            assert!(tree.cfg.post_order(oop as usize) < tree.cfg.post_order(other as usize));
+            n += 1;
+        }
+    }
+    n
+}
+
+fn conservation(cfg: Config, iters: usize, eval: usize) -> (Measure, String) {
+    let tree = Tree::build(cfg.clone());
+    let eq = eqtab::exact();
+    let fd = build_all(&subset(6), &cfg.buckets);
+    let mut s = Solver::new(&tree, &fd, &eq, Opts { iters, eval_per_flop: eval, seed: 3, ..Opts::default() });
+    let m = s.run();
+    let outs = export::nodes(&s);
+    (m.clone(), export::to_json(&s, &outs, &m, &[]))
+}
+fn tiny(c: Config) -> Config { Config { buckets: BucketCfg { flop_e: 3, turn_e: 3, river: 4, draw: 0.08 }, flop_bets: vec![0.75], turn_bets: vec![], river_bets: vec![0.75], ..c } }
+
+#[test]
+fn out_of_position_seat_acts_first_and_the_game_stays_zero_sum() {
+    // heads-up: the big blind is out of position; at 6-max the small blind opener is out of position against the big
+    // blind, and the under-the-gun opener against the button
+    let hu = Tree::build(Config::default());
+    let sb = Tree::build(Config::six("SB", 40.0));
+    let utg = Tree::build(Config::six("UTG", 40.0));
+    assert!(first_actors(&hu) > 0 && first_actors(&sb) > 0 && first_actors(&utg) > 0);
+    let pos = |t: &Tree, s: u8| t.cfg.pos(s as usize);
+    let d = sb.nodes.iter().find(|n| n.kind == preflop_solver::tree::Kind::Deal).unwrap();
+    assert_eq!((pos(&sb, d.sub.pair[d.sub.oop_player as usize]), sb.nodes[d.children[0]].player), ("SB", 4));
+    let vs_btn = utg.nodes.iter().find(|n| n.kind == preflop_solver::tree::Kind::Deal && n.sub.pair[1] == 3).unwrap();
+    assert_eq!(pos(&utg, utg.nodes[vs_btn.children[0]].player), "UTG");
+    assert!((vs_btn.sub.dead_pot - 1.5).abs() < 1e-12, "the blinds are dead money: {}", vs_btn.sub.dead_pot);
+    // zero-sum: exact without a flop (push/fold) and heads-up, within the runout sampling of the dead blinds after a flop
+    for o in ["SB", "UTG"] {
+        let (m, _) = conservation(Config { pushfold: true, ..Config::six(o, 10.0) }, 20, 1);
+        assert!(m.v.iter().sum::<f64>().abs() < 1e-9, "{o} push/fold: {:?}", m.v);
+    }
+    let (m, _) = conservation(tiny(Config::six("SB", 20.0)), 8, 4);
+    assert!(m.v.iter().sum::<f64>().abs() < 1e-9, "SB vs BB: {:?}", m.v);
+    let (m, _) = conservation(tiny(Config::six("UTG", 20.0)), 8, 16);
+    assert!(m.v.iter().sum::<f64>().abs() < 5e-3, "UTG: {:?}", m.v);
+}
+
+#[test]
+fn six_max_cutoff_conserves_chips_and_exports_six_max_nodes() {
+    let cfg = Config { rake_pct: 0.05, rake_cap: 3.0, ante: 0.1, ..tiny(Config::six("CO", 30.0)) };
+    let (m, json) = conservation(Config { pushfold: true, ..cfg.clone() }, 20, 1);
+    assert!((m.v.iter().sum::<f64>() + m.rake).abs() < 1e-9, "push/fold: {:?} + rake {}", m.v, m.rake);
+    assert!(m.v[0] < 0.0 && (m.v[0] - m.v[1]).abs() < 1e-12, "UTG and HJ fold first and lose the ante: {:?}", m.v);
+    assert!(json.contains("\"sit\": \"vsJam@CO\"") && json.contains("\"n\": 6"));
+    let (m, json) = conservation(cfg, 8, 16);
+    let sum = m.v.iter().sum::<f64>() + m.rake;
+    eprintln!("6-max CO: {:?}, rake {:.4}, sum + rake {sum:+.2e}", m.v, m.rake);
+    assert!(m.rake > 0.0 && sum.abs() < 5e-3, "seats {:?} + rake {}", m.v, m.rake);
+    for sit in ["rfi", "vsOpen@CO", "vs3bet@BTN", "vs3bet@SB", "vs3bet@BB", "vs4bet@CO"] { assert!(json.contains(&format!("\"sit\": \"{sit}\"")), "{sit}"); }
+    assert_eq!(json.matches("\"n\": 6").count(), json.matches("\"format\"").count());
+    for pos in ["CO", "BTN", "SB", "BB"] { assert!(json.contains(&format!("\"pos\": \"{pos}\""))); }
 }

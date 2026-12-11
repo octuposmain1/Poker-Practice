@@ -20,10 +20,12 @@ pub fn to_json(s: &Solver, outs: &[NodeOut], m: &Measure, meta: &[(&str, String)
     let mut j = String::from("{\n \"v\": 2,\n \"meta\": {");
     let mut first = true;
     for (k, v) in meta { if !first { j.push_str(", "); } first = false; j.push_str(&format!("\"{}\": \"{}\"", esc(k), esc(v))); }
-    j.push_str(&format!(", \"exploitability_bb\": {:.6}, \"value_btn\": {:.6}, \"value_bb\": {:.6}, \"rake\": {:.6}}},\n \"nodes\": [", m.expl, m.v[0], m.v[1], m.rake));
+    j.push_str(&format!(", \"exploitability_bb\": {:.6}, \"rake\": {:.6}", m.expl, m.rake));
+    for (seat, v) in m.v.iter().enumerate() { j.push_str(&format!(", \"value_{}\": {:.6}", cfg.pos(seat), v)); }
+    j.push_str("},\n \"nodes\": [");
     for (ni, o) in outs.iter().enumerate() {
         j.push_str(if ni == 0 { "\n  {" } else { ",\n  {" });
-        j.push_str(&format!("\"format\": \"{}\", \"n\": 2, \"pos\": \"{}\", \"sit\": \"{}\", \"depth\": {}", cfg.format(), o.pos, o.sit, cfg.depth));
+        j.push_str(&format!("\"format\": \"{}\", \"n\": {}, \"pos\": \"{}\", \"sit\": \"{}\", \"depth\": {}", cfg.format(), cfg.n, o.pos, o.sit, cfg.depth));
         if let Some(sz) = o.sz { j.push_str(&format!(", \"sz\": {}", sz)); }
         if o.jam { j.push_str(", \"jam\": 1"); }
         j.push_str(",\n   \"strategy\": {");
