@@ -21,7 +21,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function engine() {
   const ctx = { console, performance, structuredClone, atob, Buffer, setTimeout, clearTimeout };
   ctx.globalThis = ctx; vm.createContext(ctx);
-  for (const f of ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs']) vm.runInContext(fs.readFileSync(path.join(JS, f + '.js'), 'utf8'), ctx, { filename: f + '.js' });
+  for (const f of ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs']) vm.runInContext(fs.readFileSync(path.join(JS, f + '.js'), 'utf8'), ctx, { filename: f + '.js' });
   ctx.PT.initStrategy();
   return ctx.PT;
 }
@@ -424,11 +424,11 @@ if (want(5)) {
   const cssExt = [...html.matchAll(/url\(\s*["']?(https?:)?\/\//gi)].length + [...html.matchAll(/@import/gi)].length;
   ok(ext.length === 0 && cssExt === 0 && !/fonts\.googleapis|fonts\.gstatic/.test(html), `5 index.html loads nothing from another origin (external src/href ${ext.length}, CSS url/@import ${cssExt})`);
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
-  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/session.js', 'js/runs.js', 'js/storage.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
+  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/storage.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
   ok(JSON.stringify(scripts) === JSON.stringify(want5) && scripts.every(s => fs.existsSync(path.join(PUB, s))), `5 script order: ${scripts.join(' → ')}`);
   const wk = fs.readFileSync(path.join(JS, 'worker.js'), 'utf8'), imp = (wk.match(/importScripts\(([^)]*)\)/) || [])[1] || '';
   ok(imp.split(',').map(s => s.trim().replace(/'/g, '')).every(f => fs.existsSync(path.join(JS, f))), `5 worker importScripts files exist (${imp})`);
-  for (const f of ['core', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session']) { const s = fs.readFileSync(path.join(JS, f + '.js'), 'utf8'); if (/\bdocument\.|window\.(?!PT)/.test(s.replace(/typeof window[^)]*\)/g, ''))) ok(false, `5 ${f}.js touches the DOM (cannot run in a worker)`); }
+  for (const f of ['core', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session']) { const s = fs.readFileSync(path.join(JS, f + '.js'), 'utf8'); if (/\bdocument\.|window\.(?!PT)/.test(s.replace(/typeof window[^)]*\)/g, ''))) ok(false, `5 ${f}.js touches the DOM (cannot run in a worker)`); }
   ok(true, '5 engine files the worker loads do not touch document/window');
   const hdr = fs.readFileSync(path.join(PUB, '_headers'), 'utf8'), vc = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
   const need = ['Cross-Origin-Opener-Policy: same-origin', 'Cross-Origin-Embedder-Policy: require-corp', 'Cross-Origin-Resource-Policy: same-origin'];

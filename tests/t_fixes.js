@@ -1,4 +1,4 @@
-/* Checks for the accuracy roadmap's Phase 1 fixes (docs/accuracy/README.md).
+/* Checks for the accuracy roadmap's fixes (docs/accuracy/README.md).
    Usage: node tests/t_fixes.js
      1 equivalent all-ins: a raise to what the biggest opponent stack can match, or more, plays exactly like the all-in
        (the rest comes back), so the hero's options hold at most one such raise; a custom size beyond it is graded as the
@@ -6,13 +6,16 @@
      2 the preflop equity table (eqdata.js): the exact enumeration's values (docs/accuracy/exact_preflop_equity.json)
        to within half a 1/65535 step, A vs B + B vs A = 1, a class against itself 1/2, and no bigger than before
      3 the equity the grade quotes in the vs. Table view: against the opponents' real ranges (on multiway turns, checked
-       against a full enumeration), on the lookahead and on
-       River CFR with a style lock, and equal to the balanced one when the table plays balanced
+       against a full enumeration of the per-runout rule of 4), on the lookahead and on River CFR with a style lock, and
+       equal to the balanced one when the table plays balanced
+     4 multiway equity (B8, evaluate.js multiEquity): the tie-count recursion against a brute force over every
+       combination of the opponents' outcomes (beaten, tied, ahead, or not in the pot), on made-up runouts with three and
+       four opponents; and heads-up it is the plain equity, ties counted half
    The re-root threshold has its own measurement, tests/t_reroot.js. Exit code 1 if anything fails. */
 'use strict';
 const path = require('path'), fs = require('fs'), vm = require('vm');
 const ROOT = path.resolve(__dirname, '..'), JS = path.join(ROOT, 'public', 'js');
-const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs'];
+const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs'];
 const ctx = { console, performance, structuredClone, atob, btoa, Buffer, setTimeout, clearTimeout }; ctx.globalThis = ctx; vm.createContext(ctx);
 for (const f of MODS) vm.runInContext(fs.readFileSync(path.join(JS, f + '.js'), 'utf8'), ctx, { filename: f + '.js' });
 const PT = ctx.PT; PT.initStrategy();
@@ -79,26 +82,36 @@ console.log('\n== 2 the preflop equity table is the exact one ==');
 /* ---------- 3. the vs. Table equity ---------- */
 console.log('\n== 3 the equity quoted in the vs. Table view ==');
 {
-  /* the hero's turn equity against one opponent's range w, by enumerating every river card (exact, no pruning) */
-  function turnEq(G, w) {
+  /* the lookahead's multiway rule (evaluate.js multiEquity), enumerated in full with no pruning: on each river card,
+     each opponent's chance to be beaten and to tie over its live combos, combined over the opponents with the number
+     tied (1/(m+1) when tying m), averaged over the river cards */
+  function turnEqMulti(G, ws) {
     const hero = G.players[G.hero].hand, board = G.board, dead = new Uint8Array(52);
     dead[hero[0]] = dead[hero[1]] = 1; for (const c of board) dead[c] = 1;
-    let s = 0, t = 0;
-    for (let k = 0; k < PT.NC; k++) {
-      const a = PT.CA[k], b = PT.CB[k];
-      if (!w[k] || dead[a] || dead[b]) continue;
-      let e = 0, n = 0;
-      for (let c = 0; c < 52; c++) {
-        if (dead[c] || c === a || c === b) continue;
-        const B = board.concat([c]), x = PT.eval2b(hero[0], hero[1], B), y = PT.eval2b(a, b, B);
-        e += x > y ? 1 : x === y ? 0.5 : 0; n++;
+    let s = 0, n = 0;
+    for (let c = 0; c < 52; c++) {
+      if (dead[c]) continue;
+      const B = board.concat([c]), x = PT.eval2b(hero[0], hero[1], B);
+      let f = [1], live = true;
+      for (const w of ws) {
+        let tw = 0, ww = 0, wt = 0;
+        for (let k = 0; k < PT.NC; k++) {
+          const a = PT.CA[k], b = PT.CB[k];
+          if (!w[k] || dead[a] || dead[b] || a === c || b === c) continue;
+          const y = PT.eval2b(a, b, B); tw += w[k]; if (x > y) ww += w[k]; else if (x === y) wt += w[k];
+        }
+        if (!(tw > 0)) { live = false; break; }
+        const nf = new Array(f.length + 1).fill(0);
+        f.forEach((p, m) => { nf[m] += p * ww / tw; nf[m + 1] += p * wt / tw; });
+        f = nf;
       }
-      s += w[k] * e / n; t += w[k];
+      if (!live) continue;
+      s += f.reduce((e, p, m) => e + p / (m + 1), 0); n++;
     }
-    return s / t;
+    return s / n;
   }
-  // lookahead: multiway turn spots from natural deals against calling stations; the equity quoted is the product of
-  // the heads-up equities against each opponent's range (the lookahead's multiway rule), here enumerated in full
+  // lookahead: multiway turn spots from natural deals against calling stations; the equity quoted is against all the
+  // opponents' ranges together (the rule above)
   const looks = [];
   for (let i = 0; i < 160 && looks.length < 6; i++) {
     const seed = (93000 + i * 0x9E3779B1) >>> 0;
@@ -106,8 +119,8 @@ console.log('\n== 3 the equity quoted in the vs. Table view ==');
     if (!G || SP.nLive(G) < 3) continue;
     const E = PT.evaluate(G, G.hero, {});
     if (E.method !== 'Lookahead' || !E.asms.includes('act')) continue;
-    let act = 1, base = 1;
-    for (let j = 0; j < G.n; j++) if (j !== G.hero && !G.players[j].folded) { act *= turnEq(G, G.trk.act[j] || G.trk.base[j]); base *= turnEq(G, G.trk.base[j]); }
+    const opp = []; for (let j = 0; j < G.n; j++) if (j !== G.hero && !G.players[j].folded) opp.push(j);
+    const act = turnEqMulti(G, opp.map(j => G.trk.act[j] || G.trk.base[j])), base = turnEqMulti(G, opp.map(j => G.trk.base[j]));
     looks.push({ seed, n: SP.nLive(G), E, act, base });
   }
   const worstL = Math.max(0, ...looks.map(l => Math.max(Math.abs(l.E.eqAct - l.act), Math.abs(l.E.eqNow - l.base))));
@@ -119,16 +132,55 @@ console.log('\n== 3 the equity quoted in the vs. Table view ==');
   for (let i = 0; i < 400 && !river; i++) {
     const seed = (93000 + i * 0x9E3779B1) >>> 0;
     const R = SP.spotAt(3, seed, { format: 'cash', tableSize: 2, depth: 100, stage: 'chip', ante: false, villainType: 'maniac' });
-    if (R && SP.nLive(R) === 2) { const E = PT.evaluate(R, R.hero, {}); if (E.method === 'River CFR' && E.res.act && E.cfr.lock) river = { E, seed }; }
+    if (R && SP.nLive(R) === 2) { const E = PT.evaluate(R, R.hero, {}); if (E.method === 'River CFR' && E.res.act && (E.cfr.br || E.cfr.lock)) river = { E, seed }; }
   }
   ok(!!river && Number.isFinite(river.E.eqAct) && river.E.eqAct >= 0 && river.E.eqAct <= 1,
-    `River CFR with a ${river && river.E.cfr.lock.type} lock (#${river && river.seed}): balanced ${river ? (100 * river.E.eqNow).toFixed(1) : '?'}%, vs. Table ${river ? (100 * river.E.eqAct).toFixed(1) : '?'}%`);
+    `River CFR against a ${river && (river.E.cfr.br || river.E.cfr.lock).type} (#${river && river.seed}): balanced ${river ? (100 * river.E.eqNow).toFixed(1) : '?'}%, vs. Table ${river ? (100 * river.E.eqAct).toFixed(1) : '?'}%`);
   // balanced opponents: no vs. Table view, so no separate equity
   for (let i = 0; i < 200 && !same; i++) {
     const seed = (94000 + i * 0x9E3779B1) >>> 0, G = SP.spotAt(1, seed, { format: 'cash', tableSize: 6, depth: 100, stage: 'chip', ante: false, villainType: 'reg' });
     if (G) same = { E: PT.evaluate(G, G.hero, {}), seed };
   }
   ok(!!same && !same.E.asms.includes('act') && same.E.eqAct == null, `balanced opponents (#${same && same.seed}): no vs. Table rows and no second equity`);
+}
+
+/* ---------- 4. multiway equity: the tie-count recursion ---------- */
+console.log('\n== 4 multiway equity: multiEquity against a brute force ==');
+{
+  let seed = 12345; const rnd = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
+  let worst = 0, cases = 0, hu = 0;
+  for (const k of [1, 3, 4]) for (let t = 0; t < 40; t++) {
+    const R = 1 + Math.floor(rnd() * 5), lists = [], out = [], opps = [];
+    for (let j = 0; j < k; j++) {
+      const L = []; while (L.length < 6) { const c = Math.floor(rnd() * PT.NC); if (!L.includes(c)) L.push(c); }
+      const O = new Uint8Array(R * L.length); for (let i = 0; i < O.length; i++) O[i] = Math.floor(rnd() * 4);
+      for (let r = 0; r < R; r++) O[r * L.length] = Math.floor(rnd() * 3); // every runout keeps a live combo
+      const w = new Float32Array(PT.NC); for (const c of L) w[c] = rnd() < 0.15 ? 0 : 0.05 + rnd(); w[L[0]] = 0.5 + rnd();
+      lists.push(L); out.push(O); opps.push({ vi: j, w, q: t % 3 === 0 ? 1 : rnd() });
+    }
+    const got = PT.multiEquity({ R, lists, out }, opps);
+    let sum = 0;
+    for (let r = 0; r < R; r++) {
+      // each opponent: not in the pot, beaten, tied, ahead
+      const P = opps.map((o, j) => {
+        const L = lists[j], O = out[j]; let tw = 0, pw = 0, pt = 0;
+        L.forEach((c, p) => { const x = o.w[c], cd = O[r * L.length + p]; if (cd === 3 || !x) return; tw += x; if (cd === 0) pw += x; else if (cd === 1) pt += x; });
+        return [1 - o.q, o.q * pw / tw, o.q * pt / tw, o.q * (1 - (pw + pt) / tw)];
+      });
+      for (let m = 0; m < 4 ** k; m++) {
+        let p = 1, ties = 0, lost = false;
+        for (let j = 0, x = m; j < k; j++, x = Math.floor(x / 4)) { const s = x % 4; p *= P[j][s]; if (s === 2) ties++; if (s === 3) lost = true; }
+        if (!lost) sum += p / (1 + ties) / R;
+      }
+    }
+    worst = Math.max(worst, Math.abs(got - sum)); cases++;
+    if (k === 1 && opps[0].q === 1) {
+      const o = opps[0]; let s2 = 0;
+      for (let r = 0; r < R; r++) { let tw = 0, v = 0; lists[0].forEach((c, p) => { const x = o.w[c], cd = out[0][r * 6 + p]; if (cd === 3 || !x) return; tw += x; v += x * (cd === 0 ? 1 : cd === 1 ? 0.5 : 0); }); s2 += v / tw / R; }
+      worst = Math.max(worst, Math.abs(got - s2)); hu++;
+    }
+  }
+  ok(worst < 1e-12, `multiEquity against the brute force on ${cases} made-up spots (1, 3 and 4 opponents, some of whom may fold; ${hu} heads-up against the plain equity): worst |Δ| ${worst.toExponential(1)}`);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

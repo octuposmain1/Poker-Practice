@@ -1,4 +1,4 @@
-const d=process.argv[2]; ['core','eqdata','strategy','game','river_cfr','street_cfr','cfvn_leaf','pushfold_cfr','preflop_data','evaluate','session'].forEach(f=>require(d+'/js/'+f+'.js')); const PT=globalThis.PT;
+const d=process.argv[2]; ['core','eqdata','strategy','game','river_cfr','street_cfr','cfvn_leaf','pushfold_cfr','preflop_data','evaluate','table_br','session'].forEach(f=>require(d+'/js/'+f+'.js')); const PT=globalThis.PT;
 function run(sit,hero,board,label){
   PT.seed(5);
   const G=PT.setupSpot({mode:'pick',format:'cash',tableSize:6,depth:100,sit,villainType:'reg',heroCards:PT.parseCards(hero),board:PT.parseCards(board)});

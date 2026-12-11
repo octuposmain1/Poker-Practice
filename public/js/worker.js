@@ -28,11 +28,15 @@
    pool (see deepThreads) and skips the warm-up. */
 'use strict';
 const T0 = performance.now();
-importScripts('core.js', 'eqdata.js', 'strategy.js', 'game.js', 'river_cfr.js', 'street_cfr.js', 'cfvn_leaf.js', 'pushfold_cfr.js', 'preflop_data.js', 'evaluate.js', 'session.js', 'wasm_solver.js');
+importScripts('core.js', 'eqdata.js', 'strategy.js', 'game.js', 'river_cfr.js', 'street_cfr.js', 'cfvn_leaf.js', 'pushfold_cfr.js', 'preflop_data.js', 'evaluate.js', 'table_br.js', 'session.js', 'wasm_solver.js');
 const PT = self.PT;
 PT.initStrategy();
 const DEEP = !!(self.location && /[?&]role=deep\b/.test(self.location.search || ''));
 let cur = null; // { id, G, h, E }: the newest evaluation, kept for custom raise sizes
+/* the deep worker's last exact turn solve's ranges for the river (E.handoff): a river request of the same hand that
+   went on along one of its lines is solved from them (game.js applyHandoff), even when the page's state was copied
+   before that turn solve came back */
+let lastHandoff = null;
 const queue = [], dead = new Set(); // dead: cancelled ids not yet reached
 let scheduled = false, wasmSettled = true;
 const strip = E => { const r = Object.assign({}, E); delete r.ctx; return r; };
@@ -59,7 +63,9 @@ function drain() {
 }
 function handle(m) {
   if (m.type === 'deep') {
+    if (lastHandoff && m.G && m.G.street === lastHandoff.street + 1) PT.applyHandoff(m.G, lastHandoff);
     const t0 = performance.now(), E = PT.evaluate(m.G, m.h, { deep: true, extra: m.extra }), ms = performance.now() - t0;
+    if (E.handoff && E.handoff.from === 'Exact turn') lastHandoff = E.handoff;
     if (E.fail) self.postMessage({ id: m.id, type: 'result', E: null, fail: E.fail, ms });
     else self.postMessage({ id: m.id, type: 'result', E: strip(E), ms });
   } else if (m.type === 'evaluate') {

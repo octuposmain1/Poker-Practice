@@ -106,7 +106,7 @@ function runSetupHand(run) {
   const bbc = bbOf(run), n = order.length;
   const seats = order.map(pid => { const p = run.players[pid]; return { name: p.name, type: p.type, stack: Math.max(1, Math.round(p.chips * BB / bbc)), pid }; });
   const prizes = tablePrizes(run, n);
-  const cfg = { format: run.kind === 'cash' ? 'cash' : 'mtt', stage: stageOf(run, n), ante: anteOn(run), prizes, script: null };
+  const cfg = { format: run.kind === 'cash' ? 'cash' : 'mtt', stage: stageOf(run, n), ante: anteOn(run), prizes, script: null, rake: run.kind === 'cash' ? run.cfg.rake || null : null };
   const Gm = PT.createHand(cfg, seats);
   Gm.meta = { sit: null, sitLabel: runLabel(run), mode: run.kind, run: run.id };
   Gm.runCtx = { order, bbc, table: t.id, n };
@@ -270,7 +270,7 @@ function drillHand(rec, type, k) {
 /* The full record of a hand for replays and drills. */
 function handData(Gm) {
   return {
-    cfg: { format: Gm.cfg.format, stage: Gm.cfg.stage || null, ante: !!Gm.cfg.ante, prizes: Gm.prizes || null },
+    cfg: { format: Gm.cfg.format, stage: Gm.cfg.stage || null, ante: !!Gm.cfg.ante, prizes: Gm.prizes || null, rake: Gm.cfg.rake || null },
     seats: Gm.players.map(p => ({ name: p.name, type: p.type, stack: p.start })),
     holes: Gm.players.map(p => p.hand ? p.hand.slice() : null), board: Gm.board.slice(), hero: Gm.hero,
     acts: Gm.history.filter(x => x.kind !== 'post').map(x => ({ st: x.street, i: x.i, kind: x.kind, to: x.to }))

@@ -23,6 +23,9 @@ node tests/t_street.js     # flop and turn solver
 node tests/t_wasm.js       # WebAssembly solver against the JS solvers
 node tests/t_deep.js       # the background deep grade: exact turn solve, deep river, deep worker and client
 node tests/t_fixes.js      # equivalent all-ins, the exact preflop table, the vs. Table equity
+node tests/t_rake.js       # cash-game rake: settlement, the solvers' payoffs, the lookahead, the setting
+node tests/t_handoff.js    # the river's ranges from the exact turn solve: lines, applying them, the deep worker
+node tests/t_table.js      # the vs. Table grade: the best response to the bots, checked by playing the hands out
 node tests/t_reroot.js     # when a river grade re-roots, and when a quick grade is marked provisional (4 minutes)
 node tests/t_accuracy.js   # accuracy against exact values (about an hour; see docs/accuracy)
 ```

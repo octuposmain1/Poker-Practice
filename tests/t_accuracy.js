@@ -5,6 +5,13 @@
           [--flop-spots N (4)] [--flop-more N (2): flop spots facing a bet] [--flop-check N (2): turn games to check the tool on]
           [--flop-max-bytes N (20e9): the most memory one exact flop solve may take] [--flop-tree small|medium|wide (small)]
           [--flop-sens N (1): flop spots solved again on the medium tree]
+          [--no-cache: solve every reference, file none] [--refresh-cache: solve every reference again and file it]
+          [--cache-dir DIR (tests/.refcache)]
+   Reference cache: the exact turn solves of sections 5 and 8 and tools/flop_ref's runs in section 9 are filed in
+   tests/.refcache (gitignored; tests/lib/refcache.js) under a hash of everything that decides them (the game as the
+   solver gets it, payoffs included, the ranges, the board, the line, the target and caps), so a rerun loads them and
+   recomputes only the app's side. The solver's own code is not in the key: the run reports entries made by another
+   solver build, and --refresh-cache solves everything again.
    Sections:
      1 hand evaluator: every one of the 133,784,560 seven-card hands, counted by category, against the exact counts
      2 preflop all-in equities: the shipped table (eqdata.js, the exact enumeration's values stored in steps of 1/65535,
@@ -25,13 +32,15 @@
        left above 0.2% pot is reported and not compared), and when a line leads to the decision, solved again from the
        decision with both ranges set to that solve's reach there, to 0.02% of its pot; and the deep grade, the app's own exact turn solve (its
        lighter river tree, 0.2% pot), against the same reference, with PT.evaluate deep checked to give its values
-     6 multiway equity: on three-way flops, turns and rivers from natural deals, the lookahead's equity (the product of
-       the heads-up equities) against the exact equity against both ranges together, and the per-runout product with
-       a tie count beside it
+     6 multiway equity: on three-way flops, turns and rivers from natural deals, the lookahead's equity (per runout with
+       a tie count, evaluate.js multiEquity, which replaced the product of the heads-up equities) against the exact
+       equity against both ranges together; beside it, computed here, the product and the per-runout rule unpruned
      7 the preflop lookahead: in the push/fold games of section 3, its own shove EVs (kept before the solved game
        replaces them) for every hand class against the converged game's
      8 range drift: on heads-up turns, the range tracker's river-start ranges against the exact turn solve's reach on
-       its two most likely lines, and the final river grade from each
+       its two most likely lines, and the final river grade from each; the same from the ranges the app hands on (the
+       final grade's exact turn solve's, B9) and from Street CFR's lines (not handed on); the handed-on ranges must
+       drift at most half as much as the trackers'
      9 flop (cash spots, and cash spots where the hero faces a bet): the app's Street CFR grade (100 ms) and the same
        solver run to convergence, against an exact solve of the whole flop (every turn and river card) by
        tools/flop_ref, a developer-only tool built on postflop-solver (AGPL-3.0, never part of the app). Skipped when
@@ -48,11 +57,13 @@ const args = process.argv.slice(2);
 const optArg = (name, def) => { const i = args.indexOf(name); if (i < 0) return def; const v = args[i + 1]; args.splice(i, 2); return v; };
 const jsonOut = optArg('--json', null), exactArg = optArg('--exact', null);
 const N_RIVER = +optArg('--river-spots', 12), N_TURN = +optArg('--turn-spots', 8), N_HANDS = +optArg('--hands', 6), N_MW = +optArg('--multiway-spots', 16), N_DRIFT = +optArg('--drift-spots', 8), N_TURN_MORE = +optArg('--turn-more', 4), N_FLOP = +optArg('--flop-spots', 4), N_FLOP_MORE = +optArg('--flop-more', 2), N_FLOP_CHECK = +optArg('--flop-check', 2), FLOP_MAX_BYTES = +optArg('--flop-max-bytes', 20e9), FLOP_TREE_NAME = optArg('--flop-tree', 'small'), N_FLOP_SENS = +optArg('--flop-sens', 1);
+const NO_CACHE = args.includes('--no-cache'), REFRESH = args.includes('--refresh-cache'), CACHE_DIR = optArg('--cache-dir', path.join(__dirname, '.refcache'));
+for (const fl of ['--no-cache', '--refresh-cache']) { const i = args.indexOf(fl); if (i >= 0) args.splice(i, 1); }
 const SECT = args[0] && args[0] !== 'all' ? new Set(args[0].split(',')) : null;
 const want = k => !SECT || SECT.has(String(k));
 const ROOT = path.resolve(__dirname, '..'), PUB = path.join(ROOT, 'public'), JS = path.join(PUB, 'js');
 const EXACT = exactArg || path.join(ROOT, 'docs', 'accuracy', 'exact_preflop_equity.json');
-const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'wasm_solver'];
+const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'wasm_solver'];
 function engine() {
   const ctx = { console, performance, structuredClone, atob, btoa, Buffer, setTimeout, clearTimeout, URL }; ctx.globalThis = ctx; vm.createContext(ctx);
   for (const f of MODS) vm.runInContext(fs.readFileSync(path.join(JS, f + '.js'), 'utf8'), ctx, { filename: f + '.js' });
@@ -353,6 +364,26 @@ function wasmOn() {
   } catch (e) { console.log('   pkg-st did not load: ' + (e && e.message || e)); WASM = false; }
   return WASM;
 }
+/* ---------- shared for 5, 8 and 9: the reference cache ---------- */
+const { RefCache, fileHash } = require('./lib/refcache.js');
+const REF_CACHE_VERSION = 1; // bump when what a cached reference holds, or how it is computed, changes
+const REF = RefCache(CACHE_DIR, { read: !NO_CACHE && !REFRESH, write: !NO_CACHE });
+let SOLVER_BUILD = null;
+const solverBuild = () => SOLVER_BUILD || (SOLVER_BUILD = fileHash(path.join(PUB, 'pkg-st', 'solver_wasm_bg.wasm')));
+/* An exact turn solve for a reference, or its filed copy: either way read back through PT.wasmTurnRestore, so a fresh
+   and a cached reference go through the same code. Keyed by the game as the solver gets it (every node and payoff:
+   pot, stacks, sizes, ICM), the actions' amounts, the combos and weights, the board, the line and the solve's
+   settings; the solver's values are kept at the root and at the decision the line leads to. */
+function exactTurn(spec) {
+  const g = PT.wasmTurnGame(spec);
+  const key = { v: REF_CACHE_VERSION, game: g.flat, acts: g.nodes.slice(0, g.turnNodes).map(nd => nd.acts || null), P0: spec.P0, board: spec.board,
+    a: spec.combos.a, b: spec.combos.b, w0: spec.w[0], w1: spec.w[1], line: spec.tree.line || [],
+    solve: { maxIter: spec.maxIter, maxMs: spec.maxMs, target: spec.target, checkEvery: spec.checkEvery, minIter: spec.minIter || 0, keepBest: spec.keepBest !== false, compressed: !!spec.compressed, iso: spec.iso !== false } };
+  const r = REF.memo('turn', key, () => { const sol = PT.wasmTurn(spec), node = sol.nodeAt(spec.tree.line || []), saved = sol.save([0, node]); sol.free(); return saved; }, { build: solverBuild() });
+  const sol = PT.wasmTurnRestore(spec, r.value); sol.cached = r.cached;
+  return sol;
+}
+const cachedTag = x => x && x.cached ? ', cached' : '';
 function rng(seed) { let s = (seed >>> 0) || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
 /* the hero's hand (when its range holds it) and hands drawn from the hero's range by weight, without replacement:
    indices into the solve's combo list */
@@ -491,7 +522,7 @@ if (want(5)) {
       if (!spec) { console.log(`   #${seed}: no exact turn spot, skipped`); continue; }
       spec.tree = Object.assign({}, spec.tree, TURN_TREE); spec.riverTree = Object.assign({}, RIVER_TREE);
       Object.assign(spec, { maxIter: 3000, maxMs: EXACT_TURN_MS, target: EXACT_TURN_TARGET, checkEvery: 25 });
-      const sol = PT.wasmTurn(spec), node = sol.nodeAt(spec.tree.line);
+      const sol = exactTurn(spec), node = sol.nodeAt(spec.tree.line);
       if (sol.exploitPct > EXACT_TURN_KEEP) {
         console.log(`   #${seed} ${G.board.map(PT.cardStr).join('')}: the exact solve (${sol.nodes} nodes) reached only ${pct(sol.exploitPct)} pot in ${(sol.ms / 1000).toFixed(0)} s (${sol.iters} iterations), left out`);
         tooSlow.push({ seed, nodes: sol.nodes, iters: sol.iters, expl: sol.exploitPct, ms: Math.round(sol.ms) }); sol.free(); continue;
@@ -517,8 +548,8 @@ if (want(5)) {
         Object.assign(rspec, { keep: spec.keep.slice(), combos: { a: spec.combos.a.slice(), b: spec.combos.b.slice() }, w: [Float64Array.from(reach[0]), Float64Array.from(reach[1])], heroIdx: spec.heroIdx });
         rspec.tree = Object.assign({}, rspec.tree, TURN_TREE); rspec.riverTree = Object.assign({}, RIVER_TREE);
         Object.assign(rspec, { maxIter: 20000, maxMs: EXACT_TURN_MS, target: EXACT_REROOT_TARGET, checkEvery: 25 });
-        rsol = PT.wasmTurn(rspec); rnv = rsol.nodeValues(0); rc = [rsol.tree[0].c0, rsol.tree[0].c1]; rat = actIndex(E0.opts, rnv.acts, rspec.eff);
-        reroot = { nodes: rsol.nodes, iters: rsol.iters, expl: rsol.exploitPct, ms: Math.round(rsol.ms), P0: rspec.P0 };
+        rsol = exactTurn(rspec); rnv = rsol.nodeValues(0); rc = [rsol.tree[0].c0, rsol.tree[0].c1]; rat = actIndex(E0.opts, rnv.acts, rspec.eff);
+        reroot = { nodes: rsol.nodes, iters: rsol.iters, expl: rsol.exploitPct, ms: Math.round(rsol.ms), P0: rspec.P0, cached: rsol.cached };
         if (rsol.exploitPct > EXACT_TURN_KEEP) {
           console.log(`   #${seed}: the re-rooted solve reached only ${pct(rsol.exploitPct)} of its pot in ${(rsol.ms / 1000).toFixed(0)} s, left out`);
           tooSlow.push({ seed, nodes: rsol.nodes, iters: rsol.iters, expl: rsol.exploitPct, ms: Math.round(rsol.ms), reroot: true }); rsol.free(); sol.free(); continue;
@@ -545,14 +576,16 @@ if (want(5)) {
         rowsOut[rowsOut.length - 1].k = k; rowsOut[rowsOut.length - 1].refFreq = refFreq;
       }
       restoreHand(G, h, hand0);
-      const s = { seed, kind, line: spec.tree.line.map(x => x.kind + (x.to ? x.to : '')).join(' ') || 'first to act', lineShare, board: G.board.map(PT.cardStr).join(''), tableSize: G.n, P0: spec.P0, eff: spec.eff, nodes: sol.nodes, N, iters: sol.iters, refExpl: sol.exploitPct, refMs: Math.round(sol.ms), memoryMB: Math.round(sol.memory / 1048576), reroot, hands: rowsOut };
+      const s = { seed, kind, line: spec.tree.line.map(x => x.kind + (x.to ? x.to : '')).join(' ') || 'first to act', lineShare, board: G.board.map(PT.cardStr).join(''), tableSize: G.n, P0: spec.P0, eff: spec.eff, nodes: sol.nodes, N, iters: sol.iters, refExpl: sol.exploitPct, refMs: Math.round(sol.ms), memoryMB: Math.round(sol.memory / 1048576), refCached: sol.cached, reroot, hands: rowsOut };
       sol.free(); if (rsol) rsol.free();
-      /* The deep grade: the app's exact turn solve (wasm_solver.js's first deep tree, DEEP_BUDGET.turn's target, no clock),
+      /* The deep grade: the app's exact turn solve (the deep tree the app takes, DEEP_BUDGET.turn's target and stall stop, no clock),
          read for the same hands from one solve; and PT.evaluate with deep on the hero's own hand, which must give the
          same values (the app's path to that solve) */
-      const DT = PT.WASM_DEEP_TREES[0], DB = PT.DEEP_BUDGET.turn, wspec = PT.wasmTurnSpec(G, h, 'base', sizes);
-      wspec.tree = Object.assign({}, wspec.tree, DT.turn); wspec.riverTree = Object.assign({}, DT.river);
-      Object.assign(wspec, { maxIter: DB.maxIter, maxMs: 1e9, target: DB.target, checkEvery: 25 });
+      // the deep tree the app takes for this spot (PT.wasmDeepTree: the first that fits DEEP_BUDGET's memory and its own cap)
+      const DB = PT.DEEP_BUDGET.turn, pick = PT.wasmDeepTree(PT.wasmTurnSpec(G, h, 'base', sizes), DB.maxBytes);
+      if (pick.fail) throw new Error(`#${seed}: no deep tree fits (${pick.fail})`);
+      const DT = pick.tree, wspec = pick.spec, STALL = { stall: PT.WASM_PACE.stall, stallBelow: 2 * DB.target };
+      Object.assign(wspec, { maxIter: DB.maxIter, maxMs: 1e9, target: DB.target, checkEvery: 25 }, STALL);
       const wsol = PT.wasmTurn(wspec), wnode = wsol.nodeAt(wspec.tree.line);
       /* as the app's turnDecision: at a line under DB.resolveShare of the opponent's range (and above the re-root
          threshold), the decision solved again from the deep solve's reach there, used if it converges (no clock here) */
@@ -564,8 +597,8 @@ if (want(5)) {
         if (wnode > 0 && dShare > PT.REROOT_SHARE && dShare < DB.resolveShare && wsol.exploitPct <= DB.keep) {
           const rs = PT.wasmTurnSpec(G, h, 'base', sizes, true);
           Object.assign(rs, { keep: wspec.keep.slice(), combos: { a: wspec.combos.a.slice(), b: wspec.combos.b.slice() }, w: [Float64Array.from(r[0]), Float64Array.from(r[1])], heroIdx: wspec.heroIdx });
-          rs.tree = Object.assign({}, rs.tree, DT.turn); rs.riverTree = Object.assign({}, DT.river);
-          Object.assign(rs, { maxIter: DB.maxIter, maxMs: 1e9, target: DB.target, checkEvery: 25 });
+          rs.tree = Object.assign({}, rs.tree, DT.turn); rs.riverTree = Object.assign({}, DT.river); rs.compressed = !!DT.compressed;
+          Object.assign(rs, { maxIter: DB.maxIter, maxMs: 1e9, target: DB.target, checkEvery: 25 }, STALL);
           const rsl = PT.wasmTurn(rs), ra = rsl.nodeValues(0).acts, wa = wsol.nodeValues(wnode).acts;
           const covers = wa.every(x => ra.some(y => (x.kind === 'bet' || x.kind === 'raise') && (y.kind === 'bet' || y.kind === 'raise') ? Math.round(x.to) === y.to : x.kind === y.kind));
           resolved = { share: dShare, used: rsl.exploitPct <= DB.keep && covers, iters: rsl.iters, expl: rsl.exploitPct, ms: Math.round(rsl.ms), nodes: rsl.nodes };
@@ -589,10 +622,10 @@ if (want(5)) {
       deepPath.push({ seed, fail: Ed.fail || null, method: Ed.method, diff: appDiff, rerooted: !Ed.fail && !!Ed.cfr.rerooted });
       s.deep.appPath = { fail: Ed.fail || null, maxDiff: appDiff };
       for (const r of rowsOut) { delete r.k; delete r.refFreq; }
-      console.log(`   #${seed} deep grade: ${s.deep.nodes} nodes, ${s.deep.iters} iterations, ${pct(s.deep.expl)} pot, ${(s.deep.ms / 1000).toFixed(1)} s, ${s.deep.memoryMB} MB${resolved ? ` (line share ${pct(resolved.share)}: re-solved from the decision, ${resolved.nodes} nodes, ${resolved.iters} iterations, ${pct(resolved.expl)} of its pot, ${(resolved.ms / 1000).toFixed(1)} s, ${resolved.used ? 'used' : 'not used'})` : ''}; worst option EV ${f3(rowsOut.reduce((m, r) => Math.max(m, r.dEVdeep || 0), 0))}bb; PT.evaluate deep on the hero's hand ${Ed.fail ? 'FAILED: ' + Ed.fail : `${Ed.method}, within ${appDiff.toExponential(1)}bb of the same solve`}`);
+      console.log(`   #${seed} deep grade: ${s.deep.trees} tree, ${s.deep.nodes} nodes, ${s.deep.iters} iterations, ${pct(s.deep.expl)} pot, ${(s.deep.ms / 1000).toFixed(1)} s, ${s.deep.memoryMB} MB${resolved ? ` (line share ${pct(resolved.share)}: re-solved from the decision, ${resolved.nodes} nodes, ${resolved.iters} iterations, ${pct(resolved.expl)} of its pot, ${(resolved.ms / 1000).toFixed(1)} s, ${resolved.used ? 'used' : 'not used'})` : ''}; worst option EV ${f3(rowsOut.reduce((m, r) => Math.max(m, r.dEVdeep || 0), 0))}bb; PT.evaluate deep on the hero's hand ${Ed.fail ? 'FAILED: ' + Ed.fail : `${Ed.method}, within ${appDiff.toExponential(1)}bb of the same solve`}`);
       spotsOut.push(s);
       const wA = rowsOut.reduce((m, r) => Math.max(m, r.dEVapp), 0), wC = rowsOut.reduce((m, r) => Math.max(m, r.dEVconv), 0), nRe = rowsOut.filter(r => r.rerootApp || r.rerootConv).length;
-      console.log(`   #${seed} ${s.board} ${G.n}-handed, pot ${f2(s.P0 / BB)}bb, stacks behind ${f2(s.eff / BB)}bb, line: ${s.line} (${pct(lineShare)} of the opponent's range takes it in the exact solve): exact ${s.nodes} nodes, ${s.iters} iterations, ${pct(s.refExpl)} pot, ${(s.refMs / 1000).toFixed(1)} s, ${s.memoryMB} MB${s.reroot ? ` (re-rooted at the decision: ${s.reroot.nodes} nodes, ${s.reroot.iters} iterations, ${pct(s.reroot.expl)} of its ${f2(s.reroot.P0 / BB)}bb pot, ${(s.reroot.ms / 1000).toFixed(1)} s)` : ''}; Street CFR reports ${pct(median(streetExpl))} pot (converged ${pct(median(convExpl))}); ${rowsOut.length} hands: worst option EV ${f3(wA)}bb (converged ${f3(wC)}bb)${nRe ? `; Street CFR re-rooted for ${nRe} hands` : ''} [${lap()}]`);
+      console.log(`   #${seed} ${s.board} ${G.n}-handed, pot ${f2(s.P0 / BB)}bb, stacks behind ${f2(s.eff / BB)}bb, line: ${s.line} (${pct(lineShare)} of the opponent's range takes it in the exact solve): exact ${s.nodes} nodes, ${s.iters} iterations, ${pct(s.refExpl)} pot, ${(s.refMs / 1000).toFixed(1)} s, ${s.memoryMB} MB${s.refCached ? ', cached' : ''}${s.reroot ? ` (re-rooted at the decision: ${s.reroot.nodes} nodes, ${s.reroot.iters} iterations, ${pct(s.reroot.expl)} of its ${f2(s.reroot.P0 / BB)}bb pot, ${(s.reroot.ms / 1000).toFixed(1)} s${cachedTag(s.reroot)})` : ''}; Street CFR reports ${pct(median(streetExpl))} pot (converged ${pct(median(convExpl))}); ${rowsOut.length} hands: worst option EV ${f3(wA)}bb (converged ${f3(wC)}bb)${nRe ? `; Street CFR re-rooted for ${nRe} hands` : ''} [${lap()}]`);
       console.log(`      hand   option app/converged/deep/exact EV (bb)${s.reroot ? ' [the whole-street solve\'s value]' : ''} ...   best option app/deep/exact, what the app's and the deep grade's best cost in the exact solve`);
       for (const r of rowsOut) console.log(`      ${r.hand}${r.hero ? '*' : ' '} ${r.opts.map((o, i) => `${o} ${f2(r.app[i])}/${f2(r.conv[i])}/${r.deep ? f2(r.deep[i]) : '-'}/${f2(r.ref[i])}${r.refStreet ? ` [${f2(r.refStreet[i])}]` : ''}`).join('  ')}   best ${r.opts[r.app.indexOf(Math.max(...r.app))]}/${r.deep ? r.opts[r.deep.indexOf(Math.max(...r.deep))] : '-'}/${r.opts[r.ref.indexOf(Math.max(...r.ref))]}, cost ${pct(r.lossApp)}/${r.deep ? pct(r.lossDeep) : '-'}`);
     }
@@ -608,7 +641,7 @@ if (want(5)) {
     ok(deepPath.length === spotsOut.length && deepPath.every(x => !x.fail && x.method === 'Exact turn' && x.diff < 1e-6), `5 PT.evaluate deep on each spot's own hand: the exact turn solve, the same values as the harness's (${deepPath.filter(x => !x.fail).length}/${deepPath.length}; worst ${maxOf(deepPath.map(x => x.diff)).toExponential(1)}bb)`);
     ok(CDT.length > 0 && SDT.lossPotMax <= 0.01, `5 deep turn grade: its best costs at most ${pct(SDT.lossPotMax)} pot in the exact solve (limit 1%), ≤ 1% in ${SDT.within1pct}/${SDT.hands}; played-option EV median ${f3(SDT.dPlayedMedian)}bb, max ${f3(SDT.dPlayedMax)}bb`);
     ok(spotsOut.length >= Math.ceil(N_TURN / 2), `5 exact turn solves compared on ${spotsOut.length} of ${spotsOut.length + tooSlow.length} spots (each ${pct(EXACT_TURN_KEEP)} pot or better; reached: median ${pct(median(spotsOut.map(s => s.refExpl)))}, worst ${pct(maxOf(spotsOut.map(s => s.refExpl)))}); ${tooSlow.length} left out as too slow to solve`);
-    M.turn = { app: SA, converged: SC, deep: SDT, byKind, wholeStreetVsReroot: SR, deepTrees: PT.WASM_DEEP_TREES[0], deepTarget: PT.DEEP_BUDGET.turn.target, spots: spotsOut, tooSlow, turnTree: TURN_TREE, riverTree: RIVER_TREE, exactTarget: EXACT_TURN_TARGET, rerootTarget: EXACT_REROOT_TARGET, exactMs: EXACT_TURN_MS, keepAt: EXACT_TURN_KEEP };
+    M.turn = { app: SA, converged: SC, deep: SDT, byKind, wholeStreetVsReroot: SR, deepTrees: PT.WASM_DEEP_TREES, deepTarget: PT.DEEP_BUDGET.turn.target, spots: spotsOut, tooSlow, turnTree: TURN_TREE, riverTree: RIVER_TREE, exactTarget: EXACT_TURN_TARGET, rerootTarget: EXACT_REROOT_TARGET, exactMs: EXACT_TURN_MS, keepAt: EXACT_TURN_KEEP };
   }
 }
 
@@ -616,7 +649,7 @@ if (want(5)) {
 /* The hero's all-in equity against two opponents' ranges together, exactly: every runout, and every pair of opponent
    hands that share no card with each other, the hero, the board or the runout (counted by inclusion–exclusion over
    the cards two hands share, so the work per runout is linear in the combos), a tie split among the tied players.
-   Alongside, from the same per-runout counts: the product of the two heads-up equities (the lookahead's rule) and
+   Alongside, from the same per-runout counts: the product of the two heads-up equities (the lookahead's rule before B8) and
    the per-runout product with a tie count (each runout's win and tie chances against each opponent kept apart, the
    pot split 1/(m+1) when tying m opponents). */
 const SHARE3 = [1, 0.5, 0, 0.5, 1 / 3, 0, 0, 0, 0]; // [c1 * 3 + c2], c = 0 hero wins, 1 ties, 2 loses against that hand
@@ -657,7 +690,7 @@ function multiwayEquity(hero, board, w1, w2) {
   return { exact: num / den, product: (hu1n / hu1d) * (hu2n / hu2d), perRunout: dpSum / dpN, runouts: runs.length };
 }
 if (want(6)) {
-  console.log('\n== 6 multiway equity: the lookahead\'s product of heads-up equities against the exact three-way equity ==');
+  console.log('\n== 6 multiway equity: the lookahead\'s three-way equity against the exact one ==');
   const STREET = ['preflop', 'flop', 'turn', 'river'], out = {};
   // the enumeration, checked against a brute-force count with one hand in each opponent's range
   {
@@ -685,13 +718,17 @@ if (want(6)) {
       const t = Date.now(), r = multiwayEquity(hero, G.board, G.trk.base[opp[0]], G.trk.base[opp[1]]);
       rows.push({ seed, hand: hero.map(PT.cardStr).join(''), board: G.board.map(PT.cardStr).join(''), app: E.eqNow, exact: r.exact, product: r.product, perRunout: r.perRunout, ms: Date.now() - t });
     }
-    const dApp = rows.map(r => r.app - r.exact), dProd = rows.map(r => r.product - r.exact), dRun = rows.map(r => r.perRunout - r.exact);
+    const dApp = rows.map(r => r.app - r.exact), dProd = rows.map(r => r.product - r.exact), dRun = rows.map(r => r.perRunout - r.exact), dAR = rows.map(r => r.app - r.perRunout);
     const abs = xs => xs.map(Math.abs);
-    console.log(`   ${STREET[street]}: ${rows.length} three-way spots (balanced ranges), error in equity points: app mean |Δ| ${pts(meanOf(abs(dApp)))}, max ${pts(maxOf(abs(dApp)))}, mean signed ${pts(meanOf(dApp))}; the same product unpruned mean |Δ| ${pts(meanOf(abs(dProd)))}, max ${pts(maxOf(abs(dProd)))}; per-runout with tie count mean |Δ| ${pts(meanOf(abs(dRun)))}, max ${pts(maxOf(abs(dRun)))}`);
+    console.log(`   ${STREET[street]}: ${rows.length} three-way spots (balanced ranges), error in equity points: app mean |Δ| ${pts(meanOf(abs(dApp)))}, max ${pts(maxOf(abs(dApp)))}, mean signed ${pts(meanOf(dApp))}; the same product unpruned mean |Δ| ${pts(meanOf(abs(dProd)))}, max ${pts(maxOf(abs(dProd)))}; per-runout with tie count mean |Δ| ${pts(meanOf(abs(dRun)))}, max ${pts(maxOf(abs(dRun)))}; the app against the per-runout rule unpruned: mean |Δ| ${pts(meanOf(abs(dAR)))}, max ${pts(maxOf(abs(dAR)))}`);
     const worst = rows.slice().sort((a, b) => Math.abs(b.app - b.exact) - Math.abs(a.app - a.exact)).slice(0, 3);
     for (const r of worst) console.log(`      #${r.seed} ${r.hand} on ${r.board}: app ${pct(r.app)}, exact ${pct(r.exact)}, product ${pct(r.product)}, per-runout ${pct(r.perRunout)} (${r.ms} ms)`);
-    out[STREET[street]] = { spots: rows.length, appMeanAbs: meanOf(abs(dApp)), appMax: maxOf(abs(dApp)), appBias: meanOf(dApp), productMeanAbs: meanOf(abs(dProd)), productMax: maxOf(abs(dProd)), perRunoutMeanAbs: meanOf(abs(dRun)), perRunoutMax: maxOf(abs(dRun)), rows };
+    out[STREET[street]] = { spots: rows.length, appMeanAbs: meanOf(abs(dApp)), appMax: maxOf(abs(dApp)), appBias: meanOf(dApp), productMeanAbs: meanOf(abs(dProd)), productMax: maxOf(abs(dProd)), perRunoutMeanAbs: meanOf(abs(dRun)), perRunoutMax: maxOf(abs(dRun)), appVsRunoutMeanAbs: meanOf(abs(dAR)), appVsRunoutMax: maxOf(abs(dAR)), rows };
   }
+  /* B8: the lookahead computes the per-runout rule itself, from ranges pruned below 0.2% of their top weight and, on
+     the flop, a sample of the runouts; against the same rule unpruned and over every runout it should be off by at
+     most half a point on average */
+  ok(Object.values(out).every(s => s.appVsRunoutMeanAbs <= 0.005), `6 the lookahead's equity follows the per-runout rule: mean |Δ| ${Object.entries(out).map(([k, s]) => k + ' ' + pts(s.appVsRunoutMeanAbs)).join(', ')} points (limit 0.5); against the exact equity ${Object.entries(out).map(([k, s]) => k + ' ' + pts(s.appMeanAbs)).join(', ')}`);
   ok(Object.values(out).every(s => s.spots >= Math.ceil(N_MW / 2)), `6 three-way spots found on every street (${Object.entries(out).map(([k, s]) => k + ' ' + s.spots).join(', ')})`);
   M.multiway = out;
 }
@@ -748,6 +785,10 @@ function riverEq(hero, board, w) {
   for (let k = 0; k < PT.NC; k++) { if (!w[k] || dead[PT.CA[k]] || dead[PT.CB[k]]) continue; const x = PT.eval2b(PT.CA[k], PT.CB[k], board); s += w[k] * (hs > x ? 1 : hs === x ? 0.5 : 0); t += w[k]; }
   return t > 0 ? s / t : NaN;
 }
+/* the turn solve section 8 takes the river's ranges from: the street solver's turn tree, a 75% bet and all-in on the
+   river, 32-bit storage, to 0.2% of the pot (the deep grade's 'full' tree and target until Phase 3), fixed here so the
+   measurement does not move when the app's deep trees do */
+const DRIFT_TREE = { turn: { bets: [0.33, 0.75, 1.5], raises: [2.5], allIn: true, maxRaises: 3 }, river: { bets: [0.75], raises: [], allIn: true, maxRaises: 2 } };
 if (want(8)) {
   console.log('\n== 8 range drift: the range tracker\'s river ranges against the exact turn solve\'s ==');
   if (wasmOn()) {
@@ -757,12 +798,18 @@ if (want(8)) {
     for (const { G, seed } of spots) {
       const h = G.hero, opp = G.streetStart.ip, E0 = PT.evaluate(G, h, {});
       if (E0.method !== 'Street CFR') { console.log(`   #${seed}: graded by ${E0.method}, skipped`); continue; }
-      const sizes = E0.opts.filter(o => o.kind === 'raise').map(o => o.to), DT = PT.WASM_DEEP_TREES[0], DB = PT.DEEP_BUDGET.turn;
+      /* the app's final turn grade at this decision (its default budget, single-threaded here), with the ranges it hands
+         on to the river (E.handoff, game.js offerHandoff); and Street CFR's lines from the quick grade's solve, which the
+         app does not hand on (built here as evaluate.js would, to measure them) */
+      const tD = Date.now(), Ed = PT.evaluate(G, h, { deep: true }), msD = Date.now() - tD;
+      const Dq = PT.streetDecision(G, h, 'base', E0.opts.filter(o => o.kind === 'raise').map(o => o.to), {}), Hq = Dq ? PT.handoffOf(G, h, Dq.spec, PT.streetLines(Dq), 'Street CFR') : null;
+      console.log(`   #${seed}: Street CFR's lines to the river (${Hq ? Hq.lines.length : 'none'}, not handed on); the final grade (${Ed.method === 'Exact turn' ? `Exact turn, ${Ed.cfr.trees} tree, ${(msD / 1000).toFixed(1)} s, hands on ${Ed.handoff ? Ed.handoff.lines.length + ' lines' : 'none'}` : 'no exact turn: ' + (Ed.fail || Ed.deepFail || Ed.method)})`);
+      const sizes = E0.opts.filter(o => o.kind === 'raise').map(o => o.to), DT = DRIFT_TREE;
       const spec = PT.wasmTurnSpec(G, h, 'base', sizes);
       if (!spec) { console.log(`   #${seed}: no exact turn spot, skipped`); continue; }
       spec.tree = Object.assign({}, spec.tree, DT.turn); spec.riverTree = Object.assign({}, DT.river);
-      Object.assign(spec, { maxIter: DB.maxIter, maxMs: 1e9, target: DB.target, checkEvery: 25 });
-      const sol = PT.wasmTurn(spec), start = sol.nodeAt(spec.tree.line), N = sol.N, seatOf = q => q === spec.hp ? h : opp;
+      Object.assign(spec, { maxIter: 3000, maxMs: 1e9, target: 0.002, checkEvery: 25 });
+      const sol = exactTurn(spec), start = sol.nodeAt(spec.tree.line), N = sol.N, seatOf = q => q === spec.hp ? h : opp;
       if (start < 0) { sol.free(); continue; }
       // the lines from the hero's decision to a dealt river card, with how much of each range takes them
       const lines = [];
@@ -806,16 +853,42 @@ if (want(8)) {
         const pot = Et.pot, dEV = Math.max(...a.map((x, i) => Math.abs(x - b[i]))), cost = b[bi(b)] - b[bi(a)];
         const r = { seed, line: name, lineProb: L.p, board: board.map(PT.cardStr).join(''), hand: hero.map(PT.cardStr).join(''), tvHero, tvOpp, eqTracker: eqTr, eqExact: eqEx,
           opts: Et.opts.map(optName), evTracker: a, evExact: b, dEV, dEVpot: dEV * BB / pot, sameBest: bi(a) === bi(b) || cost < 1e-9, costPot: cost * BB / pot };
+        /* the same river from Street CFR's lines (measured, not handed on) and from the ranges the app hands on (B9): the
+           exact turn's when its lines include this one, else the trackers' */
+        const drift = (...Hs) => {
+          const Gv = structuredClone(G); Gv.fixedBoard[4] = rc; // the same river card as above (it is drawn as the turn ends)
+          for (const H of Hs) if (H) PT.offerHandoff(Gv, H);
+          for (const { q, a } of L.path) PT.act(Gv, seatOf(q), a.kind === 'bet' ? 'raise' : a.kind, a.to || 0);
+          const RV = Gv.riverStart; if (!RV || Gv.board[4] !== rc) return null;
+          const Ev = PT.evaluate(Gv, h, { deep: true, budget: { maxMs: 1e9, lockMs: 1e9 } });
+          if (Ev.method !== 'River CFR' || Ev.opts.length !== Ex.opts.length) return null;
+          const av = ev(Ev), dv = Math.max(...av.map((x, i) => Math.abs(x - b[i]))), cv = b[bi(b)] - b[bi(av)];
+          return { from: RV.handoff ? RV.handoff.from : 'trackers', tvHero: rangeTV(RV.base[0], exHero, deadB), tvOpp: rangeTV(RV.base[1], exOpp, deadH), eq: riverEq(hero, board, RV.base[1]),
+            evs: av, dEVpot: dv * BB / Ev.pot, sameBest: bi(av) === bi(b) || cv < 1e-9, costPot: cv * BB / Ev.pot };
+        };
+        r.quick = drift(Hq); r.final = drift(Ed.handoff);
         rows.push(r);
         console.log(`   #${seed} ${r.board} ${r.hand}, line ${name} (${pct(L.p)} of both ranges): total variation hero ${f3(tvHero)}, opponent ${f3(tvOpp)}; equity ${pct(eqTr)} tracker / ${pct(eqEx)} exact; river grade ${r.opts.map((o, i) => `${o} ${f2(a[i])}/${f2(b[i])}`).join('  ')} bb, best ${r.opts[bi(a)]}/${r.opts[bi(b)]}, cost ${pct(r.costPot)} pot [${lap()}]`);
+        for (const [k, v] of [["Street CFR's lines", r.quick], ['the final handoff', r.final]]) if (v) console.log(`      from ${k} (${v.from}): total variation hero ${f3(v.tvHero)}, opponent ${f3(v.tvOpp)}; equity ${pct(v.eq)}; river grade ${r.opts.map((o, i) => `${o} ${f2(v.evs[i])}`).join('  ')} bb, off by ${pct(v.dEVpot)} of the pot, cost ${pct(v.costPot)}`);
       }
       sol.free();
     }
     console.log(`   ${rows.length} river starts: total variation between the tracker's range and the solve's, median hero ${f3(median(rows.map(r => r.tvHero)))} (max ${f3(maxOf(rows.map(r => r.tvHero)))}), opponent ${f3(median(rows.map(r => r.tvOpp)))} (max ${f3(maxOf(rows.map(r => r.tvOpp)))})`);
     console.log(`   the hero's river equity, tracker against solve: median |Δ| ${pts(median(rows.map(r => Math.abs(r.eqTracker - r.eqExact))))} points, max ${pts(maxOf(rows.map(r => Math.abs(r.eqTracker - r.eqExact))))}`);
     console.log(`   the final river grade from the tracker's ranges against the same from the solve's: option EVs off by median ${pct(median(rows.map(r => r.dEVpot)))} of the pot (max ${pct(maxOf(rows.map(r => r.dEVpot)))}); same best option in ${rows.filter(r => r.sameBest).length}/${rows.length}; the tracker-based best costs ${pct(meanOf(rows.map(r => r.costPot)))} of the pot on average, at most ${pct(maxOf(rows.map(r => r.costPot)))}`);
+    const src = { trackers: rows.map(r => ({ tvHero: r.tvHero, tvOpp: r.tvOpp, eq: r.eqTracker, dEVpot: r.dEVpot, sameBest: r.sameBest, costPot: r.costPot, from: 'trackers' })), quick: rows.map(r => r.quick).filter(Boolean), final: rows.map(r => r.final).filter(Boolean) };
+    const sum = {};
+    for (const [k, xs] of Object.entries(src)) {
+      sum[k] = { n: xs.length, tvHero: median(xs.map(v => v.tvHero)), tvOpp: median(xs.map(v => v.tvOpp)), eqOff: median(rows.map((r, i) => k === 'trackers' ? Math.abs(r.eqTracker - r.eqExact) : r[k] ? Math.abs(r[k].eq - r.eqExact) : null).filter(x => x != null)),
+        dEVpot: median(xs.map(v => v.dEVpot)), dEVmax: maxOf(xs.map(v => v.dEVpot)), same: xs.filter(v => v.sameBest).length, cost: meanOf(xs.map(v => v.costPot)), costMax: maxOf(xs.map(v => v.costPot)),
+        from: xs.reduce((o, v) => (o[v.from] = (o[v.from] || 0) + 1, o), {}) };
+      console.log(`   river ranges from ${k === 'trackers' ? 'the trackers alone' : k === 'quick' ? "Street CFR's lines (not handed on)" : 'the final handoff'} (${Object.entries(sum[k].from).map(([f, n]) => `${n} from ${f}`).join(', ')}): total variation median hero ${f3(sum[k].tvHero)}, opponent ${f3(sum[k].tvOpp)}; equity off by median ${pts(sum[k].eqOff)} points; river grade EVs off by median ${pct(sum[k].dEVpot)} of the pot (max ${pct(sum[k].dEVmax)}); same best option ${sum[k].same}/${sum[k].n}; its best costs ${pct(sum[k].cost)} on average, at most ${pct(sum[k].costMax)}`);
+    }
     ok(rows.length >= Math.ceil(N_DRIFT / 2), `8 river starts compared: ${rows.length} (from ${spots.length} turn spots)`);
-    M.rangeDrift = rows;
+    // B9's aim: the final river grade's ranges come from the solves, and its EVs drift at most half as much as from the trackers
+    ok(sum.final.n === rows.length && sum.final.dEVpot <= 0.5 * sum.trackers.dEVpot,
+      `8 the final river grade from the handed-on ranges: EVs off by median ${pct(sum.final.dEVpot)} of the pot against ${pct(sum.trackers.dEVpot)} from the trackers alone (want at most half)`);
+    M.rangeDrift = rows; M.rangeDriftSummary = sum;
   }
 }
 
@@ -847,20 +920,27 @@ const FLOP_REF_TARGET = 0.002, FLOP_REF_ITERS = 2000, FLOP_REF_KEEP = 0.004, FLO
 // in another order, which changes nothing: only ranks matter to a hand's strength)
 const pfIndex = (a, b) => { const c1 = Math.min(a, b), c2 = Math.max(a, b); return c1 * (101 - c1) / 2 + c2 - 1; };
 /* one run of the tool: o = { board, pot, stack, tree, line, options, target, iters, compress, ranges: [OOP, IP] as
-   1326 weights in postflop-solver's order }; the result in chips, its exploitability as a fraction of the pot */
-let flopRefRun = 0;
+   1326 weights in postflop-solver's order }; the result in chips, its exploitability as a fraction of the pot.
+   A successful run is filed in the reference cache under its whole input file (the thread count aside), and the
+   tool's binary is its build */
+let flopRefRun = 0, FLOP_REF_BUILD = null;
 function runFlopRef(o) {
-  const T = o.tree, file = path.join(require('os').tmpdir(), `flop_ref_${process.pid}_${flopRefRun++}.txt`);
-  fs.writeFileSync(file, [
+  const T = o.tree, input = [
     ['board', o.board.join(' ')], ['pot', o.pot], ['stack', o.stack],
     ['flop_bet', T.flop[0]], ['flop_raise', T.flop[1]], ['turn_bet', T.turn[0]], ['turn_raise', T.turn[1]], ['river_bet', T.river[0]], ['river_raise', T.river[1]],
     ['allin', T.allin], ['line', o.line.join(' ')], ['options', [...new Set(o.options)].join(' ')],
-    ['target', o.target], ['max_iter', o.iters], ['compress', o.compress == null ? 2 : o.compress], ['threads', o.threads || require('os').cpus().length], ['max_bytes', o.maxBytes || FLOP_REF_MAX_BYTES], ['force', o.force ? 1 : 0],
+    ['target', o.target], ['max_iter', o.iters], ['compress', o.compress == null ? 2 : o.compress], ['max_bytes', o.maxBytes || FLOP_REF_MAX_BYTES], ['force', o.force ? 1 : 0],
     ['range_oop', Array.from(o.ranges[0], x => +x.toPrecision(7)).join(' ')], ['range_ip', Array.from(o.ranges[1], x => +x.toPrecision(7)).join(' ')]
-  ].map(([k, v]) => k + '\t' + v).join('\n') + '\n');
-  const r = require('child_process').spawnSync(FLOP_REF, [file], { encoding: 'utf8', maxBuffer: 1 << 26 });
-  fs.unlinkSync(file);
-  const out = { hands: new Map() };
+  ].map(([k, v]) => k + '\t' + v).join('\n') + '\n';
+  const run = REF.memo('flop', { v: REF_CACHE_VERSION, input }, () => {
+    const file = path.join(require('os').tmpdir(), `flop_ref_${process.pid}_${flopRefRun++}.txt`);
+    fs.writeFileSync(file, input + 'threads\t' + (o.threads || require('os').cpus().length) + '\n');
+    const p = require('child_process').spawnSync(FLOP_REF, [file], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    fs.unlinkSync(file);
+    return { stdout: p.stdout || '', status: p.status, err: String(p.stderr || p.error && p.error.message || '') };
+  }, { build: FLOP_REF_BUILD || (FLOP_REF_BUILD = fileHash(FLOP_REF)), keep: v => v.status === 0 });
+  const r = { stdout: run.value.stdout, status: run.value.status, stderr: run.value.err };
+  const out = { hands: new Map(), cached: run.cached };
   for (const ln of (r.stdout || '').split('\n')) {
     const f = ln.trim().split(' '); if (!f[0]) continue;
     if (f[0] === 'memory') { out.mem32 = +f[1]; out.mem16 = +f[2]; }
@@ -921,7 +1001,7 @@ function flopRefSolve(G, h, opts, tree, more) {
     const why = check(sub);
     if (why) { out.fail = 're-rooted solve: ' + why; return out; }
     out.street = { hands: out.hands, at: out.at, acts: out.acts, iters: out.iters, expl: out.expl, ms: out.ms };
-    Object.assign(out, { hands: sub.hands, at: sub.at, acts: sub.acts, reroot: { iters: sub.iters, expl: sub.expl, ms: sub.ms, mem32: sub.mem32, mem16: sub.mem16, compressed: sub.compressed } });
+    Object.assign(out, { hands: sub.hands, at: sub.at, acts: sub.acts, reroot: { iters: sub.iters, expl: sub.expl, ms: sub.ms, mem32: sub.mem32, mem16: sub.mem16, compressed: sub.compressed, cached: sub.cached } });
   }
   return out;
 }
@@ -1029,13 +1109,13 @@ if (want(9)) {
       }
       restoreHand(G, h, hand0);
       const s = { seed, kind, facing, board: G.board.map(PT.cardStr).join(''), tableSize: G.n, line: ref.line.join(' ') || 'first to act', lineShare: ref.share, options: ref.codes.join(' '), P0: ref.P0, eff: ref.eff,
-        iters: ref.iters, refExpl: ref.expl, refMs: ref.ms, reroot: ref.reroot ? { iters: ref.reroot.iters, expl: ref.reroot.expl, ms: ref.reroot.ms, memoryMB: Math.round((ref.reroot.compressed ? ref.reroot.mem16 : ref.reroot.mem32) / 1048576) } : null, memoryMB: Math.round((ref.compressed ? ref.mem16 : ref.mem32) / 1048576), compressed: ref.compressed, mem32MB: Math.round(ref.mem32 / 1048576), mem16MB: Math.round(ref.mem16 / 1048576), hands: rowsOut };
+        iters: ref.iters, refExpl: ref.expl, refMs: ref.ms, refCached: ref.cached, reroot: ref.reroot ? { iters: ref.reroot.iters, expl: ref.reroot.expl, ms: ref.reroot.ms, cached: ref.reroot.cached, memoryMB: Math.round((ref.reroot.compressed ? ref.reroot.mem16 : ref.reroot.mem32) / 1048576) } : null, memoryMB: Math.round((ref.compressed ? ref.mem16 : ref.mem32) / 1048576), compressed: ref.compressed, mem32MB: Math.round(ref.mem32 / 1048576), mem16MB: Math.round(ref.mem16 / 1048576), hands: rowsOut };
       spotsOut.push(s);
       // what each tree would need for this spot, measured without solving
       s.memByTreeMB = {};
       for (const [n, T] of Object.entries(FLOP_REF_TREES)) { const r = flopRefSolve(G, h, E0.opts, T, { maxBytes: 1, threads: 1, iters: 1 }); s.memByTreeMB[n] = [Math.round(r.mem32 / 1048576), Math.round(r.mem16 / 1048576)]; }
       const wA = rowsOut.reduce((m, r) => Math.max(m, r.dEVapp), 0), wC = rowsOut.reduce((m, r) => Math.max(m, r.dEVconv), 0), nRe = rowsOut.filter(r => r.rerootApp || r.rerootConv).length;
-      console.log(`   #${seed} ${s.board} ${G.n}-handed, pot ${f2(s.P0 / BB)}bb, stacks behind ${f2(s.eff / BB)}bb, line: ${s.line} (${pct(s.lineShare)} of the opponent's range takes it in the exact solve), options ${s.options}: exact ${s.iters} iterations, ${pct(s.refExpl)} pot, ${(s.refMs / 1000).toFixed(1)} s${s.reroot ? ` (re-rooted at the decision: ${s.reroot.iters} iterations, ${pct(s.reroot.expl)} pot, ${(s.reroot.ms / 1000).toFixed(1)} s, ${s.reroot.memoryMB} MB)` : ''}, ${s.memoryMB} MB${s.compressed ? ' (16-bit)' : ''} (32-bit ${s.mem32MB} MB, 16-bit ${s.mem16MB} MB; each tree, 32-bit/16-bit: ${Object.entries(s.memByTreeMB).map(([n, m]) => `${n} ${(m[0] / 1024).toFixed(1)}/${(m[1] / 1024).toFixed(1)} GB`).join(', ')}); Street CFR reports ${pct(median(streetExpl))} pot (converged ${pct(median(convExpl))}); ${rowsOut.length} hands${unreached ? ` (${unreached} drawn that never reach the decision in the exact solve, left out)` : ''}: worst option EV ${f3(wA)}bb (converged ${f3(wC)}bb)${nRe ? `; Street CFR re-rooted for ${nRe} hands` : ''} [${lap()}]`);
+      console.log(`   #${seed} ${s.board} ${G.n}-handed, pot ${f2(s.P0 / BB)}bb, stacks behind ${f2(s.eff / BB)}bb, line: ${s.line} (${pct(s.lineShare)} of the opponent's range takes it in the exact solve), options ${s.options}: exact ${s.iters} iterations, ${pct(s.refExpl)} pot, ${(s.refMs / 1000).toFixed(1)} s${s.refCached ? ', cached' : ''}${s.reroot ? ` (re-rooted at the decision: ${s.reroot.iters} iterations, ${pct(s.reroot.expl)} pot, ${(s.reroot.ms / 1000).toFixed(1)} s, ${s.reroot.memoryMB} MB${cachedTag(s.reroot)})` : ''}, ${s.memoryMB} MB${s.compressed ? ' (16-bit)' : ''} (32-bit ${s.mem32MB} MB, 16-bit ${s.mem16MB} MB; each tree, 32-bit/16-bit: ${Object.entries(s.memByTreeMB).map(([n, m]) => `${n} ${(m[0] / 1024).toFixed(1)}/${(m[1] / 1024).toFixed(1)} GB`).join(', ')}); Street CFR reports ${pct(median(streetExpl))} pot (converged ${pct(median(convExpl))}); ${rowsOut.length} hands${unreached ? ` (${unreached} drawn that never reach the decision in the exact solve, left out)` : ''}: worst option EV ${f3(wA)}bb (converged ${f3(wC)}bb)${nRe ? `; Street CFR re-rooted for ${nRe} hands` : ''} [${lap()}]`);
       console.log(`      hand   option app/converged/exact EV (bb)${s.reroot ? ' [the whole-flop solve\'s value]' : ''} ...   best option app/converged/exact, what the app's best costs in the exact solve`);
       for (const r of rowsOut) console.log(`      ${r.hand}${r.hero ? '*' : ' '} ${r.opts.map((o, i) => `${o} ${f2(r.app[i])}/${f2(r.conv[i])}/${f2(r.ref[i])}${r.refStreet ? ` [${f2(r.refStreet[i])}]` : ''}`).join('  ')}   best ${r.opts[r.app.indexOf(Math.max(...r.app))]}/${r.opts[r.conv.indexOf(Math.max(...r.conv))]}/${r.opts[r.ref.indexOf(Math.max(...r.ref))]}, cost ${pct(r.lossApp)}`);
       /* the reference's own dependence on its tree: the same spot on the medium tree, for the same hands, compared like
@@ -1078,6 +1158,7 @@ if (want(9)) {
   }
 }
 
+if (REF.stats.hit + REF.stats.miss) { console.log('\n' + REF.report()); M.refCache = { dir: path.relative(ROOT, CACHE_DIR), read: !NO_CACHE && !REFRESH, write: !NO_CACHE, stats: REF.stats }; }
 console.log(`\n${pass} passed, ${fail} failed (${lap()})`);
 for (const f of failed) console.log('  FAIL ' + f);
 if (jsonOut) fs.writeFileSync(jsonOut, JSON.stringify({ pass, fail, failed, measurements: M }, null, 1));

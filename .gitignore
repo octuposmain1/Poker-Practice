@@ -5,3 +5,5 @@ tools/flop_ref/target/
 *.log
 .DS_Store
 .claude/
+tests/.refcache/
+.claude/settings.local.json

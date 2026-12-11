@@ -1,7 +1,7 @@
 /* Preflop calibration harness: measures the six target invariants and the bots' response rates.
    Usage: node calib.js <project dir> [json overrides for PT.RC / PT.PF] [sections, comma list] */
 const dir = process.argv[2];
-['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session'].forEach(f => require(dir + '/js/' + f + '.js'));
+['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session'].forEach(f => require(dir + '/js/' + f + '.js'));
 const PT = globalThis.PT, BB = 100;
 const ov = process.argv[3] && process.argv[3] !== '-' ? JSON.parse(process.argv[3]) : {};
 if (ov.RC) Object.assign(PT.RC, ov.RC);

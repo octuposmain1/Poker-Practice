@@ -1,4 +1,4 @@
-const d=process.argv[2]; ['core','eqdata','strategy','game','river_cfr','street_cfr','cfvn_leaf','pushfold_cfr','preflop_data','evaluate','session'].forEach(f=>require(d+'/js/'+f+'.js')); const PT=globalThis.PT;
+const d=process.argv[2]; ['core','eqdata','strategy','game','river_cfr','street_cfr','cfvn_leaf','pushfold_cfr','preflop_data','evaluate','table_br','session'].forEach(f=>require(d+'/js/'+f+'.js')); const PT=globalThis.PT;
 const N=+process.argv[3]||300; PT.seed(+process.argv[4]||7);
 const times=[[],[],[],[]], errs={}; let hands=0, decisions=0, bad=0, showdowns=0; const sits={};
 const lossBy={}; const tables={};

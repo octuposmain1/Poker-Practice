@@ -383,6 +383,18 @@ function streetDecision(G, h, asm, sizes, opt) {
   return { spec, sol, node, v, rerooted, share, toBB, lockSol, lv, ms: now() - t0, pre: spec.pre };
 }
 
-Object.assign(PT, { streetSpec, streetDecision, streetLeaf, STREET_BUDGET, STREET_RHO, streetPrecompute: precomputed, streetBucketize: bucketize,
+/* The decision's lines to the end of the flop or turn (PT.solveLines), per combo: the solve plays buckets, so a combo's
+   reach is its weight in the range the solve started from times the share of its bucket that takes the line. */
+function streetLines(D) {
+  const sp = D.spec, pre = sp.pre, BO = pre.BO;
+  const toCombo = (q, r) => {
+    const B = q === 0 ? pre.O : pre.I, off = q === 0 ? 0 : BO, w = sp.w[q], o = new Float32Array(PT.NC);
+    for (const k of B.list) { const b = B.bk[k]; if (b >= 0 && w[off + b] > 0) o[k] = B.w[k] * r[off + b] / w[off + b]; }
+    return o;
+  };
+  return PT.solveLines(D.sol, D.node, sp.seats, sp.w, nd => nd.type === 2 && Math.max(nd.c0, nd.c1) < sp.eff, toCombo, PT.REROOT_SHARE);
+}
+
+Object.assign(PT, { streetLines, streetSpec, streetDecision, streetLeaf, STREET_BUDGET, STREET_RHO, streetPrecompute: precomputed, streetBucketize: bucketize,
   streetCache: { clear: () => PRE.clear(), size: () => PRE.size, keys: () => [...PRE.keys()], delete: k => PRE.delete(k) } });
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -68,7 +68,7 @@ function setupSpot(o) {
     const isHero = i === pick.h;
     seats.push({ name: isHero ? 'You' : names[i], type: isHero ? 'hero' : randType(o.villainType), stack: Math.round(stacks[i] * BB) });
   }
-  const cfg = { format: o.format, stage: o.stage, ante, prizes, script, heroCards: o.heroCards || null, board: o.board || null };
+  const cfg = { format: o.format, stage: o.stage, ante, prizes, script, heroCards: o.heroCards || null, board: o.board || null, rake: o.format === 'cash' ? o.rake || null : null };
   const Gm = PT.createHand(cfg, seats);
   Gm.meta = { sit, sitLabel: PT.SIT.find(s => s.id === sit).label, pick, mode: o.mode, opts: o };
   return Gm;
@@ -92,7 +92,7 @@ function setupNatural(T) {
     if (s.type === 'hero' && o.heroStack) stack = o.heroStack;
     seats.push({ name: s.name, type: s.type, stack: Math.round(stack * BB), seat: (first + k) % n });
   }
-  const cfg = { format: o.format, stage: o.stage, ante, prizes, script: null, heroCards: o.heroCards || null, board: o.board || null };
+  const cfg = { format: o.format, stage: o.stage, ante, prizes, script: null, heroCards: o.heroCards || null, board: o.board || null, rake: o.format === 'cash' ? o.rake || null : null };
   const Gm = PT.createHand(cfg, seats);
   Gm.meta = { sit: null, sitLabel: 'Natural deal', mode: 'natural', opts: o };
   return Gm;

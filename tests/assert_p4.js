@@ -1,6 +1,6 @@
 // Stage 2 Node checks: cash evGraph plumbing; sng/mtt have none; graph/evGraph stay aligned.
 const d = process.argv[2];
-['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs'].forEach(f => require(d + '/js/' + f + '.js'));
+['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs'].forEach(f => require(d + '/js/' + f + '.js'));
 const PT = globalThis.PT; PT.initStrategy(); PT.seed(5);
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('PASS', m); } else { fail++; console.log('FAIL', m); } };

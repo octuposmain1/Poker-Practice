@@ -15,7 +15,7 @@ const args = process.argv.slice(2), jsonAt = args.indexOf('--json'), jsonOut = j
 const SECT = args[0] && args[0] !== 'all' ? new Set(args[0].split(',')) : null;
 const want = k => !SECT || SECT.has(String(k));
 const JS = path.join(__dirname, '..', 'public', 'js');
-const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs'];
+const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs'];
 for (const f of MODS) require(path.join(JS, f + '.js'));
 const PT = globalThis.PT; PT.initStrategy();
 const BB = 100, C = s => PT.parseCards(s), pc = x => (100 * x).toFixed(1) + '%', pc2 = x => (100 * x).toFixed(2) + '%', f2 = x => (x >= 0 ? '+' : '') + x.toFixed(2);

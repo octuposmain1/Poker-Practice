@@ -14,7 +14,7 @@ async function ptBench(opt) {
   const base = location.origin + '/';
   const body = `
 const BASE = ${JSON.stringify(base)};
-importScripts(...['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'wasm_solver'].map(f => BASE + 'js/' + f + '.js'));
+importScripts(...['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'wasm_solver'].map(f => BASE + 'js/' + f + '.js'));
 PT.initStrategy();
 /* the tests' spot generator (tests/lib/spots.js): the hero calls or checks until the street asked for */
 function botStep(G) {
