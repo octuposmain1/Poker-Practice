@@ -54,11 +54,17 @@ cargo test --release
 
 ## Known limits
 
-- Unraked heads-up 40bb, the button still plays about 96% of hands (fold 4%). With a 5% / 3bb rake it folds 16%. Real
-  unraked heads-up solutions fold roughly 12–20%, so weak hands still realize too much equity in position. Per-flop
-  strategies and finer buckets (16/16/20) did not change this; the likely fixes are more postflop bet sizes and
-  buckets that see the opponent's range.
+- The out-of-position defender realizes too little after the flop. 6-max CO 100bb with a 5% / 3bb rake: the big blind
+  defends about 21% against the 2.5bb open (real solutions: roughly 38–48%); unraked heads-up 40bb the button still
+  plays about 96%. Phase 4C-2 traced it to turn and river play in the bucket abstraction: the same spot defends 91%
+  with no postflop betting, 36% with betting on the flop only, 23% with flop and turn, 20–22% with every street.
+  Payoffs are exact (a checked-down leaf pays each hand its equity), and none of these moved it: more bet sizes,
+  finer buckets (32/32/20, or 60 river buckets), no raises, no postflop all-in, 40bb stacks, 2000 iterations, 4
+  runouts per flop, regrets weighted by own reach (now the default; `--range-blind` turns it off), or turn
+  strategies keyed by the turn card. Tournament charts with the big-blind ante are less affected (6-max CO 40bb
+  `mtt+ante`: the big blind defends about 61%).
 - The in-sample exploitability (the `--check` figure) is mostly the best response fitting the noise of its sample
   runouts, so it flattens. The held-out figure, fitted on half the runouts and scored on the other half, shows the
   trend. `--full-br` is the abstraction's total error.
-- 6-max pots are two-player only (ADR-002): no cold-call or squeeze lines.
+- 6-max and 9-max pots are two-player only (ADR-002): no cold-call or squeeze lines. At 9-max that leaves out most
+  real multiway pots, so those charts are the two-player approximation.
