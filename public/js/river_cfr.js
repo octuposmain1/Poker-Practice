@@ -440,7 +440,8 @@ function riverSpec(G, h, asm, sizes, reroot, withAct) {
 /* The money side of a heads-up decision on the current street, from the snapshot S taken as the street began
    ({ oop, ip, stacks, pot }): the pot and effective stack at the start, the street's actions so far (sizes capped at
    the effective stack), or with reroot the state at the decision itself; and for ICM (prizes, more than two players)
-   the payoff function. Shared by the river and street solvers. */
+   the payoff function, and for a raked cash game (G.rake) one that takes the rake from the winner. Shared by the river
+   and street solvers. */
 function spotMoney(G, h, S, reroot) {
   const seats = [S.oop, S.ip], hp = seats.indexOf(h), vp = 1 - hp;
   if (hp < 0 || G.players[seats[vp]].folded) return null;
@@ -485,6 +486,18 @@ function spotMoney(G, h, S, reroot) {
     });
     M.pay = (c0, c1, oc) => { const e = icmAt(vec(c0, c1, oc)); return [0, 1].map(j => (e[seats[j]] - refs[j].e0) / refs[j].m); };
     M.icm = { refs, vec, icmAt, prizes: G.prizes, total: G.prizes.reduce((s, x) => s + x, 0) };
+  } else if (G.rake) {
+    /* Rake (cash games, G.rake; a flop has been dealt, so every pot here is raked): the pot the winner takes, P0 and
+       what both called (2 min(c0, c1); the rest of a bet goes back), loses rakeOf of itself. Values are chips relative
+       to the street's start, as without rake. */
+    const R = G.rake;
+    M.rake = R;
+    M.pay = (c0, c1, oc) => {
+      const m = Math.min(c0, c1), r = PT.rakeOf(R, P0 + 2 * m);
+      if (oc === 'f0' || oc === 'w1') return [-m, P0 + m - r];
+      if (oc === 'f1' || oc === 'w0') return [P0 + m - r, -m];
+      return [(P0 - r) / 2, (P0 - r) / 2];
+    };
   }
   return M;
 }
@@ -564,5 +577,27 @@ function toBBOne(spec, G, h, x, ch, c) {
   return (eq - eF) / Math.max(m, 1e-12) / BB;
 }
 
-Object.assign(PT, { REROOT_SHARE, PROVISIONAL_SHARE, riverSolve, riverTree: buildTree, riverSpec, riverDecision, riverStyleLock: styleLock, cfrSpotMoney: spotMoney, cfrToBB: toBBOne });
+/* The lines of a heads-up solve from node to the end of its street, for the next street's balanced ranges (game.js
+   applyHandoff). ends(nd): true at a node that ends the street with chips behind on both sides (the next street is
+   played). Each line: path (the actions from node, as the game records them: seat i, kind with bets as 'raise', to),
+   m (the share of each player's starting weight w that takes it, from the solve's average strategies) and r (both
+   players' reach there per combo: toCombo(q, reach over the solve's hands) → Float32Array(NC)). Lines that less than
+   minShare of either range takes are left out: their reach is the least converged part of the solve. */
+function solveLines(sol, node, seats, w, ends, toCombo, minShare) {
+  const lines = [], mass = w.map(x => { let s = 0; for (let i = 0; i < x.length; i++) s += x[i]; return s; });
+  (function walk(id, path) {
+    const nd = sol.tree[id];
+    if (!nd) return;
+    if (ends(nd)) {
+      const r = sol.reachAt(id), m = [0, 1].map(q => { let s = 0; for (let i = 0; i < r[q].length; i++) s += r[q][i]; return mass[q] > 0 ? s / mass[q] : 0; });
+      if (m[0] > minShare && m[1] > minShare) lines.push({ path, m, r: [toCombo(0, r[0]), toCombo(1, r[1])] });
+      return;
+    }
+    if (nd.type !== 0) return;
+    nd.acts.forEach((a, j) => walk(nd.kids[j], path.concat([{ i: seats[nd.p], kind: a.kind === 'bet' ? 'raise' : a.kind, to: a.to || 0 }])));
+  })(node, []);
+  return lines;
+}
+
+Object.assign(PT, { solveLines, REROOT_SHARE, PROVISIONAL_SHARE, riverSolve, riverTree: buildTree, riverSpec, riverDecision, riverStyleLock: styleLock, cfrSpotMoney: spotMoney, cfrToBB: toBBOne });
 })(typeof window !== 'undefined' ? window : globalThis);

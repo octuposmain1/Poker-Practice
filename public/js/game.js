@@ -18,6 +18,15 @@ const btnIdx = n => n === 2 ? 0 : n - 3;
 function postOrder(n) { if (n === 2) return [1, 0]; const o = [n - 2, n - 1]; for (let i = 0; i < n - 2; i++) o.push(i); return o; }
 function postRank(G, i) { return G.postOrd.indexOf(i); }
 function potOf(G) { let s = G.deadAnte; for (const p of G.players) s += p.total; return s; }
+/* Rake (cash games): R = { pct (share of the pot), cap (chips) }, from createHand's cfg.rake ({ pct, cap in big
+   blinds }). It is taken from a pot that saw a flop ("no flop, no drop"), on what was called (an uncalled bet goes back
+   first). Tournaments take none. → chips, not rounded (settle rounds down to a chip) */
+function rakeOf(R, pot) { return R && pot > 0 ? Math.min(R.cap, R.pct * pot) : 0; }
+function rakeFor(cfg, prizes) {
+  const r = cfg && cfg.rake;
+  if (prizes || !r || !(r.pct > 0) || r.cap === 0) return null;
+  return { pct: Math.min(1, +r.pct), cap: r.cap == null || !(r.cap >= 0) ? Infinity : r.cap * BB };
+}
 /* The pot as player i can win it: every contribution capped at i's own most it can put in (total + stack). Chips
    beyond that are a side pot i can't win, or the uncalled part of a bet bigger than i's stack, which goes back. */
 function effPot(G, i) {
@@ -45,7 +54,7 @@ function createHand(cfg, seats) {
     base: G.players.map(() => new Float32Array(169).fill(1)),
     act: G.players.map(p => p.isHero || p.type === 'reg' ? null : new Float32Array(169).fill(1))
   };
-  G.prizes = cfg.prizes || null; G.bfC = new Map();
+  G.prizes = cfg.prizes || null; G.bfC = new Map(); G.rake = rakeFor(cfg, G.prizes);
   if (G.prizes) {
     const st = G.players.map(p => p.start);
     G.bf = G.players.map((_, i) => G.players.map((__, j) => i === j ? 1 : PT.bubbleFactor(st, G.prizes, i, j)));
@@ -192,6 +201,9 @@ function nextStreet(G) {
     };
     if (G.street === 3) G.riverStart = G.streetStart;
   }
+  // a heads-up solve of the street that just ended gives the new street's balanced ranges (applyHandoff): the best
+  // one offered whose lines include the one the hand took
+  if (G.handoffs) { for (const H of G.handoffs) if (applyHandoff(G, H)) break; G.handoffs = null; }
   if (canAct.length <= 1 && live.length > 1) {
     // everyone all-in (or one player left with chips): run it out
     if (!G.dealt) dealHoles(G);
@@ -203,21 +215,37 @@ function nextStreet(G) {
 }
 
 /* ---------- Settlement ---------- */
-function settle(G, showdown) {
-  if (!G.dealt) dealHoles(G);
-  const ps = G.players, contrib = ps.map(p => p.total);
+/* What each player wins from the hand as it stands (pure: G is not changed): the pots by contribution level, the rake,
+   and the chips each player gets back. showdown: scores per live player (PT.eval2b, higher wins), or null when one
+   player is left. settle pays it out; the vs. Table best response (table_br.js) reads it for made-up showdowns. */
+function payout(G, scores) {
+  const showdown = !!scores, ps = G.players, contrib = ps.map(p => p.total);
   const levels = [...new Set(contrib.filter(x => x > 0))].sort((a, b) => a - b);
   let prev = 0; const pots = [];
   for (const L of levels) {
-    let amt = 0; const elig = [];
-    for (let j = 0; j < ps.length; j++) { amt += Math.min(contrib[j], L) - Math.min(contrib[j], prev); if (!ps[j].folded && contrib[j] >= L) elig.push(j); }
-    if (!pots.length) amt += G.deadAnte;
-    if (elig.length) pots.push({ amt, elig }); else if (pots.length) pots[pots.length - 1].amt += amt;
+    let amt = 0, nc = 0; const elig = [];
+    for (let j = 0; j < ps.length; j++) {
+      const x = Math.min(contrib[j], L) - Math.min(contrib[j], prev);
+      amt += x; if (x > 0) nc++;
+      if (!ps[j].folded && contrib[j] >= L) elig.push(j);
+    }
+    if (!pots.length && G.deadAnte > 0) { amt += G.deadAnte; nc++; }
+    // nc: who put chips in this pot (the dead ante counts as one); a pot of one player's chips is an uncalled bet
+    if (elig.length) pots.push({ amt, elig, nc }); else if (pots.length) { pots[pots.length - 1].amt += amt; pots[pots.length - 1].nc += nc; }
     prev = L;
   }
+  // rake (G.rake, cash games): only once a flop is dealt, on the pots more than one player paid into, rounded down to a
+  // chip; each such pot gives its share
+  let rake = 0;
+  if (G.rake && G.board.length >= 3) {
+    const raked = pots.filter(p => p.nc > 1), base = raked.reduce((t, p) => t + p.amt, 0);
+    rake = Math.floor(rakeOf(G.rake, base));
+    let left = rake;
+    for (const p of raked) { p.rake = Math.floor(rake * p.amt / base); left -= p.rake; }
+    if (raked.length) raked[0].rake += left;
+    for (const p of raked) p.amt -= p.rake;
+  }
   const live = ps.filter(p => !p.folded);
-  const scores = {};
-  if (showdown) for (const p of live) { scores[p.i] = PT.eval2b(p.hand[0], p.hand[1], G.board); p.shown = true; }
   const won = ps.map(() => 0);
   for (const pot of pots) {
     let winners;
@@ -230,8 +258,15 @@ function settle(G, showdown) {
     for (const w of winners) { won[w] += share + (rem > 0 ? 1 : 0); rem--; }
     pot.winners = winners;
   }
+  return { pots, won, rake };
+}
+function settle(G, showdown) {
+  if (!G.dealt) dealHoles(G);
+  const ps = G.players, scores = {};
+  if (showdown) for (const p of ps) if (!p.folded) { scores[p.i] = PT.eval2b(p.hand[0], p.hand[1], G.board); p.shown = true; }
+  const { pots, won, rake } = payout(G, showdown ? scores : null);
   for (const p of ps) p.stack += won[p.i];
-  G.results = { pots, won, showdown, scores, net: ps.map(p => p.stack - p.start) };
+  G.results = { pots, won, showdown, scores, net: ps.map(p => p.stack - p.start), rake };
   G.over = true; G.toAct = -1;
 }
 
@@ -398,13 +433,15 @@ function enoughAir(G, i, w, val, asm, to, tauMax) {
   for (let k = 0; k < 10; k++) { const m = (lo + hi) / 2; if (foldAll(Math.exp(m)) > fStar) lo = m; else hi = m; }
   return Math.exp(hi);
 }
-function trackOne(G, i, kind, w, asm, to) {
+/* hint: player i's policy under asm from this state and range w (policyFor without a size), when the caller has it
+   already (table_br.js): used for a check or call, and for a raise to the size it bets. */
+function trackOne(G, i, kind, w, asm, to, hint) {
   if (!w || kind === 'fold') return;
   const col = kind === 'raise' ? 2 : 1;
   /* Postflop the size is read as the part the opponents can call: a 100bb shove into a 15bb stack reads like a 15bb bet. */
   let sz = kind === 'raise' ? to : 0;
   if (sz && w.length !== 169) { let mx = 0; for (const q of G.players) if (q.i !== i && !q.folded) mx = Math.max(mx, q.committed + q.stack); sz = Math.min(sz, Math.max(mx, G.curBet)); }
-  const pol = policyFor(G, i, asm, w, sz);
+  const pol = hint && (!sz || sz === hint.raiseTo) ? hint : policyFor(G, i, asm, w, sz);
   if (w.length === 169) {
     /* Near-jam against the stack that can actually be won: 20bb from 60bb into a 20bb big blind is an all-in. */
     const p = G.players[i]; let mxOpp = 0;
@@ -456,6 +493,75 @@ function updateTrackersForBoard(G) {
       normalize(w);
     }
   }
+}
+
+/* ---------- Range handoff from a heads-up solve ---------- */
+/* The trackers narrow the balanced ranges action by action with the bots' heuristic policy. Where a heads-up turn
+   decision of the hero's got the exact turn solve, the solve knows how an equilibrium plays the rest of the street,
+   so the river starts from its reach along the line the hand took instead (docs/accuracy, section 8: the river
+   grade's EVs then drift a median 6% of the pot from the reference's instead of 22%). Street CFR's lines are not
+   handed on: they drifted 44%. H: an evaluation's E.handoff (evaluate.js handoffOf): { street, from, seats
+   [oop, ip], at, key, board, hero, eff, lines: [{ path, m, r }] }.
+   - offerHandoff(G, H): on the solve's street, keep it in G.handoffs for the street's end, best first: a later
+     decision's, then by HANDOFF_RANK of its solve at the same decision; the first whose lines include the one the
+     hand took is used. Once the next street has begun (the exact turn solve came back late), apply it there if
+     it is better than the one in use.
+   - applyHandoff(G, H): at the start of the next street, if the street's actions from the decision on are one of its
+     lines (bet sizes within 1%), both balanced ranges become that line's reach, dead cards out, with HANDOFF_MIX of
+     the trackers' own range mixed in (every hand keeps a little weight, as the trackers do). The street-start snapshot
+     (the river's too) takes them, and the trackers too while no one has acted yet. The 'act' ranges (the opponents'
+     real styles) stay the trackers'. */
+const HANDOFF_MIX = 0.01, HANDOFF_RANK = { 'Street CFR': 1, 'Exact turn': 2 };
+const handoffKey = hist => hist.map(x => `${x.street}.${x.i}.${x.kind}.${x.to}`).join(',');
+function handoffFits(G, H) {
+  if (!H || G.history.length < H.at || handoffKey(G.history.slice(0, H.at)) !== H.key) return false;
+  for (let j = 0; j < H.board.length; j++) if (G.board[j] !== H.board[j]) return false;
+  const p = G.players[H.hero.i];
+  return !!(p && p.hand && p.hand[0] === H.hero.cards[0] && p.hand[1] === H.hero.cards[1]);
+}
+function handoffLine(G, H) {
+  const acts = G.history.slice(H.at).filter(x => x.street === H.street && x.kind !== 'post');
+  return H.lines.find(L => L.path.length === acts.length && L.path.every((a, j) => {
+    const x = acts[j];
+    return a.i === x.i && a.kind === x.kind && (a.kind !== 'raise' || Math.abs(a.to - Math.min(x.to, H.eff)) <= Math.max(1, 0.01 * a.to));
+  })) || null;
+}
+function applyHandoff(G, H) {
+  const S = G.streetStart;
+  if (!H || !S || G.street !== H.street + 1 || S.oop !== H.seats[0] || S.ip !== H.seats[1] || !handoffFits(G, H)) return false;
+  const was = S.handoff;
+  if (was && (was.at > H.at || (was.at === H.at && (HANDOFF_RANK[was.from] || 0) >= (HANDOFF_RANK[H.from] || 0)))) return false;
+  const L = handoffLine(G, H);
+  if (!L) return false;
+  const dead = new Uint8Array(52); for (const c of G.board) dead[c] = 1;
+  const tracked = S.tracked || [S.base[0], S.base[1]], out = [];
+  for (let q = 0; q < 2; q++) {
+    const r = L.r[q], t = tracked[q];
+    let sr = 0, st = 0;
+    for (let k = 0; k < PT.NC; k++) if (!dead[PT.CA[k]] && !dead[PT.CB[k]]) { sr += r[k]; st += t[k]; }
+    if (!(sr > 0)) return false;
+    const w = new Float32Array(PT.NC); let mx = 0;
+    for (let k = 0; k < PT.NC; k++) {
+      if (dead[PT.CA[k]] || dead[PT.CB[k]]) continue;
+      w[k] = (1 - HANDOFF_MIX) * r[k] / sr + (st > 0 ? HANDOFF_MIX * t[k] / st : 0);
+      if (w[k] > mx) mx = w[k];
+    }
+    for (let k = 0; k < PT.NC; k++) w[k] /= mx;
+    out.push(w);
+  }
+  S.tracked = tracked; S.base = out;
+  S.handoff = { from: H.from, at: H.at, street: H.street, line: L.path.map(a => a.kind + (a.kind === 'raise' ? ' ' + a.to : '')).join(', '), m: L.m.slice() };
+  if (!G.history.some(x => x.street === G.street && x.kind !== 'post')) { G.trk.base[S.oop] = out[0].slice(); G.trk.base[S.ip] = out[1].slice(); }
+  return true;
+}
+function offerHandoff(G, H) {
+  if (!H || !handoffFits(G, H)) return false;
+  if (G.street !== H.street) return applyHandoff(G, H);
+  const L = (G.handoffs || []).filter(x => x.street === H.street && x !== H);
+  L.push(H);
+  L.sort((x, y) => y.at - x.at || (HANDOFF_RANK[y.from] || 0) - (HANDOFF_RANK[x.from] || 0));
+  G.handoffs = L.slice(0, 4);
+  return G.handoffs.includes(H);
 }
 
 /* ---------- Bots & scripts ---------- */
@@ -561,7 +667,7 @@ function buildScript(id, o, n) {
 }
 
 Object.assign(PT, {
-  POS, PRIZES, sbIdx, bbIdx, btnIdx, postOrder, potOf, effPot, createHand, legal, act, dealHoles, settle, rangeOf, typeFor,
-  preView, postView, policyFor, bfAt, botDecide, jamWidth, jamAir, scriptedAction, SIT, SIT_WEIGHT, sitOptions, buildScript, effStack, sampleFromRange, trackFn: track
+  POS, PRIZES, sbIdx, bbIdx, btnIdx, postOrder, potOf, rakeOf, rakeFor, offerHandoff, applyHandoff, handoffKey, HANDOFF_MIX, effPot, createHand, legal, act, dealHoles, settle, payout, rangeOf, typeFor,
+  preView, postView, policyFor, bfAt, botDecide, jamWidth, jamAir, scriptedAction, SIT, SIT_WEIGHT, sitOptions, buildScript, effStack, sampleFromRange, trackFn: track, trackOne, nextStreet
 });
 })(typeof window !== 'undefined' ? window : globalThis);

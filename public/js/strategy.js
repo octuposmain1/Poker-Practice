@@ -67,11 +67,12 @@ function eqComboVsRange(cls, av, w) {
 function rangeWidth(w) { init(); let s = 0; for (let c = 0; c < 169; c++) s += w[c] * SIZE[c]; return s / 1326; }
 
 /* ---------- Player types ---------- */
+/* over: how far a loose style's extra calls outlast the bet's size (see overKeep): larger keeps them longer */
 const TYPES = {
   reg:     { label: 'Reg', blurb: 'Solid, balanced regular', open: 1, threeB: 1, call: 1, fourB: 1, jam: 1, limp: 0, jamAdj: 0, bluff: 1, cont: 1, raiseV: 1, raiseD: 1, size: 1, tAdj: 0 },
-  station: { label: 'Calling station', blurb: 'Calls far too much, rarely raises or bluffs', open: 1.15, threeB: 0.45, call: 1.7, fourB: 0.5, jam: 0.8, limp: 0.5, jamAdj: -0.07, bluff: 0.35, cont: 1.45, raiseV: 0.4, raiseD: 0.2, size: 0.75, tAdj: -0.13 },
+  station: { label: 'Calling station', blurb: 'Calls far too much, rarely raises or bluffs', open: 1.15, threeB: 0.45, call: 1.7, fourB: 0.5, jam: 0.8, limp: 0.5, jamAdj: -0.07, bluff: 0.35, cont: 1.45, raiseV: 0.4, raiseD: 0.2, size: 0.75, tAdj: -0.13, over: 1.6 },
   nit:     { label: 'Nit', blurb: 'Plays few hands, folds too much, bets mean strength', open: 0.6, threeB: 0.6, call: 0.65, fourB: 0.8, jam: 0.7, limp: 0, jamAdj: 0.05, bluff: 0.35, cont: 0.75, raiseV: 0.8, raiseD: 0.3, size: 0.9, tAdj: 0.08 },
-  maniac:  { label: 'Maniac', blurb: 'Raises and bluffs far too often', open: 1.7, threeB: 2.4, call: 1.2, fourB: 2.2, jam: 1.5, limp: 0, jamAdj: -0.05, bluff: 2.3, cont: 1.1, raiseV: 1.4, raiseD: 2.2, size: 1.3, tAdj: -0.04 }
+  maniac:  { label: 'Maniac', blurb: 'Raises and bluffs far too often', open: 1.7, threeB: 2.4, call: 1.2, fourB: 2.2, jam: 1.5, limp: 0, jamAdj: -0.05, bluff: 2.3, cont: 1.1, raiseV: 1.4, raiseD: 2.2, size: 1.3, tAdj: -0.04, over: 1.2 }
 };
 
 /* ---------- Preflop widths ---------- */
@@ -451,6 +452,7 @@ function catchUp(cu, k, j) { // equity of combo k when its hand is behind j's no
    one decision makes; callers only read it. */
 const EQPC = new WeakMap();
 function eqVsRangePost(bi, w, oppW) {
+  if (bi.st >= 3) return eqVsRangeRiver(bi, w, oppW); // quicker than the hash
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (const k of bi.live) { h1 = Math.imul(h1 ^ Math.round(oppW[k] * 1e7), 16777619); if (w) h2 = Math.imul(h2 ^ (w[k] > 0 ? k + 1 : 0), 16777619); }
   const key = h1 + ':' + (w ? h2 : 'all');
@@ -461,8 +463,39 @@ function eqVsRangePost(bi, w, oppW) {
   m.set(key, r);
   return r;
 }
+/* The same on the river, where the better hand simply wins: one pass up the hands in score order (bi.live), keeping
+   the sampled weight below and level with the current score, in all and per card. The hands that share a card with
+   combo k come off by those per-card sums (k itself, in both of its cards' sums, goes back on once). */
+function eqVsRangeRiver(bi, w, oppW) {
+  const sc = bi.score, live = bi.live, out = new Float32Array(PT.NC), L = live.length;
+  let n = 0, mx = 0;
+  for (let i = 0; i < L; i++) if (oppW[live[i]] > mx) mx = oppW[live[i]];
+  if (mx <= 0) return null;
+  const thr = mx * 0.01;
+  for (let i = 0; i < L; i++) if (oppW[live[i]] > thr) n++;
+  // combo k meets the samples m, m + step, ... with m = k % step: group g holds the samples of one remainder
+  const step = Math.max(1, Math.ceil(n / 220)), S = 53; // per group: 52 cards, then the whole
+  const all = new Float64Array(step * S), num = new Int32Array(step * S), lt = new Float64Array(step * S), eq = new Float64Array(step * S), grp = new Int16Array(L).fill(-1);
+  const add = (A, g, k, x) => { const o = g * S; A[o + PT.CA[k]] += x; A[o + PT.CB[k]] += x; A[o + 52] += x; };
+  for (let i = 0, m = 0; i < L; i++) { const k = live[i]; if (oppW[k] > thr) { const g = grp[i] = m++ % step; add(all, g, k, oppW[k]); add(num, g, k, 1); } }
+  for (let i = 0; i < L;) {
+    const h = sc[live[i]]; let j = i;
+    for (; j < L && sc[live[j]] === h; j++) if (grp[j] >= 0) add(eq, grp[j], live[j], oppW[live[j]]);
+    for (let q = i; q < j; q++) {
+      const k = live[q];
+      if (w && !(w[k] > 0)) continue;
+      const g = k % step, o = g * S, a = o + PT.CA[k], b = o + PT.CB[k], own = grp[q] === g;
+      if (num[o + 52] - num[a] - num[b] + (own ? 1 : 0) <= 0) { out[k] = 0.5; continue; }
+      const x = own ? oppW[k] : 0, t = all[o + 52] - all[a] - all[b] + x;
+      out[k] = (lt[o + 52] - lt[a] - lt[b] + 0.5 * (eq[o + 52] - eq[a] - eq[b] + x)) / t;
+    }
+    for (let q = i; q < j; q++) if (grp[q] >= 0) { add(lt, grp[q], live[q], oppW[live[q]]); const o = grp[q] * S; eq[o + PT.CA[live[q]]] = eq[o + PT.CB[live[q]]] = eq[o + 52] = 0; }
+    i = j;
+  }
+  return out;
+}
 function eqVsRangePostRaw(bi, w, oppW) {
-  const sc = bi.score, out = new Float32Array(PT.NC), river = bi.st >= 3, cu = river ? null : catchPrep(bi);
+  const sc = bi.score, out = new Float32Array(PT.NC), cu = catchPrep(bi);
   let n = 0, mx = 0;
   for (const k of bi.live) if (oppW[k] > mx) mx = oppW[k];
   if (mx <= 0) return null;
@@ -476,7 +509,7 @@ function eqVsRangePostRaw(bi, w, oppW) {
       const j = OPPK[m], c = PT.CA[j], d = PT.CB[j];
       if (c === a || c === b || d === a || d === b) continue;
       const x = OPPW[m], hj = sc[j];
-      s += x * (h > hj ? (river ? 1 : 1 - catchUp(cu, j, k)) : h < hj ? (river ? 0 : catchUp(cu, k, j)) : 0.5);
+      s += x * (h > hj ? 1 - catchUp(cu, j, k) : h < hj ? catchUp(cu, k, j) : 0.5);
       t += x;
     }
     out[k] = t > 0 ? s / t : 0.5;
@@ -486,6 +519,14 @@ function eqVsRangePostRaw(bi, w, oppW) {
 /* GTO-style share of bluffs in a betting range for a bet of f x pot, by street (draws can bluff more often early). The
    balanced share f/(1+2f) grows with the size (1/3 at pot, 0.43 at 3x), so it never falls for overbets; capped at 0.45. */
 function bluffShare(f, st) { return Math.min(0.45, f / (1 + 2 * f) * [0, 1.2, 1.1, 1][st]); }
+
+/* How much of a loose style's extra calling is left against a bet of f times the pot: all of it up to the pot, then less
+   with every doubling (half of it at 2^over pots). Real loose players call too much, but a huge bet still scares off
+   their weak hands. Hands that look strong keep paying, but what counts as strong rises with the bet too: ehs (the rank
+   among all hands) from 0.70 to 0.92 at a pot-sized bet, from 0.90 to 0.99 at 16 pots, so top pair pays off a big
+   overbet but not a 100bb shove into a 3bb pot. */
+const overKeep = (over, f) => { const x = Math.log2(Math.max(1, f)) / over; return 1 / (1 + x * x); };
+const overStrong = f => { const x = Math.min(1, Math.log2(Math.max(1, f)) / 4); return [0.7 + 0.2 * x, 0.92 + 0.07 * x]; };
 
 /* Postflop policy: per combo [fold, check/call, bet/raise], plus size.
    w = this player's range (1326). oppW = the range of the player whose bet is faced. sz = a specific bet/raise-to
@@ -541,8 +582,18 @@ function postPolicy(v, T, bi, w, oppW, sz) {
     let need = bf * v.toCall / (v.pot + bf * v.toCall);
     if (st < 3 && !v.ip) need /= 0.92;
     need *= 1 + 0.12 * (v.nOpp - 1);
+    const needReg = need;
     need = need / Math.pow(T.cont, 0.9) + 0.3 * T.tAdj;
-    const contAt = thr => { for (const k of bi.live) cont[k] = sig((eqO[k] - thr) / 0.035) * (ehs[k] < 0.08 ? 0.2 : 1); };
+    // sig((eqO[k] - thr) / 0.035) = 1 / (1 + e^(thr / 0.035) e^(-eqO[k] / 0.035)): one exponential per hand for every threshold tried
+    const live = bi.live, nL = live.length, xp = new Float64Array(nL), cut = new Float64Array(nL);
+    for (let i = 0; i < nL; i++) { const k = live[i]; xp[i] = Math.exp(-eqO[k] / 0.035); cut[i] = ehs[k] < 0.08 ? 0.2 : 1; }
+    // a loose style against more than a pot-sized bet: each hand's threshold moves back towards the balanced one
+    const big = v.toCall / Math.max(v.pot - v.toCall, 1);
+    if (T.over && big > 1 && need < needReg) {
+      const lost = (1 - overKeep(T.over, big)) * (needReg - need) / 0.035, [lo, hi] = overStrong(big);
+      for (let i = 0; i < nL; i++) { const g = clamp((ehs[live[i]] - lo) / (hi - lo), 0, 1); xp[i] *= Math.exp(lost * (1 - g * g * (3 - 2 * g))); }
+    }
+    const contAt = thr => { const c = Math.exp(thr / 0.035); for (let i = 0; i < nL; i++) cont[live[i]] = cut[i] / (1 + c * xp[i]); };
     contAt(need);
     /* Defend floor: heads-up against a bet or a raise, keep at least a share of the minimum defence frequency, taking
        the best bluff-catchers first. Equity against the aggressor's read range alone over-folds once that read is
@@ -553,10 +604,12 @@ function postPolicy(v, T, bi, w, oppW, sz) {
       const mdf = clamp(1 - (v.toCall + v.committed) / Math.max(v.pot, 1), 0, 1), target = kF * mdf;
       let tot = 0, cm = 0; for (const k of bi.live) { if (!w[k]) continue; tot += w[k]; cm += w[k] * cont[k]; }
       if (tot > 0 && cm < target * tot) {
-        let lo = need - 1, hi = need;
+        let lo = need - 1, hi = need, n = 0;
+        const ww = new Float64Array(nL), xw = new Float64Array(nL); // the hands in the range, packed
+        for (let i = 0; i < nL; i++) { const x = w[live[i]]; if (x) { ww[n] = x * cut[i]; xw[n++] = xp[i]; } }
         for (let it = 0; it < 16; it++) {
-          const mid = (lo + hi) / 2; let m = 0;
-          for (const k of bi.live) if (w[k]) m += w[k] * sig((eqO[k] - mid) / 0.035) * (ehs[k] < 0.08 ? 0.2 : 1);
+          const mid = (lo + hi) / 2, c = Math.exp(mid / 0.035); let m = 0;
+          for (let i = 0; i < n; i++) m += ww[i] / (1 + c * xw[i]);
           if (m >= target * tot) lo = mid; else hi = mid;
         }
         contAt(lo);

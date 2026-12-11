@@ -12,7 +12,7 @@ const path = require('path'), fs = require('fs'), vm = require('vm'), cp = requi
 const args = process.argv.slice(2), jsonAt = args.indexOf('--json'), jsonOut = jsonAt >= 0 ? args.splice(jsonAt, 2)[1] : null;
 const D = path.resolve(args[0] || path.join(__dirname, '..', 'public'));
 const SECT = args[1] && args[1] !== 'all' ? new Set(args[1].split(',')) : null;
-['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs'].forEach(f => require(path.join(D, 'js', f + '.js')));
+['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs'].forEach(f => require(path.join(D, 'js', f + '.js')));
 const PT = globalThis.PT; PT.initStrategy();
 const BB = 100, C = s => PT.parseCards(s), f2 = x => (x >= 0 ? '+' : '') + x.toFixed(2), f3 = x => (x >= 0 ? '+' : '') + x.toFixed(3), pc = x => (100 * x).toFixed(1) + '%';
 const want = k => !SECT || SECT.has(String(k));

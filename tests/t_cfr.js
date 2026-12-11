@@ -19,7 +19,7 @@ const STRICT = args.includes('--strict'); if (STRICT) args.splice(args.indexOf('
 const SECT = args[0] && args[0] !== 'all' ? new Set(args[0].split(',')) : null;
 const want = k => !SECT || SECT.has(String(k));
 const ROOT = path.resolve(__dirname, '..'), JS = path.join(ROOT, 'public', 'js');
-const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs', 'wasm_solver'];
+const MODS = ['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs', 'wasm_solver'];
 /* the engine in its own context; over: { module: file } loads a different copy of a module (an imported table) */
 function engine(over) {
   const ctx = { console, performance, structuredClone, atob, btoa, Buffer, setTimeout, clearTimeout }; ctx.globalThis = ctx; vm.createContext(ctx);

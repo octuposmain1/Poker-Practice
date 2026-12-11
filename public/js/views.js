@@ -257,7 +257,7 @@ function showLobby(kind) {
   else { bind('lType', t, 'type'); bind('lSng', t, 'sng', 1); bind('lField', t, 'field', 1); bind('lTsize', t, 'size', 1); bind('lStruct', t, 'struct'); bind('lOpp', t, 'opp'); }
   $('#lExam').onchange = e => { (kind === 'cash' ? c : t).exam = e.target.value === '1'; store('pdt-lobby', LOB); };
   $('#lStart').onclick = () => {
-    if (kind === 'cash') startRun({ kind: 'cash', size: c.size, depth: c.depth, hands: c.hands, opp: c.opp, exam: c.exam });
+    if (kind === 'cash') startRun({ kind: 'cash', size: c.size, depth: c.depth, hands: c.hands, opp: c.opp, exam: c.exam, rake: rakeCfg() });
     else if (t.type === 'sng') startRun({ kind: 'sng', size: t.sng, struct: t.struct, opp: t.opp, exam: t.exam });
     else startRun({ kind: 'mtt', size: t.size, field: t.field, struct: t.struct, opp: t.opp, exam: t.exam });
   };
@@ -719,7 +719,8 @@ const BK = (() => {
     const holes = h.seats.map((_, i) => { const x = Array.isArray(h.holes) ? h.holes[i] : null; return Array.isArray(x) && x.length === 2 && card(x[0]) != null && card(x[1]) != null && x[0] !== x[1] ? [x[0], x[1]] : null; });
     if (!holes[hero]) return undefined;
     return {
-      cfg: { format: one(c.format, ['cash', 'mtt'], 'cash'), stage: one(c.stage, ['chip', 'bubble', 'final'], null), ante: !!c.ante, prizes: Array.isArray(c.prizes) ? nums(c.prizes, 9).map(x => Math.max(0, Math.min(1, x))) : null },
+      cfg: { format: one(c.format, ['cash', 'mtt'], 'cash'), stage: one(c.stage, ['chip', 'bubble', 'final'], null), ante: !!c.ante, prizes: Array.isArray(c.prizes) ? nums(c.prizes, 9).map(x => Math.max(0, Math.min(1, x))) : null,
+        rake: c.rake && typeof c.rake === 'object' && +c.rake.pct > 0 ? { pct: Math.min(0.1, +c.rake.pct), cap: Number.isFinite(+c.rake.cap) ? Math.max(0, Math.min(50, +c.rake.cap)) : 3 } : null },
       seats: h.seats.map((s, i) => ({ name: str(s && s.name, 24) || 'Player', type: i === hero ? 'hero' : one(s && s.type, TY, 'reg'), stack: int(s && s.stack, 1, 1e7, 10000) })),
       holes, board: list(h.board, card, 5), hero,
       acts: list(h.acts, a => a && typeof a === 'object' ? { st: int(a.st, 0, 3, 0), i: int(a.i, 0, n - 1, 0), kind: one(a.kind, KINDS, 'fold'), to: int(a.to, 0, 1e8, 0) } : null, 200)
@@ -734,6 +735,7 @@ const BK = (() => {
       v: one(g.v, Object.keys(VRANK), 'best'), loss: Math.max(0, num(g.loss)), idx: int(g.idx, 0, opts.length - 1, 0), best: int(g.best, 0, opts.length - 1, 0),
       potBB: num(g.potBB), potRaw: num(g.potRaw, num(g.potBB)), toCall: num(g.toCall), eq: num(g.eq), eqAct: g.eqAct == null ? null : num(g.eqAct), need: num(g.need), BF: num(g.BF, 1), street: int(g.street, 0, 3, 0),
       ctx: str(g.ctx, 80), err: g.err == null ? null : str(g.err, 60), coach: str(g.coach, 4000), hi: int(g.hi, 0, 400, 0), m: g.m == null ? undefined : one(g.m, ['River CFR', 'Push/fold CFR', 'Street CFR', 'Exact turn', 'Preflop table'], undefined), dp: g.dp ? 1 : undefined,
+      rake: g.rake && typeof g.rake === 'object' && +g.rake.pct > 0 ? { pct: Math.min(0.1, +g.rake.pct), cap: Number.isFinite(+g.rake.cap) ? Math.max(0, Math.min(50, +g.rake.cap)) : 3 } : undefined,
       exploit: g.exploit && typeof g.exploit === 'object' ? { label: str(g.exploit.label, 60), gain: num(g.exploit.gain), lossAct: num(g.exploit.lossAct) } : null,
       opts,
       facts: { fmt: str(f.fmt, 60), n: int(f.n, 2, 9, 6), ante: !!f.ante, pos: str(f.pos, 8), cards: str(f.cards, 12), board: str(f.board, 20), street: str(f.street, 10), eff: str(f.eff, 12), stack: str(f.stack, 12), pot: str(f.pot, 12), log: str(f.log, 600), sit: f.sit == null ? null : str(f.sit, 80), opp: list(f.opp, q => q && typeof q === 'object' ? { name: str(q.name, 24), pos: str(q.pos, 8), type: one(q.type, TY, 'reg'), stack: str(q.stack, 12) } : null, 9) }

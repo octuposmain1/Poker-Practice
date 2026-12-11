@@ -1,6 +1,6 @@
 /* Stage 1 assertions. node assert_p3.js <projdir> */
 const d = process.argv[2];
-['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs'].forEach(f => require(d + '/js/' + f + '.js')); const PT = globalThis.PT;
+['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs'].forEach(f => require(d + '/js/' + f + '.js')); const PT = globalThis.PT;
 PT.initStrategy();
 const BB = 100, C = s => PT.parseCards(s); let pass = 0, fail = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); cond ? pass++ : fail++; };

@@ -1,7 +1,7 @@
 /* Phase 1 diagnostic for the third-party audit. Loads the trainer's modules from argv[2] unchanged.
    Usage: node diag.js <project dir> [section] */
 const dir = process.argv[2], only = process.argv[3];
-['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'session', 'runs'].forEach(f => require(dir + '/js/' + f + '.js'));
+['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs'].forEach(f => require(dir + '/js/' + f + '.js'));
 const PT = globalThis.PT, BB = 100;
 PT.initStrategy();
 const C = s => PT.parseCards(s);

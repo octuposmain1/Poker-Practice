@@ -30,7 +30,7 @@ const miniCards = s => txtCards(s).map(c => cardHTML(c)).join('');
 function load(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : Array.isArray(d) ? (Array.isArray(v) ? v : d) : Object.assign({}, d, v); } catch (e) { return d; } }
 function store(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 
-const S = load('pdt-settings', { fmt: 'cash', n: 6, depth: 100, stage: 'chip', opp: 'mix', level: 'intermediate', auto: true, speed: 'normal', autoNext: true, fourColor: true, hideTypes: false, evView: 'base', rvChart: 'net', solveBadge: true, engine: 'dcfr', deep: true });
+const S = load('pdt-settings', { fmt: 'cash', n: 6, depth: 100, stage: 'chip', opp: 'mix', level: 'intermediate', auto: true, speed: 'normal', autoNext: true, fourColor: true, hideTypes: false, evView: 'base', rvChart: 'net', solveBadge: true, engine: 'dcfr', deep: true, rakePct: 0, rakeCap: 3 });
 const applyLook = () => document.body.classList.toggle('four-color', !!S.fourColor);
 applyLook();
 const PICK = { sit: 'any', pos: 'any', stack: '', ante: true, hero: [], board: [], target: 'hero' };
@@ -53,16 +53,21 @@ function syncBar() {
 for (const [id, key, num] of [['#fFmt', 'fmt'], ['#fN', 'n', 1], ['#fDepth', 'depth', 1], ['#fStage', 'stage'], ['#fOpp', 'opp']]) {
   $(id).addEventListener('change', e => { S[key] = num ? +e.target.value : e.target.value; store('pdt-settings', S); syncBar(); fillPick(); if (play && play.kind === 'spot' && G) nextHand(); });
 }
+/* the rake setting for a cash hand or session: { pct (share), cap (big blinds) }, or null without rake */
+const rakeCfg = () => +S.rakePct > 0 ? { pct: +S.rakePct / 100, cap: S.rakeCap == null ? 3 : +S.rakeCap } : null;
 const delay = () => ({ instant: 0, fast: 280, normal: 650, slow: 1100 }[S.speed] ?? 650);
 $('#bSettings').onclick = () => {
   $('#sLevel').value = S.level; $('#sSpeed').value = S.speed; $('#sAuto').checked = !!S.auto; $('#sNext').checked = !!S.autoNext; $('#sFour').checked = !!S.fourColor; $('#sHideT').checked = !!S.hideTypes;
   $('#sBadge').checked = S.solveBadge !== false; $('#sEngine').value = S.engine === 'fast' ? 'fast' : 'dcfr'; $('#sDeep').checked = S.deep !== false;
+  $('#sRakePct').value = String(+S.rakePct || 0); $('#sRakeCap').value = String(S.rakeCap == null ? 3 : +S.rakeCap);
   const c = COACH.cfg();
   $('#sCoach').value = c.mode; $('#sProxy').value = c.proxyUrl; $('#sBase').value = c.baseUrl; $('#sModel').value = c.model; $('#sKey').value = COACH.key(); $('#sKeyP').checked = c.keyPersist;
   syncCoachFields(); paintRuntime(); openSheet('#setSheet');
 };
 $('#sDone').onclick = () => { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
   S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr'; S.deep = $('#sDeep').checked;
+  const rp = +$('#sRakePct').value, rc = +$('#sRakeCap').value;
+  S.rakePct = Number.isFinite(rp) ? Math.max(0, Math.min(10, rp)) : 0; S.rakeCap = Number.isFinite(rc) ? Math.max(0, Math.min(50, rc)) : 3;
   COACH.save({ mode: $('#sCoach').value, proxyUrl: $('#sProxy').value, baseUrl: $('#sBase').value, model: $('#sModel').value, keyPersist: $('#sKeyP').checked }, $('#sKey').value);
   coachSync();
   store('pdt-settings', S); applyLook(); closeSheet('#setSheet'); if (G && pane === 'play') render(); if (H) renderGrade(); if (pane === 'results') renderResults();
@@ -267,7 +272,7 @@ $('#pGo').onclick = () => {
 /* ---------- Hand flow ---------- */
 function spotOpts() {
   const pick = tab === 'pick';
-  const o = { mode: pick ? 'pick' : 'random', format: S.fmt, tableSize: S.n, depth: S.depth, stage: S.stage, villainType: S.opp, ante: S.fmt === 'mtt' };
+  const o = { mode: pick ? 'pick' : 'random', format: S.fmt, tableSize: S.n, depth: S.depth, stage: S.stage, villainType: S.opp, ante: S.fmt === 'mtt', rake: rakeCfg() };
   if (pick) {
     o.sit = PICK.sit; o.heroPos = PICK.pos; if (+PICK.stack > 0) o.heroStack = +PICK.stack; o.ante = S.fmt === 'mtt' && PICK.ante;
     if (PICK.hero.length === 2) o.heroCards = PICK.hero.slice();
@@ -411,6 +416,8 @@ function startDeep(E, extra) {
 function dropDeep(job) { job.dropped = true; if (job.p && job.p.cancel) job.p.cancel(); }
 function deepBack(job) {
   const i = DEEPQ.indexOf(job); if (i >= 0) DEEPQ.splice(i, 1);
+  // the exact turn solve's ranges for the river, even when it comes back after the river has begun
+  if (job.res && job.res.handoff && G) PT.offerHandoff(G, job.res.handoff);
   if (job.d) applyDeep(job);
 }
 /* At your move: tie the deep job to the decision (a custom size it does not have: ask again with that size) */
@@ -516,12 +523,14 @@ function choose(ch) {
   }
   const facts = spotFacts(h);
   const g = PT.grade(G, h, E, ch), chosen = E.opts[g.idx];
-  const d = Object.assign(gradeOf(E, g), { street: G.street, hi, ctx: PT.decisionContext(G, h), facts, coach: '', cs: 'idle', rng: rangeSnap(h) });
+  const d = Object.assign(gradeOf(E, g), { street: G.street, hi, ctx: PT.decisionContext(G, h), facts, coach: '', cs: 'idle', rng: rangeSnap(h), rake: G.rake ? { pct: G.rake.pct, cap: G.rake.cap / BB } : null });
   // the deep grade for this spot (before the move changes G: a custom size is solved again from here)
   const job = H.deep && H.deep.E === E ? H.deep : null;
   H.deep = null;
   if (job) linkDeep(job, d, chosen);
   H.decisions.push(d); H.sel = H.decisions.length - 1;
+  // the next street's balanced ranges from this solve, along the line the hand takes (game.js offerHandoff)
+  if (E.handoff) PT.offerHandoff(G, E.handoff);
   doAct({ i: h, kind: chosen.kind, to: chosen.to });
   H.E = null;
   renderGrade(); render();
@@ -554,7 +563,7 @@ function spotFacts(h) {
   const p = G.players[h];
   const opp = G.players.filter(q => !q.isHero && !q.folded).map(q => ({ name: q.name, pos: q.pos, type: q.type, stack: fb(q.stack + q.committed) }));
   return {
-    fmt: G.cfg.format === 'mtt' ? 'Tournament' + (G.prizes ? (G.cfg.stage === 'bubble' ? ', money bubble (ICM)' : ', final table (ICM)') : ', chip EV') : 'Cash game',
+    fmt: G.cfg.format === 'mtt' ? 'Tournament' + (G.prizes ? (G.cfg.stage === 'bubble' ? ', money bubble (ICM)' : ', final table (ICM)') : ', chip EV') : 'Cash game' + (G.rake ? `, rake ${+(G.rake.pct * 100).toFixed(2)}% of the pot${Number.isFinite(G.rake.cap) ? ` up to ${+(G.rake.cap / BB).toFixed(2)}bb` : ''} (no flop, no drop)` : ', no rake'),
     n: G.n, ante: !!G.cfg.ante, pos: p.pos, cards: p.hand ? p.hand.map(cardTxt).join(' ') : '?', board: G.board.map(cardTxt).join(' '),
     street: STREET[G.street], eff: PT.effStack(G, h).toFixed(1), stack: fb(p.stack + p.committed), pot: fb(PT.potOf(G)),
     log: H.log.filter(l => l.st != null || (l.pos && !l.res)).map(l => l.st != null ? `[${STREET[l.st]}${l.board.length ? ' ' + l.board.map(cardTxt).join(' ') : ''}]` : `${l.who} (${l.pos}) ${l.txt}`).join('; '),
@@ -567,6 +576,7 @@ function slimD(d) {
   o.opts = d.opts.map(x => Object.assign({ label: x.label, kind: x.kind, ev: +x.ev.toFixed(3), act: x.act == null ? null : +x.act.toFixed(3), pf: +x.pf.toFixed(3), share: +x.share.toFixed(3), R: +x.R.toFixed(3), custom: x.custom }, x.freq == null ? {} : { freq: +x.freq.toFixed(3) }));
   if (d.solve && d.solve.m !== 'Lookahead') o.m = d.solve.m;
   if (d.solve && d.solve.deep === 'done') o.dp = 1; // refined by the deep grade
+  if (d.rake) o.rake = { pct: d.rake.pct, cap: d.rake.cap };
   o.facts = Object.assign({}, d.facts, { log: String(d.facts.log || '').slice(-600) });
   return o;
 }
@@ -853,11 +863,13 @@ function solveBadge(s) {
 }
 /* An exact turn solve's bet sizes, " (bets of 33%, 75% and 150% of the pot or all-in on the turn, 75% of the pot or
    all-in on the river)"; '' without them (saved hands keep only the method) */
-function treeSizes(z) {
+// the rake the EVs are after (cash games with rake), for the grade's explanation
+const rakeTxt = d => d.rake ? ` EVs are after the rake (${+(d.rake.pct * 100).toFixed(2)}% of the pot${Number.isFinite(d.rake.cap) ? ` up to ${+d.rake.cap.toFixed(2)}bb` : ''}, from every pot that sees a flop).` : '';
+function treeSizes(z, fellBack) {
   if (!z || !z.turn || !z.river) return '';
   const list = xs => xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1] : xs[0];
   const one = t => t.bets && t.bets.length ? list(t.bets.map(x => Math.round(x * 100) + '%')) + ' of the pot' + (t.allIn ? ' or all-in' : '') : t.allIn ? 'all-in' : 'checks only';
-  return ` (bets of ${one(z.turn)} on the turn, ${one(z.river)} on the river)`;
+  return ` (bets of ${one(z.turn)} on the turn, ${one(z.river)} on the river${fellBack ? '; a tree with more river sizes did not settle within the time limit' : ''})`;
 }
 function renderGrade() {
   const box = $('#grade');
@@ -886,7 +898,7 @@ function renderGrade() {
   const exTurn = d.solve && d.solve.m === 'Exact turn', refining = d.solve && d.solve.deep === 'run';
   const mix = solverMix(d);
   if (mix) h += `<p class="mix"><b>Solver mix</b> with your hand: ${esc(mix)}</p>`;
-  h += view === 'act' ? `<p class="muted">EV in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.</p>` : `<p class="muted">EV in big blinds from this point, against balanced opponents. Folding is 0. ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}</p>`;
+  h += view === 'act' ? `<p class="muted">EV in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.${rakeTxt(d)}</p>` : `<p class="muted">EV in big blinds from this point, against balanced opponents. Folding is 0.${rakeTxt(d)} ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes, d.solve.fellBack)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}</p>`;
   const rareTxt = rareNote(d), rare = !!rareTxt;
   if (refining) h += `<p class="muted refining" role="status">${rareTxt}An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
   else if (rare) h += `<p class="muted refining" role="status">${rareTxt}Treat this grade with care${S.deep === false ? ', or turn on "Refine turn and river grades with an exact solve" in Settings for a final grade' : ''}.</p>`;
