@@ -342,6 +342,22 @@ function bfAt(G, i, j, lose, win) {
   }
   return x;
 }
+/* Prize equity player i gains per chip by winning `win` chips from j, from the same starting point as bfAt (the stacks
+   behind, with the pot at j): the scale bfAt's BF is relative to, for comparing wins of different sizes. 1 without prizes. */
+function icmGainRate(G, i, j, win) {
+  if (!G.prizes || i === j || j < 0 || i < 0) return 1;
+  const potNow = potOf(G), W = Math.max(1, Math.round(win / 10) * 10), key = 'g:' + i + ':' + j + ':' + W + ':' + G.street + ':' + Math.round(potNow / 10);
+  const C = G.bfC || (G.bfC = new Map());
+  let x = C.get(key);
+  if (x === undefined) {
+    const st = G.players.map(p => p.stack); st[j] += potNow;
+    const w = Math.min(W, st[j]);
+    if (w <= 0) x = 0;
+    else { const sW = st.slice(); sW[i] += w; sW[j] -= w; x = (PT.icm(sW, G.prizes)[i] - PT.icm(st, G.prizes)[i]) / w; }
+    C.set(key, x);
+  }
+  return x;
+}
 /* Preflop bubble factor for a bot's view: against the player whose raise it faces (for the call, with the pot it can
    win); for an open, the largest against anyone still to act, for the stack it could get in. */
 function preBF(G, i, L) {
@@ -668,6 +684,6 @@ function buildScript(id, o, n) {
 
 Object.assign(PT, {
   POS, PRIZES, sbIdx, bbIdx, btnIdx, postOrder, potOf, rakeOf, rakeFor, offerHandoff, applyHandoff, handoffKey, HANDOFF_MIX, effPot, createHand, legal, act, dealHoles, settle, payout, rangeOf, typeFor,
-  preView, postView, policyFor, bfAt, botDecide, jamWidth, jamAir, scriptedAction, SIT, SIT_WEIGHT, sitOptions, buildScript, effStack, sampleFromRange, trackFn: track, trackOne, nextStreet
+  preView, postView, policyFor, bfAt, icmGainRate, botDecide, jamWidth, jamAir, scriptedAction, SIT, SIT_WEIGHT, sitOptions, buildScript, effStack, sampleFromRange, trackFn: track, trackOne, nextStreet
 });
 })(typeof window !== 'undefined' ? window : globalThis);

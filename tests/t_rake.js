@@ -199,6 +199,21 @@ if (want(5)) {
   ok(!!Gr && !!Gr.rake && Gr.rake.cap === 300 && !!Gs && Gs.rake === null, '5 sessions: a cash session raked, a sit-and-go asked for rake not');
   const rec = PT.handData(Gr);
   ok(!!rec && rec.cfg && rec.cfg.rake && rec.cfg.rake.pct === 0.05, '5 a saved hand keeps its rake (for replays and drills)');
+  // a backed-up cash session restored through BK.run (views.js) keeps its rake, within the saved hand's bounds
+  const app = fs.readFileSync(path.join(JS, 'app.js'), 'utf8'), views = fs.readFileSync(path.join(JS, 'views.js'), 'utf8');
+  const grab = (src, re) => (src.match(re) || [''])[0], end = 'return { hand, run };\n})();', i0 = views.indexOf('const BK = (() => {'), i1 = views.indexOf(end);
+  const BK = vm.runInNewContext([grab(app, /const VRANK = .*;/), grab(app, /const KIND = .*;/), grab(app, /const DRILL = .*;/), grab(views, /const OPP = .*;/), views.slice(i0, i1 + end.length), 'BK'].join('\n'),
+    { PT, Date, Math, JSON, Number, Set, Object, Array, String, RegExp, isFinite, parseInt });
+  const J = x => JSON.parse(JSON.stringify(x)), back = x => BK.run(Object.assign(J(run), { cfg: Object.assign(J(run.cfg), { rake: x }) }));
+  const kept = BK.run(J(run)), Gk = kept && PT.runSetupHand(kept);
+  ok(!!kept && J(kept.cfg.rake) && kept.cfg.rake.pct === 0.05 && kept.cfg.rake.cap === 3 && !!Gk && !!Gk.rake && Gk.rake.cap === 300,
+    '5 a restored cash session keeps its rake ({ pct 0.05, cap 3bb }) and its next hand is raked');
+  const hostile = [back({ pct: 5, cap: 1e9 }), back({ pct: 0.05, cap: 'x' }), back({ pct: 0.05, cap: -4 })].map(r => r && r.cfg.rake);
+  const none = [back(null), back({ pct: 0 }), back({ pct: 'abc' }), back('5%'), back({ pct: -0.1, cap: 3 })].map(r => r && r.cfg);
+  ok(hostile[0].pct === 0.1 && hostile[0].cap === 50 && hostile[1].cap === 3 && hostile[2].cap === 0 && none.every(c => c && !('rake' in c)),
+    '5 hostile rake on restore: pct capped at 10%, cap at 50bb (3bb when not a number, 0 when negative); none, zero or junk restores without rake');
+  const sng = BK.run(Object.assign(J(runM), { cfg: Object.assign(J(runM.cfg), { rake: RAKE }) }));
+  ok(!!sng && !('rake' in sng.cfg), '5 a restored sit-and-go never carries rake');
 }
 
 console.log(`\n${pass} passed, ${fail} failed (${((Date.now() - T0) / 1000).toFixed(1)}s)`);

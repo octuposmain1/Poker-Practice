@@ -762,7 +762,11 @@ const BK = (() => {
     const k = x.kind, c = x.cfg, cash = k === 'cash';
     const size = int(c.size, 2, 9, 6), field = cash || k === 'sng' ? size : int(c.field, size, 1000, 45);
     const cfg = { kind: k, size, field, opp: one(c.opp, OPP.map(o => o[0]), 'mix'), exam: !!c.exam };
-    if (cash) { cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0); } else cfg.struct = one(c.struct, Object.keys(PT.STRUCT), 'turbo');
+    if (cash) {
+      cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0);
+      // the same bounds as a saved hand's cfg.rake (cap in big blinds); kept only when valid, so an unraked run stays as it was
+      if (c.rake && typeof c.rake === 'object' && +c.rake.pct > 0) cfg.rake = { pct: Math.min(0.1, +c.rake.pct), cap: Number.isFinite(+c.rake.cap) ? Math.max(0, Math.min(50, +c.rake.cap)) : 3 };
+    } else cfg.struct = one(c.struct, Object.keys(PT.STRUCT), 'turbo');
     const r = {
       typ: 'run', id: x.id, kind: k, cfg, t0: num(x.t0, Date.now()), t: num(x.t, Date.now()), status: one(x.status, ['live', 'done', 'ended'], 'ended'),
       hands: int(x.hands, 0, 1e5, 0), level: int(x.level, 0, PT.LEVELS.length - 1, 0), hil: int(x.hil, 0, 99, 0), heroNet: num(x.heroNet), bought: num(x.bought),

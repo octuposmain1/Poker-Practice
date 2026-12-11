@@ -447,6 +447,97 @@ if (want(7)) {
     const refused = throws(() => B.main(['--import', path.join(tmp, 'bad.csv'), '--out', table]), /missing/);
     ok(refused && fs.readFileSync(table, 'utf8') === before, '7 a refused import leaves the table file untouched');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+
+  /* ---- table v 2 (Phase 4A): EVs, the new situations, the ICM stage, sizes, the hero's grade from a chart ---- */
+  {
+    PT.seed(12);
+    const ev = new Float32Array(507); for (let x = 0; x < 507; x++) ev[x] = x % 3 ? (PT.rnd() - 0.5) * 600 : 0;
+    ev[4] = 500; ev[5] = -500; // clamped to ±327.67
+    const eb = PT.preflopEncodeEV(ev), eback = PT.preflopDecodeEV(eb);
+    let ee = 0; for (let x = 0; x < 507; x++) if (Math.abs(ev[x]) <= 327.67) ee = Math.max(ee, Math.abs(eback[x] - ev[x]));
+    ok(eb.length === 1014 && PT.preflopB64.enc(eb).length === 1352 && ee <= 0.005 + 1e-5 && Math.abs(eback[4] - 327.67) < 1e-4 && Math.abs(eback[5] + 327.67) < 1e-4,
+      `7 v2 EVs: ${eb.length} bytes (${PT.preflopB64.enc(eb).length} base64 characters), worst error ${ee.toFixed(4)}bb (want ≤ 0.005), clamped at ±327.67bb`);
+    ok(PT.PREFLOP_DATA.v === 2, '7 the shipped table is v 2');
+    // the new situations and the stage in the key
+    const mk = (P, cfg) => P.createHand(Object.assign({ format: 'cash', heroCards: C('2c2d') }, cfg), [0, 1, 2, 3, 4, 5].map(i => ({ name: 'P' + i, type: i === 5 ? 'hero' : 'reg', stack: 100 * BB })));
+    const sq = mk(PT); PT.act(sq, 0, 'raise', 250); PT.act(sq, 1, 'call');
+    const t3 = mk(PT); PT.act(t3, 0, 'raise', 250); PT.act(t3, 1, 'fold'); PT.act(t3, 2, 'raise', 800); for (const i of [3, 4, 5]) PT.act(t3, i, 'fold');
+    const n3 = PT.preflopNode(t3, 0); PT.act(t3, 0, 'raise', 2000); const n4 = PT.preflopNode(t3, 2);
+    const t3c = mk(PT); PT.act(t3c, 0, 'raise', 250); PT.act(t3c, 1, 'call'); PT.act(t3c, 2, 'raise', 900); for (const i of [3, 4, 5]) PT.act(t3c, i, 'fold');
+    const bub = mk(PT, { format: 'mtt', stage: 'bubble' }), fin = mk(PT, { format: 'mtt', stage: 'final' }), early = mk(PT, { format: 'mtt', stage: 'early' });
+    const keys = [PT.preflopNode(sq, 2), n3, n4, PT.preflopNode(t3c, 0), PT.preflopNode(bub, 0), PT.preflopNode(fin, 0), PT.preflopNode(early, 0)].map(x => x && x.key);
+    ok(keys[0] === 'cash|6|CO|squeeze@UTG' && keys[1] === 'cash|6|UTG|vs3bet@CO' && keys[2] === 'cash|6|CO|vs4bet@UTG' && keys[3] === null &&
+      keys[4] === 'mtt|6|UTG|rfi|bubble' && keys[5] === 'mtt|6|UTG|rfi|final' && keys[6] === 'mtt|6|UTG|rfi',
+      `7 v2 keys: ${keys.slice(0, 3).join(', ')}; a 3-bet with a caller left in has no node; ICM spots key their stage (${keys[4]}, ${keys[5]}), others not (${keys[6]})`);
+    // charts with stage, sizes and EVs, imported into a copy of the table
+    const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-cfr2-')), table2 = path.join(tmp2, 'preflop_data.js');
+    try {
+      fs.copyFileSync(path.join(JS, 'preflop_data.js'), table2);
+      const raiseAll = c => Object.fromEntries(Array.from({ length: 169 }, (_, k) => [PT.className(k), c(k)]));
+      const strat = raiseAll(k => k === PT.parseClass('AA') ? [0, 0, 1] : k === PT.parseClass('T2o') ? [1, 0, 0] : [0.5, 0.2, 0.3]);
+      const evs = d => raiseAll(k => [0, -0.4 + d, k === PT.parseClass('AA') ? 2.5 + d : -1 + d]);
+      const nodes = [
+        { format: 'mtt', n: 6, pos: 'UTG', sit: 'rfi', depth: 100, strategy: strat },
+        { format: 'mtt', n: 6, pos: 'UTG', sit: 'rfi', depth: 100, stage: 'bubble', sz: 2.2, strategy: strat },
+        { format: 'cash', n: 6, pos: 'CO', sit: 'rfi', depth: 50, sz: 2, strategy: strat, ev: evs(0) },
+        { format: 'cash', n: 6, pos: 'CO', sit: 'rfi', depth: 150, sz: 3, strategy: strat, ev: evs(1) },
+        { format: 'cash', n: 6, pos: 'BTN', sit: 'rfi', depth: 100, sz: 500, strategy: strat }];
+      fs.writeFileSync(path.join(tmp2, 'v2.json'), JSON.stringify(nodes));
+      const log2 = B.main(['--import', path.join(tmp2, 'v2.json'), '--out', table2]);
+      const P3 = engine({ preflop_data: table2 }), ck = B.checkTable(B.engine(table2), P3.PREFLOP_DATA, 'copy');
+      ok(ck === 85 && P3.PREFLOP_DATA.v === 2 && P3.PREFLOP_DATA.nodes.some(r => r.k === 'mtt|6|UTG|rfi|bubble' && r.sz === 2.2), `7 v2 import: ${log2[log2.length - 1].replace(table2, 'the copy')}, with a bubble node and sizes`);
+      // the stage gate: a chip chart never answers an ICM spot; an ICM chart does
+      const chipG = mk(P3, { format: 'mtt', stage: 'early' }), bubG = mk(P3, { format: 'mtt', stage: 'bubble' }), finG = mk(P3, { format: 'mtt', stage: 'final' });
+      const pc0 = P3.preflopPolicy(chipG, 0, 'base', null), pb = P3.preflopPolicy(bubG, 0, 'base', null), pf0 = P3.preflopPolicy(finG, 0, 'base', null);
+      ok(pc0 && pc0.table.key === 'mtt|6|UTG|rfi' && pb && pb.table.key === 'mtt|6|UTG|rfi|bubble' && pb.raiseTo === 220 && pf0 === null,
+        `7 v2 stage gate: the chip chart answers the early stage, the bubble chart the bubble (raising to ${pb && pb.raiseTo / BB}bb, its sz), and nothing answers the final table`);
+      // sizes: interpolated between depths, clamped to the legal raises
+      const co = d => { const g = P3.createHand({ format: 'cash', heroCards: C('AhAs') }, [0, 1, 2, 3, 4, 5].map(i => ({ name: 'P' + i, type: i === 2 ? 'hero' : 'reg', stack: d * BB }))); P3.act(g, 0, 'fold'); P3.act(g, 1, 'fold'); return g; };
+      const L100 = P3.preflopLookup('cash|6|CO|rfi', 100), p100 = P3.preflopPolicy(co(100), 2, 'base', null);
+      const gTiny = co(100); P3.act(gTiny, 2, 'fold'); const pTiny = P3.preflopPolicy(gTiny, 3, 'base', null);
+      ok(Math.abs(L100.sz - 2.5) < 1e-9 && p100.raiseTo === 250 && Math.abs(L100.ev[P3.parseClass('AA') * 3 + 2] - 3) < 0.006 && pTiny && pTiny.raiseTo === P3.legal(gTiny, 3).maxTo,
+        `7 v2 sizes: 100bb half-way between 2bb (50bb) and 3bb (150bb) raises to ${p100.raiseTo / BB}bb, EVs interpolate too (AA raise ${L100.ev[P3.parseClass('AA') * 3 + 2].toFixed(2)}bb); a 500bb size is clamped to the button's 100bb all-in`);
+      // the hero's grade from the chart: base rows from it, other sizes and the 'act' rows from the lookahead
+      const gh = co(100), Eh = P3.evaluate(gh, 2, {}), E0 = PT.evaluate(co(100), 2, {});
+      const iF = Eh.opts.findIndex(o => o.kind === 'fold'), iC = Eh.opts.findIndex(o => o.kind === 'call'), iR = Eh.opts.findIndex(o => o.kind === 'raise' && o.to === 250);
+      const others = Eh.opts.map((o, i) => i).filter(i => i !== iF && i !== iC && i !== iR);
+      // the other sizes keep the lookahead's own rows (which read the hero's range through the chart, so they differ from the shipped table's)
+      const sameOthers = others.every(i => !Eh.res.base[i].solver && Number.isFinite(Eh.res.base[i].ev)) && Object.keys(Eh.pfLook).join() === 'fold,call,raise';
+      const sameAct = !Eh.res.act || Eh.res.act.every((r, i) => Math.abs(r.ev - E0.res.act[i].ev) < 1e-9);
+      ok(Eh.method === 'Preflop table' && iF >= 0 && iR >= 0 && Eh.res.base[iF].ev === 0 && Math.abs(Eh.res.base[iR].ev - 3) < 0.006 && Eh.res.base[iR].freq === 1 && Eh.res.base[iR].solver &&
+        (iC < 0 || Eh.res.base[iC].freq === 0) && others.length > 0 && sameOthers && sameAct && Eh.pfLook && Eh.pfLook.raise && E0.method === 'Lookahead',
+        `7 v2 hero grade: "${Eh.method}" (the shipped table: "${E0.method}"); AA's fold ${Eh.res.base[iF].ev}bb and raise to 2.5bb ${Eh.res.base[iR].ev.toFixed(2)}bb (freq ${Eh.res.base[iR].freq}) from the chart; ${others.length} other sizes from the lookahead, the vs. Table rows unchanged`);
+      const g150 = co(100); g150.players[2].hand = C('Th2s'); const Ef = P3.evaluate(g150, 2, {}), Ef0 = PT.evaluate((() => { const g = co(100); g.players[2].hand = C('Th2s'); return g; })(), 2, {});
+      const fi = Ef.opts.findIndex(o => o.kind === 'fold');
+      const ci = Ef.opts.findIndex(o => o.kind === 'call'), ri = Ef.opts.findIndex(o => o.kind === 'raise' && o.to === 250);
+      ok(Ef.method === 'Preflop table' && Ef.res.base[fi].freq === 1 && Ef.res.base[fi].ev === 0 && Math.abs(Ef.res.base[ci].ev - 0.1) < 0.006 && Math.abs(Ef.res.base[ri].ev + 0.5) < 0.006 && Ef0.method === 'Lookahead',
+        `7 v2 hero grade: T2o's chart folds; at 100bb, half-way between its charts: fold 0bb, limp ${Ef.res.base[ci].ev.toFixed(2)}bb, raise ${Ef.res.base[ri].ev.toFixed(2)}bb from the chart`);
+    } finally { fs.rmSync(tmp2, { recursive: true, force: true }); }
+  }
+
+  /* ---- the preflop lookahead under ICM against the solved push/fold game (docs/accuracy section 7's spots) ---- */
+  {
+    const SP = require('./lib/spots.js')(PT), rows = [];
+    for (const [seed, label, o] of [[78524, 'bubble', { format: 'mtt', stage: 'bubble', tableSize: 9 }], [3668419428, 'final table', { format: 'mtt', stage: 'final', tableSize: 9 }], [78000, 'early, antes', { format: 'mtt', stage: 'early', tableSize: 9 }]]) {
+      PT.seed(seed);
+      const G = PT.setupSpot(Object.assign({ mode: 'random', villainType: 'reg', sit: 'pushfold', heroPos: 'SB' }, o));
+      let g = 0; while (!G.over && g++ < 50 && !(G.toAct === G.hero && G.phase !== 'script')) if (!SP.botStep(G)) break;
+      const sp = !G.over && G.toAct === G.hero ? PT.pushFoldSpot(G, G.hero) : null;
+      if (!sp || sp.role !== 'sb') { rows.push({ label, miss: true }); continue; }
+      const ref = PT.pushFoldSolve(sp.g, { maxIter: 100000, maxMs: 8000, target: 1e-5 }), h = G.hero;
+      let ag = 0, tot = 0, pl = 0;
+      for (let k = 0; k < 169; k++) {
+        const c = PT.CLASS_COMBOS[k][0]; G.players[h].hand = [PT.CA[c], PT.CB[c]];
+        const E = PT.evaluate(G, h, {}); if (!E.pfLook || !E.pfLook.allin) continue;
+        const look = E.pfLook.allin.ev, w = PT.classSize(k); tot += w; if ((look > 0) === (ref.evPush(k) > 0)) ag += w; if (look > 0) pl += w;
+      }
+      rows.push({ label, eff: sp.eff, look: pl / tot, ref: ref.pushShare(), agree: ag / tot });
+    }
+    M.icmLookahead = rows;
+    console.log('   ' + rows.map(r => r.miss ? `${r.label}: no spot` : `${r.label} ${r.eff.toFixed(1)}bb: lookahead shoves ${pc(r.look)}, solved ${pc(r.ref)}, same choice ${pc(r.agree)}`).join('\n   '));
+    ok(rows.every(r => !r.miss && r.agree >= 0.93 && Math.abs(r.look - r.ref) <= 0.08),
+      `7 ICM lookahead: shoves within 8 points of the solved game and makes its choice for at least 93% of hands on the bubble at 7bb, a final table at 14bb and an early stage with antes`);
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed${known.length ? `, ${known.length} known` : ''} (${lap()})`);

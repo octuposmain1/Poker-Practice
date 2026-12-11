@@ -266,6 +266,20 @@ function combine(G, h, c, A, V, ctx, role) {
      includes the chance that nobody calls, P0, as a win. */
   if (multi && multi.every(o => o.vi != null && o.w)) { const e = multiEquity(ctx.ro, multi); if (e != null) Eprod = Math.max(P0, Math.min(1, e)); }
   const BFc = bfW > 0 ? bfS / bfW : 1;
+  /* ICM: the branches are valued in chips at the called pot's gain per chip (gain / w in bfAt), so the pot taken when
+     everybody folds needs its own gain per chip against that one. Prize equity is concave in chips: a small pot is worth
+     more per chip than a big one, so valuing it as plain chips undervalued fold equity (the lookahead shoved too little
+     on bubbles and final tables; docs/accuracy section 7). Weighted over the callers like BFc. */
+  let WGc = 1;
+  if (ctx.icm && bfW > 0 && P0 > 1e-6 && winAll > 0) {
+    let s = 0;
+    for (const v of V) {
+      const den = v.resp ? v.pc + v.pf : 1, qq = v.resp ? (den > 1e-9 ? v.pc / den : 0) : 1; if (!(qq > 0)) continue;
+      const gC = PT.icmGainRate(G, h, v.q.i, others + h0 + callAdd(v)), gA = PT.icmGainRate(G, h, v.q.i, winAll);
+      s += qq * (gC > 1e-12 ? Math.max(0.5, Math.min(3, gA / gC)) : 1);
+    }
+    WGc = s / bfW;
+  }
   const out = (pw, win, lose, base) => outB(BFc, pw, win, lose, base);
   /* Chips lost when called: only up to the biggest stack among those who call (the rest of the hero's bet comes back).
      Callers in order of how much they can put in; each sets the risk when no bigger one calls. Expected over who calls,
@@ -284,7 +298,8 @@ function combine(G, h, c, A, V, ctx, role) {
     noIP *= 1 - qq;
   }
   let EVnoR, share = 1, potCalled = potNow, R = 1;
-  if (P0 >= 0.99999) EVnoR = winAll;
+  const winAllV = winAll * WGc;
+  if (P0 >= 0.99999) EVnoR = winAllV;
   else {
     share = (Eprod - P0) / (1 - P0); potCalled = potNow + add / (1 - P0);
     const pIP = Math.max(0, Math.min(1, (noIP - P0) / (1 - P0)));
@@ -298,13 +313,13 @@ function combine(G, h, c, A, V, ctx, role) {
     /* Preflop, a hand ahead of the callers' range also wins chips from the stack behind on later streets, which the
        one-step lookahead doesn't see: X chips more go in when called, X = PF.impW of the stack behind but at most
        PF.impSpr pots, for a share above one half (fully from PF.impFull). Valued like the rest of the called pot. */
-    let EVn = P0 * winAll + (1 - P0) * out(Math.min(1, R * share), potCalled - A, Ac);
+    let EVn = P0 * winAllV + (1 - P0) * out(Math.min(1, R * share), potCalled - A, Ac);
     if (live && G.street === 0 && share > 0.5) {
       const X = F.impW * Math.min(effBehind, F.impSpr * potCalled) * Math.min(1, (share - 0.5) / (F.impFull - 0.5));
       EVn += (1 - P0) * Math.max(0, out(share, X * nOpp, X, potCalled));
     }
     const cw = live ? Math.max(0, Math.min(1, (F.cmHi - spr) / (F.cmHi - F.cmLo))) : 0;
-    EVnoR = cw > 0 ? (1 - cw) * EVn + cw * (P0 * winAll + (1 - P0) * out(Math.min(1, share), potCalled + effBehind * nOpp - A, Ac + effBehind)) : EVn;
+    EVnoR = cw > 0 ? (1 - cw) * EVn + cw * (P0 * winAllV + (1 - P0) * out(Math.min(1, share), potCalled + effBehind * nOpp - A, Ac + effBehind)) : EVn;
   }
   let EVr = 0, prev = 1;
   const raises = [];
@@ -560,9 +575,36 @@ function evaluate(G, h, o) {
     lookahead(G, h, E);
     if (solvable && !tried) useSolver(G, h, E, o && o.budget, t0);
   }
-  if (G.street === 0 && PT.pushFoldRows) PT.pushFoldRows(G, h, E);
+  if (G.street === 0 && !(PT.pushFoldRows && PT.pushFoldRows(G, h, E))) preflopTableRows(G, h, E);
   E.ms = Date.now() - t0;
   return E;
+}
+/* The hero's preflop decision from the preflop table (preflop_data.js), where the spot's live chart carries solved EVs
+   (relative to folding): the fold, the call (or check) and the chart's raise (the all-in on a jam node, else the hero's
+   option nearest the chart's size, within 15%) take the chart's EVs and its frequencies for the hero's class. Other
+   sizes keep the lookahead's rows, as do the rows against the table's real styles ('act'). The lookahead's replaced
+   rows stay in E.pfLook. */
+function preflopTableRows(G, h, E) {
+  if (G.street !== 0 || !PT.preflopPolicy || !E.res || !E.res.base) return false;
+  const pol = PT.preflopPolicy(G, h, 'base', () => PT.prePolicy(PT.preView(G, h), PT.TYPES.reg)), tb = pol && pol.table;
+  if (!tb || !tb.ev) return false;
+  const me = G.players[h], k = PT.classOf(me.hand[0], me.hand[1]), L = PT.legal(G, h), opts = E.opts;
+  const iF = opts.findIndex(o => o.kind === 'fold'), iC = opts.findIndex(o => o.kind === 'call' || o.kind === 'check');
+  let iR = -1;
+  if (L.canRaise && tb.jam) iR = opts.findIndex(o => o.kind === 'raise' && o.to >= L.maxTo);
+  else if (L.canRaise && pol.raiseTo > 0) {
+    let near = Infinity;
+    opts.forEach((o, j) => { const d = o.kind === 'raise' ? Math.abs(o.to - pol.raiseTo) : Infinity; if (d < near && d <= Math.max(0.15 * pol.raiseTo, 50)) { near = d; iR = j; } });
+  }
+  const rows = [[iF, 0, 'fold'], [iC, 1, 'call'], [iR, 2, 'raise']].filter(r => r[0] >= 0);
+  if (!rows.length) return false;
+  E.pfLook = {};
+  for (const [i, a, name] of rows) {
+    E.pfLook[name] = E.res.base[i];
+    E.res.base[i] = Object.assign({}, E.res.base[i], { ev: tb.ev[k * 3 + a], freq: pol.p[k * 3 + a], solver: true });
+  }
+  E.method = 'Preflop table'; E.table = { key: tb.key, depth: tb.depth, src: tb.src, d: tb.d };
+  return true;
 }
 /* The one-step lookahead's rows for every option (and its context and equity now) */
 function lookahead(G, h, E) {
@@ -656,5 +698,5 @@ function errorType(a, b) {
   return 'Other';
 }
 
-Object.assign(PT, { HERO_SIZES, evaluate, evalCustom, multiEquity, riverRows, streetRows, turnRows, handoffOf, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
+Object.assign(PT, { HERO_SIZES, evaluate, preflopTableRows, evalCustom, multiEquity, riverRows, streetRows, turnRows, handoffOf, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
 })(typeof window !== 'undefined' ? window : globalThis);
