@@ -46,6 +46,11 @@ cargo test --release
 
 ## Known limits
 
-At 40bb the button plays about 94% of hands (fold 6%). Real heads-up solutions fold roughly 12–20%. The coarse
-postflop abstraction lets weak hands realize too much equity in position. The likely fixes are finer turn and river
-sizes and buckets that see the opponent's range.
+- Unraked heads-up 40bb, the button still plays about 96% of hands (fold 4%). With a 5% / 3bb rake it folds 16%. Real
+  unraked heads-up solutions fold roughly 12–20%, so weak hands still realize too much equity in position. Per-flop
+  strategies and finer buckets (16/16/20) did not change this; the likely fixes are more postflop bet sizes and
+  buckets that see the opponent's range.
+- The in-sample exploitability (the `--check` figure) is mostly the best response fitting the noise of its sample
+  runouts, so it flattens. The held-out figure, fitted on half the runouts and scored on the other half, shows the
+  trend. `--full-br` is the abstraction's total error.
+- 6-max pots are two-player only (ADR-002): no cold-call or squeeze lines.

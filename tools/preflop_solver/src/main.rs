@@ -96,7 +96,7 @@ fn main() {
         rayon::current_num_threads(), s.measure_s);
     println!("memory: estimate {:.0} MB (postflop tables {:.0} MB); peak RSS {}", est as f64 / 1048576.0, (fd.len() * tree.n_post * 8) as f64 / 1048576.0,
         peak_rss_mb().map(|x| format!("{x:.0} MB")).unwrap_or_else(|| "n/a on this OS".into()));
-    for (it, e) in &s.history { println!("convergence: iteration {it:>6} exploitability {e:.4} bb/hand ({:.1} mbb/hand)", 1000.0 * e); }
+    for (it, e, h) in &s.history { println!("convergence: iteration {it:>6} exploitability {:.1} mbb/hand in-sample, {:.1} held out", 1000.0 * e, 1000.0 * h); }
     if opts.full_br { println!("exploitability against a full-information best response (abstraction error included): {:.4} bb/hand", m.expl_full); }
     let vals: Vec<String> = m.v.iter().enumerate().map(|(p, v)| format!("{} {:+.4}", cfg.pos(p), v)).collect();
     println!("values (bb/hand): {}, expected rake {:.4}, sum + rake {:+.2e}", vals.join(", "), m.rake, m.v.iter().sum::<f64>() + m.rake);

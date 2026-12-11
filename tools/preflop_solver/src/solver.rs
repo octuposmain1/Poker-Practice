@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mode { Train, Eval, Br, BrAbs, Rake }
+pub enum Mode { Train, Eval, Br, BrAbs, BrHold, Rake }
 
 #[derive(Clone, Debug)]
 pub struct Opts {
@@ -64,7 +64,7 @@ pub struct Solver<'a> {
     pub opts: Opts,
     pub iter: usize,
     pub captures: HashMap<usize, Capture>,
-    pub history: Vec<(usize, f64)>,
+    pub history: Vec<(usize, f64, f64)>,
     /// seconds spent in measure()
     pub measure_s: f64,
 }
@@ -86,6 +86,24 @@ fn disjoint(k: usize, x: &[f64], t: f64, c: &[f64; 52]) -> f64 {
     t - c[cb.a[k] as usize] - c[cb.b[k] as usize] + x[k]
 }
 fn disj_all(x: &[f64]) -> Vec<f64> { let (t, c) = sums(x); (0..NC).map(|k| disjoint(k, x, t, &c)).collect() }
+
+/// which runouts of a flop fit a held-out best response: those of every other turn (all of them with one turn only)
+fn held_out(boards: &[Board]) -> Vec<bool> {
+    let mut turns: Vec<usize> = vec![];
+    for b in boards { if !turns.contains(&b.t) { turns.push(b.t); } }
+    if turns.len() < 2 { return vec![true; boards.len()]; }
+    boards.iter().map(|b| turns.iter().position(|&t| t == b.t).unwrap() % 2 == 0).collect()
+}
+/// the runouts a held-out best response is scored on, weighted to the flop's full weight
+fn held_out_boards(bd: &[Vec<Board>]) -> Vec<Vec<Board>> {
+    bd.iter().map(|boards| {
+        let fit = held_out(boards);
+        let n = fit.iter().filter(|&&x| !x).count();
+        if n == 0 { return boards.clone(); }
+        let scale = boards.len() as f64 / n as f64;
+        boards.iter().zip(&fit).filter(|(_, &f)| !f).map(|(b, _)| Board { w: b.w * scale, ..*b }).collect()
+    }).collect()
+}
 
 /// reusable range vectors, so the postflop recursion allocates nothing once warm
 #[derive(Default)]
@@ -195,7 +213,7 @@ impl<'a> Solver<'a> {
                     (pot - rk) * e - mine * disjoint(k, opp, t, &c)
                 }).collect()
             }
-            Kind::Deal if mode == Mode::BrAbs || mode == Mode::Br => self.deal_abs(id, p, mode == Mode::Br, own, opp, ext, bd),
+            Kind::Deal if matches!(mode, Mode::BrAbs | Mode::Br | Mode::BrHold) => self.deal_abs(id, p, mode, own, opp, ext, bd),
             Kind::Deal => self.deal(id, p, mode, own, opp, ext, bd),
             Kind::Showdown => unreachable!("preflop showdown goes through Deal"),
             Kind::Decision => {
@@ -211,7 +229,7 @@ impl<'a> Solver<'a> {
                     }
                     let mut v = vec![0.0; NC];
                     let mut best = vec![0usize; NCL];
-                    if mode == Mode::BrAbs {
+                    if mode == Mode::BrAbs || mode == Mode::BrHold {
                         for cl in 0..NCL {
                             let sc = |a: usize| cb.of_class[cl].iter().map(|&k| vals[a][k as usize]).sum::<f64>();
                             best[cl] = (0..na).max_by(|&x, &y| sc(x).partial_cmp(&sc(y)).unwrap().then(y.cmp(&x))).unwrap();
@@ -221,7 +239,7 @@ impl<'a> Solver<'a> {
                         let row = cb.cls[k] as usize * na;
                         v[k] = match mode {
                             Mode::Br => (0..na).map(|a| vals[a][k]).fold(f64::MIN, f64::max),
-                            Mode::BrAbs => vals[best[cb.cls[k] as usize]][k],
+                            Mode::BrAbs | Mode::BrHold => vals[best[cb.cls[k] as usize]][k],
                             _ => (0..na).map(|a| sg[row + a] * vals[a][k]).sum(),
                         };
                     }
@@ -302,7 +320,7 @@ impl<'a> Solver<'a> {
     /// Full (`full`): one action per combo and the cards dealt so far (flop; flop and turn; the whole board), so it
     /// never sees a card before it falls.
     #[allow(clippy::too_many_arguments)]
-    fn deal_abs(&self, id: usize, p: usize, full: bool, own: &[f64], opp: &[f64], ext: &[f64], bd: &[Vec<Board>]) -> Vec<f64> {
+    fn deal_abs(&self, id: usize, p: usize, mode: Mode, own: &[f64], opp: &[f64], ext: &[f64], bd: &[Vec<Board>]) -> Vec<f64> {
         let cb = combos();
         let child = self.tree.nodes[id].children[0];
         let np = self.tree.n_post;
@@ -312,9 +330,16 @@ impl<'a> Solver<'a> {
             };
             let (ow, op, sc) = (per(own, false), per(opp, true), per(ext, true));
             let (rg, ss) = (&self.rpost[f * np..(f + 1) * np], &self.spost[f * np..(f + 1) * np]);
-            let r = self.post_multi(child, p, full, &ow, &op, &sc, boards, rg, ss);
+            let full = mode == Mode::Br;
+            // held out: the best response is fitted on half the turns and scored on the other half
+            let fit = if mode == Mode::BrHold { held_out(boards) } else { vec![true; boards.len()] };
+            let scale = if mode == Mode::BrHold { boards.len() as f64 / fit.iter().filter(|&&x| !x).count() as f64 } else { 1.0 };
+            let r = self.post_multi(child, p, full, &fit, &ow, &op, &sc, boards, rg, ss);
             let mut v = vec![0.0; NC];
-            for (bi, vb) in r.iter().enumerate() { for k in 0..NC { v[k] += self.kconst * boards[bi].w * vb[k]; } }
+            for (bi, vb) in r.iter().enumerate() {
+                if mode == Mode::BrHold && fit[bi] { continue; }
+                for k in 0..NC { v[k] += self.kconst * boards[bi].w * scale * vb[k]; }
+            }
             v
         }).collect();
         let mut v = vec![0.0; NC];
@@ -323,7 +348,7 @@ impl<'a> Solver<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn post_multi(&self, id: usize, p: usize, full: bool, own: &[Vec<f64>], opp: &[Vec<f64>], sc: &[Vec<f64>], boards: &[Board], rg: &[f32], ss: &[f32]) -> Vec<Vec<f64>> {
+    fn post_multi(&self, id: usize, p: usize, full: bool, fit: &[bool], own: &[Vec<f64>], opp: &[Vec<f64>], sc: &[Vec<f64>], boards: &[Board], rg: &[f32], ss: &[f32]) -> Vec<Vec<f64>> {
         let n = &self.tree.nodes[id];
         if n.kind != Kind::Decision {
             return boards.par_iter().enumerate().map(|(bi, b)| { let mut ar = Arena::default(); self.term(n, p, Mode::Eval, &opp[bi], &sc[bi], b, &mut ar) }).collect();
@@ -333,7 +358,7 @@ impl<'a> Solver<'a> {
         for x in 0..n.nb { row_strat(rg, ss, n.info + x * na, na, true, &mut sg[x * na..(x + 1) * na]); }
         let bk: Vec<Vec<usize>> = boards.iter().enumerate().map(|(bi, b)| (0..NC).map(|k| if sc[bi][k] == 0.0 { usize::MAX } else { self.bucket(n.street, b, k) }).collect()).collect();
         if n.player as usize == p {
-            let vals: Vec<Vec<Vec<f64>>> = (0..na).map(|a| self.post_multi(n.children[a], p, full, own, opp, sc, boards, rg, ss)).collect();
+            let vals: Vec<Vec<Vec<f64>>> = (0..na).map(|a| self.post_multi(n.children[a], p, full, fit, own, opp, sc, boards, rg, ss)).collect();
             // the group each (board, combo) decides in
             let (ng, key): (usize, Vec<Vec<usize>>) = if full {
                 let mut turns: Vec<usize> = boards.iter().map(|b| b.t).collect(); turns.sort_unstable(); turns.dedup();
@@ -343,6 +368,7 @@ impl<'a> Solver<'a> {
             } else { (n.nb, bk.clone()) };
             let mut score = vec![0.0; ng * na];
             for (bi, b) in boards.iter().enumerate() {
+                if !fit[bi] { continue; }
                 for k in 0..NC { let x = key[bi][k]; if x == usize::MAX { continue; } for a in 0..na { score[x * na + a] += b.w * vals[a][bi][k]; } }
             }
             let bk = key;
@@ -353,7 +379,7 @@ impl<'a> Solver<'a> {
             for a in 0..na {
                 let oa: Vec<Vec<f64>> = (0..boards.len()).map(|bi| (0..NC).map(|k| { let x = bk[bi][k]; if x == usize::MAX { 0.0 } else { opp[bi][k] * sg[x * na + a] } }).collect()).collect();
                 if oa.iter().all(|r| r.iter().all(|&x| x == 0.0)) { continue; }
-                let w = self.post_multi(n.children[a], p, full, own, &oa, sc, boards, rg, ss);
+                let w = self.post_multi(n.children[a], p, full, fit, own, &oa, sc, boards, rg, ss);
                 for bi in 0..boards.len() { for k in 0..NC { v[bi][k] += w[bi][k]; } }
             }
             v
@@ -549,10 +575,12 @@ impl<'a> Solver<'a> {
         let mut br = v.clone();
         for &p in &seats { br[p] = self.root(p, Mode::BrAbs, bd); }
         let expl = seats.iter().map(|&p| br[p] - v[p]).sum::<f64>() / seats.len() as f64;
+        let hb = held_out_boards(bd);
+        let expl_held = seats.iter().map(|&p| self.root(p, Mode::BrHold, bd) - self.root(p, Mode::Eval, &hb)).sum::<f64>() / seats.len() as f64;
         let expl_full = if self.opts.full_br { seats.iter().map(|&p| self.root(p, Mode::Br, bd) - v[p]).sum::<f64>() / seats.len() as f64 } else { f64::NAN };
         let o = self.tree.cfg.opener;
         let rake = self.root(o, Mode::Rake, bd);
-        Measure { v, br, expl, expl_full, rake }
+        Measure { v, br, expl, expl_held, expl_full, rake }
     }
 
     pub fn run(&mut self) -> Measure {
@@ -561,12 +589,12 @@ impl<'a> Solver<'a> {
             self.iterate();
             if self.opts.check_every > 0 && self.iter % self.opts.check_every == 0 && self.iter < self.opts.iters {
                 let m = self.measure(&eval);
-                self.history.push((self.iter, m.expl));
-                if self.opts.verbose { eprintln!("  iteration {:>6}: exploitability {:.4} bb/hand ({:.1} mbb/hand)", self.iter, m.expl, 1000.0 * m.expl); }
+                self.history.push((self.iter, m.expl, m.expl_held));
+                if self.opts.verbose { eprintln!("  iteration {:>6}: exploitability {:.1} mbb/hand (held out {:.1})", self.iter, 1000.0 * m.expl, 1000.0 * m.expl_held); }
             }
         }
         let m = self.measure(&eval);
-        self.history.push((self.iter, m.expl));
+        self.history.push((self.iter, m.expl, m.expl_held));
         m
     }
 
@@ -619,5 +647,7 @@ impl<'a> Solver<'a> {
 #[derive(Clone, Debug)]
 /// v, br: per seat. expl: exploitability in the abstract game (a best response restricted to the same infosets: one
 /// action per class preflop and per flop, node and bucket postflop), the convergence metric; expl_full: against a best
-/// response that sees its exact cards (abstraction error included; only with Opts::full_br)
-pub struct Measure { pub v: Vec<f64>, pub br: Vec<f64>, pub expl: f64, pub expl_full: f64, pub rake: f64 }
+/// response that sees its exact cards (abstraction error included; only with Opts::full_br); expl_held: the abstract
+/// best response fitted on half the measuring runouts and scored on the other half, which removes the gain it gets from
+/// fitting their noise (it can be slightly negative)
+pub struct Measure { pub v: Vec<f64>, pub br: Vec<f64>, pub expl: f64, pub expl_held: f64, pub expl_full: f64, pub rake: f64 }
