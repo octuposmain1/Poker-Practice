@@ -1,0 +1,18 @@
+[package]
+name = "preflop_solver"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Clean-room heads-up preflop DCFR solver with an abstracted postflop, exporting v2 preflop chart nodes"
+publish = false
+
+[dependencies]
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.test]
+opt-level = 3
