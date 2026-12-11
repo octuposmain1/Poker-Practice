@@ -139,6 +139,11 @@ tr.few td{color:var(--mute)}
 .decs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .dchip{min-height:36px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:13px;font-weight:600}
 .dchip[aria-pressed=true]{border-color:var(--ink)}
+.review{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}.rv{border:1px solid var(--line);border-radius:8px;background:var(--panel2);padding:6px 8px}.rv.sel{border-color:var(--ink)}
+.rvb{display:flex;gap:8px;align-items:center;width:100%;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer}.rvt{margin:4px 0 4px 38px;font-size:13px;color:#cfe0d6}.rv .mini{margin-left:38px}
+.rvh{margin:14px 0 0;font-size:15px}.gl{display:inline-flex;justify-content:center;min-width:30px;font-weight:800;font-size:15px;border-radius:6px;padding:1px 4px;background:#26332d}
+.gl-exploit{color:#57d3ff}.gl-best{color:var(--best)}.gl-good{color:#9fdcae}.gl-inacc{color:var(--inacc)}.gl-mistake{color:var(--bad)}.gl-blunder{color:var(--blun)}
+.elo{font-size:12px;font-weight:700;padding:0 6px;border-radius:6px;background:#26332d}.elo.pos{color:var(--best)}.elo.neg{color:var(--bad)}.badge.rated{background:#3d3418;color:#f6e3a6}.elocard{margin-bottom:14px}
 .dchip.v-best{color:var(--best)}.dchip.v-inacc{color:var(--inacc)}.dchip.v-mistake{color:var(--bad)}.dchip.v-blunder{color:var(--blun)}
 .summary .big{font-size:26px;font-weight:800;line-height:1.1}
 .leaks{padding:18px max(3vw,14px) 48px;max-width:1240px;margin:0 auto}
@@ -328,6 +333,7 @@ tr.me td{color:var(--sel);font-weight:700}
   <div class="form">
     <label class="fld">Your level<select id="sLevel"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label>
     <label class="fld">Opponent speed<select id="sSpeed"><option value="instant">Instant</option><option value="fast">Fast</option><option value="normal">Normal</option><option value="slow">Slow</option></select></label>
+    <label class="fld">Show amounts in<select id="sUnit"><option value="bb">Big blinds (bb)</option><option value="chips">Chips ($1/$2 in cash games, real blind levels in tournaments)</option></select></label>
     <label class="fld">Grading engine<select id="sEngine" aria-describedby="sEngineH"><option value="dcfr">Equilibrium (DCFR)</option><option value="fast">Fast (1-step)</option></select></label>
     <label class="fld">Rake, % of the pot<input type="number" id="sRakePct" min="0" max="10" step="0.5" inputmode="decimal" aria-describedby="sRakeH"></label>
     <label class="fld">Rake cap, big blinds<input type="number" id="sRakeCap" min="0" max="50" step="0.5" inputmode="decimal" aria-describedby="sRakeH"></label>
@@ -368,6 +374,7 @@ tr.me td{color:var(--sel);font-weight:700}
 <script src="js/table_br.js"></script>
 <script src="js/session.js"></script>
 <script src="js/runs.js"></script>
+<script src="js/elo.js"></script>
 <script src="js/storage.js"></script>
 <script src="js/coach.js"></script>
 <script src="js/solver.js"></script>

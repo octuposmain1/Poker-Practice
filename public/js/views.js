@@ -46,6 +46,33 @@ function lineChart(s, pts, o) {
   s.onpointerleave = () => { const g = s.querySelector('.hov'); if (g) g.remove(); tip.hidden = true; };
 }
 
+/* Two aligned series on their own scales (elo.js dualPaths): a on the left axis (bankroll), b on the right (Elo),
+   with a legend and one tooltip for both. o: { fa, fb (axis labels), ta, tb (tooltip values), ca, cb (colors), la, lb, xlabel, empty, at } */
+function dualChart(s, a, b, o) {
+  const W = s.clientWidth, Hh = s.clientHeight; if (!W) return;
+  const box = s.parentElement; let tip = box.querySelector('.ctip');
+  if (!tip) { tip = document.createElement('div'); tip.className = 'ctip'; tip.setAttribute('aria-hidden', 'true'); box.appendChild(tip); }
+  tip.hidden = true; s.onpointermove = s.onpointerdown = s.onpointerleave = null;
+  if (a.length < 2) { s.innerHTML = `<text x="${W / 2}" y="${Hh / 2}" fill="#9db0a6" text-anchor="middle" font-size="14">${esc(o.empty)}</text>`; return; }
+  const pad = { l: 48, r: 52, t: 22, b: 26 }, P = PT.ELO.dualPaths(a, b, W, Hh, pad);
+  const tk = (r, Y, f, x, anchor) => r ? [r.lo, (r.lo + r.hi) / 2, r.hi].map(v => `<text x="${x}" y="${Y(v) + 4}" fill="#9db0a6" font-size="13" text-anchor="${anchor}">${f(v)}</text>`).join('') : '';
+  const grid = P.ra ? [P.ra.lo, (P.ra.lo + P.ra.hi) / 2, P.ra.hi].map(v => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${P.Ya(v)}" y2="${P.Ya(v)}" stroke="#2a3631"/>`).join('') : '';
+  const zero = P.ra && P.ra.lo < 0 && P.ra.hi > 0 ? `<line x1="${pad.l}" x2="${W - pad.r}" y1="${P.Ya(0)}" y2="${P.Ya(0)}" stroke="#6b7d74" stroke-dasharray="4 4"/>` : '';
+  const legend = `<g font-size="12" fill="#cfe0d6"><rect x="${pad.l}" y="4" width="12" height="3" fill="${o.ca}"/><text x="${pad.l + 16}" y="10">${esc(o.la)}</text><rect x="${pad.l + 130}" y="4" width="12" height="3" fill="${o.cb}"/><text x="${pad.l + 146}" y="10">${esc(o.lb)}</text></g>`;
+  s.innerHTML = `${grid}${zero}${tk(P.ra, P.Ya, o.fa, pad.l - 6, 'end')}${tk(P.rb, P.Yb, o.fb, W - pad.r + 6, 'start')}<path d="${P.pa}" fill="none" stroke="${o.ca}" stroke-width="2.5" stroke-linejoin="round"/>${P.pb ? `<path d="${P.pb}" fill="none" stroke="${o.cb}" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="6 3"/>` : ''}${legend}<text x="${W - pad.r}" y="${Hh - 8}" fill="#9db0a6" font-size="13" text-anchor="end">${esc(o.xlabel)}</text>`;
+  s.onpointermove = s.onpointerdown = e => {
+    const x = e.clientX - s.getBoundingClientRect().left;
+    const i = Math.max(0, Math.min(P.N - 1, Math.round((x - pad.l) / Math.max(1, W - pad.l - pad.r) * (P.N - 1))));
+    let g = s.querySelector('.hov');
+    if (!g) { g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.setAttribute('class', 'hov'); s.appendChild(g); }
+    const va = a[i], vb = b[i];
+    g.innerHTML = `<line x1="${P.X(i)}" x2="${P.X(i)}" y1="${pad.t}" y2="${Hh - pad.b}" stroke="#9db0a6" stroke-dasharray="3 3"/>${va != null && P.ra ? `<circle cx="${P.X(i)}" cy="${P.Ya(va)}" r="4.5" fill="${o.ca}" stroke="#0d1210" stroke-width="2"/>` : ''}${vb != null && P.rb ? `<circle cx="${P.X(i)}" cy="${P.Yb(vb)}" r="4.5" fill="${o.cb}" stroke="#0d1210" stroke-width="2"/>` : ''}`;
+    tip.textContent = `${o.at(i)}: ${va != null ? o.ta(va) : '–'} · ${vb != null ? o.tb(vb) : '–'}`; tip.hidden = false;
+    const tw = tip.offsetWidth; tip.style.left = Math.max(4, Math.min(W - tw - 4, P.X(i) - tw / 2)) + 'px';
+  };
+  s.onpointerleave = () => { const g = s.querySelector('.hov'); if (g) g.remove(); tip.hidden = true; };
+}
+
 /* ---------- Toast with undo ---------- */
 let toastT = 0;
 function toast(msg, undo) {
@@ -182,6 +209,7 @@ function renderRunbar() {
       info.push(`Pays ${r.payouts.length}`);
     }
     info.push(r.cfg.exam ? 'Exam mode' : `EV lost <b>${r.stats.loss.toFixed(1)}bb</b>`);
+    info.push(r.cfg.rated ? `<span class="badge rated" title="This table counts toward your Elo. Grades show when each hand ends.">Rated · Elo ${Math.round(ELO.S.r)}</span>` : '<span class="badge" title="Practice: this table does not change your Elo">Unrated</span>');
     btns = live ? `<button class="btn ghost" id="rbPause">Pause</button><button class="btn ghost" id="rbEnd">${endArm ? 'Click again to end' : 'End early'}</button>` : '<button class="btn" id="rbReport">See the report</button>';
   } else {
     info.push(`<b>${play.kind === 'drill' ? 'Drill: ' + esc(DRILL[play.type].toLowerCase()) : 'Replay'}</b>`, esc(play.rec.label || ''), esc(when(play.rec.t)));
@@ -198,12 +226,14 @@ function renderRunbar() {
 }
 
 /* ---------- Lobby ---------- */
-const LOB = load('pdt-lobby', { cash: { hands: 50, size: 6, depth: 100, opp: 'mix', exam: false }, tour: { type: 'sng', sng: 9, field: 45, size: 9, struct: 'turbo', opp: 'mix', exam: false } });
+const LOB = load('pdt-lobby', { cash: { hands: 50, size: 6, depth: 100, opp: 'mix', exam: false, rated: true }, tour: { type: 'sng', sng: 9, field: 45, size: 9, struct: 'turbo', opp: 'mix', exam: false, rated: true } });
+const RATED = [[1, 'Rated: counts toward your Elo'], [0, 'Unrated: practice']];
+const ratedOn = o => o.rated !== false; // lobbies saved before Elo existed start rated
 function runCard(r) {
   const s = sumOf(r), live = r.status === 'live';
   const badge = live ? '<span class="badge live">In progress</span>' : r.status === 'ended' ? '<span class="badge">Ended early</span>' : r.place === 1 ? '<span class="badge win">Winner</span>' : r.prize ? '<span class="badge win">In the money</span>' : '<span class="badge">Finished</span>';
   const ev = r.cfg.exam && live ? 'exam mode' : `${s.perDec.toFixed(2)}bb lost per decision`;
-  return `<article class="runcard" data-run="${esc(r.id)}"><div class="rcm"><h3>${esc(runTitle(r))} ${badge}</h3><p>${esc(runResult(r))}</p><p class="muted">${esc(when(r.t0))} · ${s.hands} hand${s.hands === 1 ? '' : 's'} · ${ev}</p></div><div class="acts">${live ? '<button class="btn pri" data-r="resume">Resume</button><button class="btn ghost" data-r="end">End</button>' : ''}<button class="btn" data-r="report">Report</button></div></article>`;
+  return `<article class="runcard" data-run="${esc(r.id)}"><div class="rcm"><h3>${esc(runTitle(r))} ${badge}${r.cfg.rated ? ' <span class="badge rated">Rated</span>' : ''}</h3><p>${esc(runResult(r))}</p><p class="muted">${esc(when(r.t0))} · ${s.hands} hand${s.hands === 1 ? '' : 's'} · ${ev}</p></div><div class="acts">${live ? '<button class="btn pri" data-r="resume">Resume</button><button class="btn ghost" data-r="end">End</button>' : ''}<button class="btn" data-r="report">Report</button></div></article>`;
 }
 function wireRunCards(el) {
   el.querySelectorAll('.runcard [data-r]').forEach(b => b.onclick = () => {
@@ -230,6 +260,7 @@ function showLobby(kind) {
       <label class="fld">Starting stack${selHTML('lDepth', c.depth, [[40, '40bb'], [100, '100bb'], [200, '200bb']])}</label>
       <label class="fld">Opponents${selHTML('lOpp', c.opp, OPP)}</label>
       <label class="fld">Grades${selHTML('lExam', c.exam ? 1 : 0, GRADES)}</label>
+      <label class="fld">Elo${selHTML('lRated', ratedOn(c) ? 1 : 0, RATED)}</label>
     </div>
     <p class="muted">Each opponent keeps the same playing style for the whole session.</p>
     <div class="foot left"><button class="btn pri" id="lStart">Start session</button></div>`;
@@ -244,6 +275,7 @@ function showLobby(kind) {
       <label class="fld">Structure${selHTML('lStruct', t.struct, Object.entries(PT.STRUCT).map(([k, v]) => [k, `${v.label}: ${v.blurb}`]))}</label>
       <label class="fld">Opponents${selHTML('lOpp', t.opp, OPP)}</label>
       <label class="fld">Grades${selHTML('lExam', t.exam ? 1 : 0, GRADES)}</label>
+      <label class="fld">Elo${selHTML('lRated', ratedOn(t) ? 1 : 0, RATED)}</label>
     </div>
     <p class="muted">${esc(pays)}.${sng ? '' : ' The other tables play in the background; tables break and rebalance as players bust. Big fields take a few hundred hands' + (S.autoNext ? ', so the next hand deals itself after you fold (you can change that in Settings).' : '.')}</p>
     <div class="foot left"><button class="btn pri" id="lStart">Start tournament</button></div>`;
@@ -256,10 +288,11 @@ function showLobby(kind) {
   if (kind === 'cash') { bind('lHands', c, 'hands', 1); bind('lSize', c, 'size', 1); bind('lDepth', c, 'depth', 1); bind('lOpp', c, 'opp'); }
   else { bind('lType', t, 'type'); bind('lSng', t, 'sng', 1); bind('lField', t, 'field', 1); bind('lTsize', t, 'size', 1); bind('lStruct', t, 'struct'); bind('lOpp', t, 'opp'); }
   $('#lExam').onchange = e => { (kind === 'cash' ? c : t).exam = e.target.value === '1'; store('pdt-lobby', LOB); };
+  $('#lRated').onchange = e => { (kind === 'cash' ? c : t).rated = e.target.value === '1'; store('pdt-lobby', LOB); };
   $('#lStart').onclick = () => {
-    if (kind === 'cash') startRun({ kind: 'cash', size: c.size, depth: c.depth, hands: c.hands, opp: c.opp, exam: c.exam, rake: rakeCfg() });
-    else if (t.type === 'sng') startRun({ kind: 'sng', size: t.sng, struct: t.struct, opp: t.opp, exam: t.exam });
-    else startRun({ kind: 'mtt', size: t.size, field: t.field, struct: t.struct, opp: t.opp, exam: t.exam });
+    if (kind === 'cash') startRun({ kind: 'cash', size: c.size, depth: c.depth, hands: c.hands, opp: c.opp, exam: c.exam, rated: ratedOn(c), rake: rakeCfg() });
+    else if (t.type === 'sng') startRun({ kind: 'sng', size: t.sng, struct: t.struct, opp: t.opp, exam: t.exam, rated: ratedOn(t) });
+    else startRun({ kind: 'mtt', size: t.size, field: t.field, struct: t.struct, opp: t.opp, exam: t.exam, rated: ratedOn(t) });
   };
   $('#lRes').onclick = () => setTab('results', { fresh: true });
   wireRunCards(el);
@@ -275,10 +308,16 @@ function renderResults() {
   if (RV.id) return renderReport(el);
   const L = RUNS.list;
   let h = '<h1>Results</h1><p class="muted">Every cash session and tournament you have played, newest first.</p>';
+  const E = ELO.S, cs = PT.ELO.careerSeries(HIST.list, E);
+  if (E.n) h += `<section class="box elocard"><h2>Your Elo</h2><div class="figs"><div class="fig"><b>${Math.round(E.r)}</b><span>Current rating</span></div><div class="fig"><b>${Math.round(E.pk)}</b><span>Peak</span></div><div class="fig"><b>${E.n}</b><span>Rated decisions</span></div></div><p class="muted">Elo scores the quality of your decisions in rated sessions and tournaments, not the cards: a good call that loses still gains. Deleting hands doesn't change it, and drills and replays don't count.</p>${cs.bank.length > 1 ? '<div class="chart"><svg id="crChart" role="img" aria-label="Net big blinds and Elo over your rated hands"></svg></div>' : ''}</section>`;
+  else h += '<section class="box elocard"><h2>Your Elo</h2><p class="muted">Play a rated cash session or tournament to get an Elo rating. It scores the quality of your decisions, not the cards.</p></section>';
   h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from the Cash session or Tournament tab.</div>';
   el.innerHTML = h;
   wireRunCards(el);
+  const cr = $('#crChart');
+  if (cr) chart(cr, () => dualChart(cr, cs.bank, cs.elo, eloChartOpts('rated hands', i => i ? 'Rated hand ' + i : 'Start', v => f1(v) + 'bb net')));
 }
+const eloChartOpts = (xlabel, at, ta, fa) => ({ ca: '#5fd6a0', cb: '#f6c453', la: 'Bankroll', lb: 'Elo', fa: fa || (v => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v))), fb: v => String(Math.round(v)), ta, tb: v => 'Elo ' + Math.round(v), xlabel, empty: 'Play a few hands to see the graph', at });
 function byCtx(items) {
   const m = new Map();
   for (const { d } of items) { if (!d.ctx) continue; const x = m.get(d.ctx) || { k: d.ctx, n: 0, loss: 0, good: 0 }; x.n++; x.loss += d.loss; if (d.v === 'best') x.good++; m.set(d.ctx, x); }
@@ -301,9 +340,13 @@ function renderReport(el) {
   let h = `<button class="btn ghost" id="rvBack">← All results</button><h1>${esc(head)}</h1><p class="muted">${esc(runTitle(run))}${run.cfg.exam ? ' · exam mode' : ''} · ${esc(when(run.t0))}${live ? ' · still in progress' : ''}</p>`;
   const fig = (b, t) => `<div class="fig"><b>${b}</b><span>${t}</span></div>`;
   h += `<div class="figs">${fig(s.hands, 'Hands played')}${fig(s.perDec.toFixed(2) + 'bb', 'EV lost per decision')}${fig(pc(s.acc), 'Decisions on the best line')}${run.kind === 'cash' ? fig(f1(s.bb100), 'bb per 100 hands') : fig(run.prize ? pc(run.prize) : '—', 'Share of the prize pool')}</div>`;
-  const evView = run.kind === 'cash' && S.rvChart === 'ev';
-  const chTitle = run.kind !== 'cash' ? 'Your stack over the tournament' : evView ? 'EV lost over the session' : 'Net result over the session';
-  const chSeg = run.kind === 'cash' ? `<div class="seg" role="group" aria-label="Graph"><button data-rc="net" aria-pressed="${!evView}">Net bb</button><button data-rc="ev" aria-pressed="${evView}">Cumulative EV lost</button></div>` : '';
+  // 'dual': bankroll (net, or the tournament stack) next to Elo, for rated runs; the default there
+  const ds = run.cfg.rated ? PT.ELO.runSeries(run, hands, ELO.S) : null, hasDual = !!(ds && ds.elo);
+  const dualView = hasDual && (S.rvChart === 'dual' || !S.rvChart || (run.kind !== 'cash' && S.rvChart !== 'net'));
+  const evView = !dualView && run.kind === 'cash' && S.rvChart === 'ev';
+  const chTitle = dualView ? (run.kind !== 'cash' ? 'Your stack and Elo over the tournament' : 'Bankroll and Elo over the session') : run.kind !== 'cash' ? 'Your stack over the tournament' : evView ? 'EV lost over the session' : 'Net result over the session';
+  const dualBtn = hasDual ? `<button data-rc="dual" aria-pressed="${dualView}">${run.kind === 'cash' ? 'Net + Elo' : 'Stack + Elo'}</button>` : '';
+  const chSeg = run.kind === 'cash' ? `<div class="seg" role="group" aria-label="Graph"><button data-rc="net" aria-pressed="${!evView && !dualView}">Net bb</button><button data-rc="ev" aria-pressed="${evView}">Cumulative EV lost</button>${dualBtn}</div>` : hasDual ? `<div class="seg" role="group" aria-label="Graph"><button data-rc="net" aria-pressed="${!dualView}">Stack</button>${dualBtn}</div>` : '';
   h += `<div class="chhead"><h2>${chTitle}</h2>${chSeg}</div><div class="chart"><svg id="rvChart" role="img" aria-label="${run.kind !== 'cash' ? 'Stack in big blinds by hand' : evView ? 'Cumulative EV lost in big blinds by hand' : 'Net big blinds by hand'}"></svg></div>`;
   h += `<section class="box sumbox"><h2>Coach's summary</h2>`;
   const mine = RV.busy === run.id, other = RV.busy && !mine;
@@ -316,7 +359,7 @@ function renderReport(el) {
   if (hands.length) h += `<h2>Hands with decisions</h2><table class="stack"><thead><tr><th>Hand</th><th>Cards</th><th>Situation</th><th class="n">Result</th><th class="n">EV lost</th><th></th></tr></thead><tbody>${hands.slice(-80).reverse().map(r => `<tr data-id="${esc(r.id)}"><td>${r.rh || ''}</td><td><span class="mc">${miniCards(r.cards)}</span></td><td>${esc((r.dec[0] && r.dec[0].ctx) || '')}${r.dec.length > 1 ? ` <span class="muted">+${r.dec.length - 1}</span>` : ''}</td><td class="n"><span class="${r.net >= 0 ? 'pos' : 'neg'}">${f1(+r.net)}</span></td><td class="n"><span class="vchip v-${worstV(r)}">${(+r.loss).toFixed(2)}</span></td><td class="n">${r.hand ? '<button class="mini" data-h="replay">Watch replay</button>' : ''}</td></tr>`).join('')}</tbody></table>`;
   if (run.events && run.events.length && run.kind !== 'cash') h += `<details class="evlog"><summary>Tournament log</summary><ol>${run.events.slice().reverse().map(x => `<li><span class="muted">Hand ${x.h}</span> ${esc(x.e)}</li>`).join('')}</ol></details>`;
   h += reportFoot(run, live);
-  el.innerHTML = h;
+  el.innerHTML = run.kind === 'cash' ? ux(h, { unit: S.unit, cash: true, bbc: null }) : h;
   $('#sumTxt').textContent = run.summary || '';
   wireReportFoot(run);
   if ($('#rvSum')) $('#rvSum').onclick = () => summarizeRun(run, s, ctx, worst, items.length);
@@ -330,6 +373,10 @@ function renderReport(el) {
   el.querySelectorAll('[data-rc]').forEach(b => b.onclick = () => { S.rvChart = b.dataset.rc; store('pdt-settings', S); renderResults(); });
   const at = i => i ? 'Hand ' + i : 'Start';
   const pts = evView ? evGraphOf(run) : run.graph || [];
+  const rc = $('#rvChart');
+  if (dualView) return chart(rc, () => dualChart(rc, ds.bank, ds.elo, run.kind !== 'cash'
+    ? Object.assign(eloChartOpts('hands', at, v => v.toFixed(1) + 'bb stack', v => String(Math.round(v))), { la: 'Stack (bb)' })
+    : eloChartOpts('hands', at, v => f1(v) + 'bb net')));
   chart($('#rvChart'), () => lineChart($('#rvChart'), pts, run.kind !== 'cash'
     ? { zero: true, color: '#7fb6ff', fill: 'rgba(127,182,255,.12)', fmt: v => Math.round(v) + '', xlabel: 'hands (stack in big blinds)', empty: 'Play a few hands to see the graph', tip: (i, v) => `${at(i)}: ${v.toFixed(1)}bb stack` }
     : evView ? { zero: true, color: '#ff6b52', fill: 'rgba(255,107,82,.12)', fmt: v => v.toFixed(1), xlabel: run.evGraph ? 'hands' : 'hands (rebuilt from saved hands)', empty: 'Play a few hands to see the graph', tip: (i, v) => `${at(i)}: ${v.toFixed(2)}bb EV lost so far` }
@@ -666,7 +713,7 @@ function handText(r) {
   if (r.note) out.push('Note: ' + r.note);
   return out.join('\n');
 }
-const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list });
+const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list, elo: ELO.L });
 /* Download: inside Claude, the page's downloads capability; elsewhere a normal browser download (Blob + <a download>).
    Copy backup stays as the way out when neither works. */
 const DL = { fn: null, native: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function' && 'download' in document.createElement('a') };
@@ -755,6 +802,8 @@ const BK = (() => {
     if (id(x.run)) { r.run = x.run; r.rh = int(x.rh, 0, 1e5, 0); }
     if (x.drill && id(x.drill.of) && DRILL[x.drill.type]) r.drill = { of: x.drill.of, type: x.drill.type };
     if (x.ed != null) r.ed = num(x.ed, r.t);
+    if (x.rated) r.rated = 1;
+    if (x.bbc != null) r.bbc = int(x.bbc, 1, 1e9, 200);
     return r;
   }
   function run(x) {
@@ -762,6 +811,7 @@ const BK = (() => {
     const k = x.kind, c = x.cfg, cash = k === 'cash';
     const size = int(c.size, 2, 9, 6), field = cash || k === 'sng' ? size : int(c.field, size, 1000, 45);
     const cfg = { kind: k, size, field, opp: one(c.opp, OPP.map(o => o[0]), 'mix'), exam: !!c.exam };
+    if (c.rated === true) cfg.rated = true; // counts toward Elo; a run saved before Elo existed stays unrated
     if (cash) {
       cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0);
       // the same bounds as a saved hand's cfg.rake (cap in big blinds); kept only when valid, so an unraked run stays as it was
@@ -804,7 +854,9 @@ async function importBackup(file) {
   const rawR = Array.isArray(data) ? data.filter(x => x && x.typ === 'run') : data && Array.isArray(data.runs) ? data.runs : [];
   if (!rawH) { toast('That file is not a Poker Decision Trainer backup.'); return; }
   const hands = rawH.slice(0, 5000).map(BK.hand).filter(Boolean), runsIn = rawR.slice(0, 500).map(BK.run).filter(Boolean);
-  if (!hands.length && !runsIn.length) { toast('No hands or sessions found in that file.'); return; }
+  const eloIn = data && !Array.isArray(data) && data.elo ? PT.ELO.sanitize(data.elo) : null, nElo = eloIn ? Object.keys(eloIn.e).length + eloIn.base.n : 0;
+  if (!hands.length && !runsIn.length && !nElo) { toast('No hands or sessions found in that file.'); return; }
+  if (nElo) { ELO.L = PT.ELO.merge(ELO.L, eloIn); eloSave(); } // the rating's ledger: imported hands alone never change it
   const sync = [], ids = [];
   let add = 0, upd = 0, same = 0;
   const hById = new Map(HIST.list.map(x => [x.id, x]));
@@ -859,7 +911,8 @@ function renderLeaks() {
     const emax = Math.max(...err.map(x => x.loss), 0.01);
     h += `<section><h2>By mistake type</h2>${err.length ? err.map(x => `<div class="row"><span>${esc(x.k)} <span class="muted">· ${x.n}</span></span><b style="text-align:right">${x.loss.toFixed(1)}bb</b><span class="trk"><i style="width:${x.loss / emax * 100}%"></i></span></div>`).join('') : '<p class="muted">No mistakes recorded yet.</p>'}</section></div>`;
   }
-  el.innerHTML = h;
+  // chips (S.unit) only when every hand shown is a cash hand: one $1/$2 scale; tournament levels differ hand to hand
+  el.innerHTML = L.length && L.every(r => r.fmt === 'cash') ? ux(h, { unit: S.unit, cash: true, bbc: null }) : h;
   $('#lvMode').onchange = e => { LV.mode = e.target.value; renderLeaks(); };
   $('#lvDate').onchange = e => { LV.date = e.target.value; renderLeaks(); };
   $('#lvIcm').onchange = e => { LV.icm = e.target.value; renderLeaks(); };

@@ -424,7 +424,7 @@ if (want(5)) {
   const cssExt = [...html.matchAll(/url\(\s*["']?(https?:)?\/\//gi)].length + [...html.matchAll(/@import/gi)].length;
   ok(ext.length === 0 && cssExt === 0 && !/fonts\.googleapis|fonts\.gstatic/.test(html), `5 index.html loads nothing from another origin (external src/href ${ext.length}, CSS url/@import ${cssExt})`);
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
-  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/storage.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
+  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/elo.js', 'js/storage.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
   ok(JSON.stringify(scripts) === JSON.stringify(want5) && scripts.every(s => fs.existsSync(path.join(PUB, s))), `5 script order: ${scripts.join(' → ')}`);
   const wk = fs.readFileSync(path.join(JS, 'worker.js'), 'utf8'), imp = (wk.match(/importScripts\(([^)]*)\)/) || [])[1] || '';
   ok(imp.split(',').map(s => s.trim().replace(/'/g, '')).every(f => fs.existsSync(path.join(JS, f))), `5 worker importScripts files exist (${imp})`);
