@@ -41,10 +41,12 @@ pub struct Opts {
     pub alpha: f64,
     pub beta: f64,
     pub gamma: f64,
+    /// postflop regrets weighted by own reach within a bucket (default); false: every combo in a bucket counts alike
+    pub range_weight: bool,
     pub floor: bool,
 }
 impl Default for Opts {
-    fn default() -> Self { Opts { iters: 2000, runouts: 1, eval_per_flop: 64, seed: 1, check_every: 0, verbose: false, full_br: false, alpha: 1.5, beta: 0.5, gamma: 2.0, floor: false } }
+    fn default() -> Self { Opts { iters: 2000, runouts: 1, eval_per_flop: 64, seed: 1, check_every: 0, verbose: false, full_br: false, alpha: 1.5, beta: 0.5, gamma: 2.0, floor: false, range_weight: true } }
 }
 
 /// what Eval saw at an exported node: each action's value vector, the opponent reach each combo faces, own reach
@@ -162,7 +164,7 @@ impl<'a> Solver<'a> {
         let pot = n.pot();
         let rk = if n.street > 0 { self.tree.cfg.rake(pot) } else { 0.0 };
         if mode == Mode::Rake { return rk; }
-        let mine = n.contrib[n.slot(p as u8)];
+        let mine = n.contrib[n.slot(p as u8)] + self.tree.cfg.sunk(p);
         if p == winner { pot - rk - mine } else { -mine }
     }
 
@@ -180,7 +182,7 @@ impl<'a> Solver<'a> {
         let cb = combos();
         if (n.seats >> p) & 1 == 0 {
             // p is out of this subtree: it loses its blind and ante (ext is applied by pre())
-            let c = if mode == Mode::Rake { 0.0 } else { -(cfg.blind(p) + cfg.ante) };
+            let c = if mode == Mode::Rake { 0.0 } else { -(cfg.blind(p) + cfg.ante + cfg.sunk(p)) };
             return disj_all(opp).into_iter().map(|x| c * x).collect();
         }
         match n.kind {
@@ -197,7 +199,7 @@ impl<'a> Solver<'a> {
                 let rk = cfg.rake(pot);
                 let (t, c) = sums(opp);
                 if mode == Mode::Rake { return (0..NC).map(|k| rk * disjoint(k, opp, t, &c)).collect(); }
-                let mine = n.contrib[n.slot(p as u8)];
+                let mine = n.contrib[n.slot(p as u8)] + cfg.sunk(p);
                 let mut rc = vec![0f64; NCL];
                 let mut rcc = vec![0f64; 52 * NCL];
                 for j in 0..NC {
@@ -369,7 +371,8 @@ impl<'a> Solver<'a> {
             let mut score = vec![0.0; ng * na];
             for (bi, b) in boards.iter().enumerate() {
                 if !fit[bi] { continue; }
-                for k in 0..NC { let x = key[bi][k]; if x == usize::MAX { continue; } for a in 0..na { score[x * na + a] += b.w * vals[a][bi][k]; } }
+                // weighted by own reach: an abstract action serves the combos this seat actually brings here
+                for k in 0..NC { let x = key[bi][k]; if x == usize::MAX { continue; } let w = b.w * if self.opts.range_weight { own[bi][k] } else { 1.0 }; for a in 0..na { score[x * na + a] += w * vals[a][bi][k]; } }
             }
             let bk = key;
             let best: Vec<usize> = (0..ng).map(|x| (0..na).max_by(|&i, &j| score[x * na + i].partial_cmp(&score[x * na + j]).unwrap().then(j.cmp(&i))).unwrap()).collect();
@@ -419,7 +422,7 @@ impl<'a> Solver<'a> {
                 let pot = n.pot();
                 let rk = self.tree.cfg.rake(pot);
                 if mode == Mode::Rake { for k in 0..NC { v[k] = sc[k] * rk * disjoint(k, opp, t, &c); } return v; }
-                let cp = n.contrib[n.slot(p as u8)];
+                let cp = n.contrib[n.slot(p as u8)] + self.tree.cfg.sunk(p);
                 let (win, tie, lose) = (pot - rk - cp, 0.5 * (pot - rk) - cp, -cp);
                 let d = &self.fd[b.f];
                 let order = &d.sd_order[b.p * NV..(b.p + 1) * NV];
@@ -472,14 +475,25 @@ impl<'a> Solver<'a> {
             v = ar.take_raw(NC);
             let mut acc = if mode == Mode::Train { ar.take(2 * n.nb * na) } else { Vec::new() };
             let m = n.nb * na;
+            // range weights: a bucket holds combos this seat reaches with different probability (it forgets its
+            // preflop hand and earlier buckets), so each combo's regret counts in proportion to its own reach, scaled
+            // so the bucket's weights still sum to its combo count (all equal reach: weight 1, plain CFR)
+            let mut rw = if mode == Mode::Train { ar.take(2 * n.nb) } else { Vec::new() };
+            if mode == Mode::Train && self.opts.range_weight {
+                for k in 0..NC { if bk[k] != NO { let x = bk[k] as usize / na; rw[x] += own[k]; rw[n.nb + x] += 1.0; } }
+                for x in 0..n.nb { rw[x] = if rw[x] > 0.0 { rw[n.nb + x] / rw[x] } else { -1.0 }; }
+            }
             for k in 0..NC {
                 if bk[k] == NO { v[k] = 0.0; continue; }
                 let row = bk[k] as usize;
                 v[k] = if mode == Mode::Br { (0..na).map(|a| vals[a][k]).fold(f64::MIN, f64::max) } else { (0..na).map(|a| sg[row + a] * vals[a][k]).sum() };
                 if mode == Mode::Train {
-                    for a in 0..na { acc[row + a] += vals[a][k] - v[k]; acc[m + row + a] += own[k] * sg[row + a]; }
+                    let x = row / na;
+                    let w = if !self.opts.range_weight || rw[x] < 0.0 { 1.0 } else { own[k] * rw[x] };
+                    for a in 0..na { acc[row + a] += w * (vals[a][k] - v[k]); acc[m + row + a] += own[k] * sg[row + a]; }
                 }
             }
+            if mode == Mode::Train { ar.give(rw); }
             if mode == Mode::Train {
                 for i in 0..m { rg[n.info + i] += acc[i] as f32; ss[n.info + i] += acc[m + i] as f32; }
                 ar.give(acc);
@@ -577,10 +591,12 @@ impl<'a> Solver<'a> {
         let expl = seats.iter().map(|&p| br[p] - v[p]).sum::<f64>() / seats.len() as f64;
         let hb = held_out_boards(bd);
         let expl_held = seats.iter().map(|&p| self.root(p, Mode::BrHold, bd) - self.root(p, Mode::Eval, &hb)).sum::<f64>() / seats.len() as f64;
-        let expl_full = if self.opts.full_br { seats.iter().map(|&p| self.root(p, Mode::Br, bd) - v[p]).sum::<f64>() / seats.len() as f64 } else { f64::NAN };
+        let mut br_full = vec![f64::NAN; n];
+        if self.opts.full_br { for &p in &seats { br_full[p] = self.root(p, Mode::Br, bd); } }
+        let expl_full = if self.opts.full_br { seats.iter().map(|&p| br_full[p] - v[p]).sum::<f64>() / seats.len() as f64 } else { f64::NAN };
         let o = self.tree.cfg.opener;
         let rake = self.root(o, Mode::Rake, bd);
-        Measure { v, br, expl, expl_held, expl_full, rake }
+        Measure { v, br, br_full, expl, expl_held, expl_full, rake }
     }
 
     pub fn run(&mut self) -> Measure {
@@ -650,4 +666,4 @@ impl<'a> Solver<'a> {
 /// response that sees its exact cards (abstraction error included; only with Opts::full_br); expl_held: the abstract
 /// best response fitted on half the measuring runouts and scored on the other half, which removes the gain it gets from
 /// fitting their noise (it can be slightly negative)
-pub struct Measure { pub v: Vec<f64>, pub br: Vec<f64>, pub expl: f64, pub expl_held: f64, pub expl_full: f64, pub rake: f64 }
+pub struct Measure { pub v: Vec<f64>, pub br: Vec<f64>, pub br_full: Vec<f64>, pub expl: f64, pub expl_held: f64, pub expl_full: f64, pub rake: f64 }

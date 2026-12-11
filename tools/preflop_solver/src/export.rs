@@ -3,13 +3,15 @@
 use crate::cards::{class_name, NCL};
 use crate::solver::{Measure, Solver};
 
-pub struct NodeOut { pub id: usize, pub pos: String, pub sit: String, pub sz: Option<f64>, pub jam: bool, pub strat: Vec<[f64; 3]>, pub ev: Vec<[f64; 3]> }
+/// depth: the app's effective stack at the node (game.js effStack): the big blind after a big-blind ante, and anyone
+/// facing it, has 1bb less
+pub struct NodeOut { pub id: usize, pub depth: f64, pub pos: String, pub sit: String, pub sz: Option<f64>, pub jam: bool, pub strat: Vec<[f64; 3]>, pub ev: Vec<[f64; 3]> }
 
 pub fn nodes(s: &Solver) -> Vec<NodeOut> {
     s.tree.exported().into_iter().map(|id| {
         let e = s.tree.nodes[id].export.as_ref().unwrap();
         let (strat, ev) = s.node_table(id);
-        NodeOut { id, pos: e.pos.to_string(), sit: e.sit.clone(), sz: e.sz, jam: e.jam, strat, ev }
+        NodeOut { id, depth: s.tree.nodes[id].sub.cap - s.tree.cfg.ante, pos: e.pos.to_string(), sit: e.sit.clone(), sz: e.sz, jam: e.jam, strat, ev }
     }).collect()
 }
 
@@ -21,11 +23,12 @@ pub fn to_json(s: &Solver, outs: &[NodeOut], m: &Measure, meta: &[(&str, String)
     let mut first = true;
     for (k, v) in meta { if !first { j.push_str(", "); } first = false; j.push_str(&format!("\"{}\": \"{}\"", esc(k), esc(v))); }
     j.push_str(&format!(", \"exploitability_bb\": {:.6}, \"rake\": {:.6}", m.expl, m.rake));
+    j.push_str(&format!(", \"table_depth\": {}", cfg.depth));
     for (seat, v) in m.v.iter().enumerate() { j.push_str(&format!(", \"value_{}\": {:.6}", cfg.pos(seat), v)); }
     j.push_str("},\n \"nodes\": [");
     for (ni, o) in outs.iter().enumerate() {
         j.push_str(if ni == 0 { "\n  {" } else { ",\n  {" });
-        j.push_str(&format!("\"format\": \"{}\", \"n\": {}, \"pos\": \"{}\", \"sit\": \"{}\", \"depth\": {}", cfg.format(), cfg.n, o.pos, o.sit, cfg.depth));
+        j.push_str(&format!("\"format\": \"{}\", \"n\": {}, \"pos\": \"{}\", \"sit\": \"{}\", \"depth\": {}", cfg.format(), cfg.n, o.pos, o.sit, o.depth));
         if let Some(sz) = o.sz { j.push_str(&format!(", \"sz\": {}", sz)); }
         if o.jam { j.push_str(", \"jam\": 1"); }
         j.push_str(",\n   \"strategy\": {");

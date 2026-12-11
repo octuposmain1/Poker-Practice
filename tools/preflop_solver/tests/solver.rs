@@ -248,3 +248,47 @@ fn six_max_cutoff_conserves_chips_and_exports_six_max_nodes() {
     assert_eq!(json.matches("\"n\": 6").count(), json.matches("\"format\"").count());
     for pos in ["CO", "BTN", "SB", "BB"] { assert!(json.contains(&format!("\"pos\": \"{pos}\""))); }
 }
+
+#[test]
+fn nine_max_conserves_chips_and_exports_nine_max_nodes() {
+    let cfg = Config { rake_pct: 0.05, rake_cap: 3.0, ..tiny(Config::ring(9, "LJ", 30.0)) };
+    let t = Tree::build(cfg.clone());
+    assert_eq!((t.cfg.pos(t.cfg.opener), t.cfg.defenders().len()), ("LJ", 5));
+    assert!(first_actors(&t) > 0);
+    let (m, json) = conservation(Config { pushfold: true, ..cfg.clone() }, 20, 1);
+    assert!((m.v.iter().sum::<f64>() + m.rake).abs() < 1e-9, "push/fold: {:?} + rake {}", m.v, m.rake);
+    assert!(json.contains("\"sit\": \"vsJam@LJ\""));
+    let (m, json) = conservation(cfg, 6, 16);
+    let sum = m.v.iter().sum::<f64>() + m.rake;
+    eprintln!("9-max LJ: {:?}, rake {:.4}, sum + rake {sum:+.2e}", m.v, m.rake);
+    assert!(m.rake > 0.0 && sum.abs() < 5e-3, "seats {:?} + rake {}", m.v, m.rake);
+    assert_eq!(json.matches("\"n\": 9").count(), json.matches("\"format\"").count());
+    for sit in ["rfi", "vsOpen@LJ", "vs3bet@HJ", "vs3bet@CO", "vs3bet@BTN", "vs3bet@SB", "vs3bet@BB", "vs4bet@LJ"] { assert!(json.contains(&format!("\"sit\": \"{sit}\"")), "{sit}"); }
+    // UTG, UTG+1 and MP folded before the opener: they lose nothing without an ante
+    assert!(m.v[..3].iter().all(|&x| x == 0.0));
+}
+
+#[test]
+fn big_blind_ante_matches_the_app_and_conserves_chips() {
+    // game.js: the big blind alone posts an ante of 1bb, dead, out of its own stack; keys read mtt+ante
+    let cfg = Config { mtt: true, bb_ante: 1.0, ..tiny(Config::six("CO", 20.0)) };
+    let t = Tree::build(cfg.clone());
+    let co_bb = t.nodes.iter().find(|n| n.kind == preflop_solver::tree::Kind::Deal && n.sub.pair[1] == 5).unwrap();
+    let co_btn = t.nodes.iter().find(|n| n.kind == preflop_solver::tree::Kind::Deal && n.sub.pair[1] == 3).unwrap();
+    // dead: SB 0.5 + the ante 1 (against the button, the big blind's 1 is dead too); effective stack 19bb against the big blind
+    assert!((co_bb.sub.dead_pot - 1.5).abs() < 1e-12 && (co_bb.sub.cap - 19.0).abs() < 1e-12);
+    assert!((co_btn.sub.dead_pot - 2.5).abs() < 1e-12 && (co_btn.sub.cap - 20.0).abs() < 1e-12);
+    // a shove is capped at the big blind's 19bb when only the big blind is left
+    let pf = Tree::build(Config { pushfold: true, ..cfg.clone() });
+    let allin_bb = pf.nodes.iter().find(|n| n.kind == preflop_solver::tree::Kind::AllinPre && n.sub.pair[1] == 5).unwrap();
+    assert_eq!(allin_bb.contrib, [19.0, 19.0]);
+    let (m, _) = conservation(Config { pushfold: true, ..cfg.clone() }, 20, 1);
+    assert!(m.v.iter().sum::<f64>().abs() < 1e-9, "push/fold: {:?}", m.v);
+    let (m, json) = conservation(cfg, 8, 16);
+    eprintln!("6-max CO mtt+ante: {:?}, sum {:+.2e}", m.v, m.v.iter().sum::<f64>());
+    assert!(m.rake == 0.0 && m.v.iter().sum::<f64>().abs() < 5e-3, "{:?}", m.v);
+    assert!(json.contains("\"format\": \"mtt+ante\"") && !json.contains("\"format\": \"cash"));
+    // the big blind's nodes and the opener's nodes against it sit at the app's effective stack, 19bb
+    assert!(json.contains("\"pos\": \"BB\", \"sit\": \"vsOpen@CO\", \"depth\": 19") && json.contains("\"pos\": \"CO\", \"sit\": \"vs3bet@BB\", \"depth\": 19"));
+    assert!(json.contains("\"pos\": \"CO\", \"sit\": \"rfi\", \"depth\": 20"));
+}
