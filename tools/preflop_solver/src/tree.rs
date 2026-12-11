@@ -16,9 +16,10 @@ pub enum Kind { Decision, Fold { winner: u8 }, Showdown, AllinPre, Deal, Walk }
 #[derive(Clone, Debug)]
 pub struct Export { pub pos: String, pub sit: String, pub sz: Option<f64>, pub jam: bool }
 
-/// the two players of a pot, which of them is out of position after the flop, the folded seats' dead chips
+/// the two players of a pot, which of them is out of position after the flop, the folded seats' dead chips (and the
+/// big-blind ante), and the most either can put in (the effective stack, in contrib units)
 #[derive(Clone, Copy, Debug)]
-pub struct Sub { pub pair: [u8; 2], pub oop_player: u8, pub dead_pot: f64, pub contrib0: [f64; 2] }
+pub struct Sub { pub pair: [u8; 2], pub oop_player: u8, pub dead_pot: f64, pub contrib0: [f64; 2], pub cap: f64 }
 
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -60,7 +61,12 @@ pub struct Config {
     /// the opener's seat (positions as public/js/game.js POS names them)
     pub opener: usize,
     pub depth: f64,
+    /// an ante from every seat (analysis only: the app has no such format)
     pub ante: f64,
+    /// the app's big-blind ante (game.js createHand): the big blind alone posts it, dead, out of its own stack
+    pub bb_ante: f64,
+    /// tournament chart keys (format 'mtt'); chip EV, no rake
+    pub mtt: bool,
     pub rake_pct: f64,
     pub rake_cap: f64,
     /// open size (raise-to in bb); None = the app's rule
@@ -85,7 +91,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { n: 2, opener: 0, depth: 40.0, ante: 0.0, rake_pct: 0.0, rake_cap: 0.0, open: None, three_ip: 3.0, three_oop: 4.0, four_ip: 2.2, four_oop: 2.6,
+        Config { n: 2, opener: 0, depth: 40.0, ante: 0.0, bb_ante: 0.0, mtt: false, rake_pct: 0.0, rake_cap: 0.0, open: None, three_ip: 3.0, three_oop: 4.0, four_ip: 2.2, four_oop: 2.6,
             iso: 4.0, limp: true, pushfold: false, flop_bets: vec![0.33, 0.75], turn_bets: vec![0.75], river_bets: vec![0.75], raise_mult: 3.0,
             post_allin: true, buckets: BucketCfg::default() }
     }
@@ -95,14 +101,19 @@ impl Default for Config {
 pub fn r10(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
 
 pub fn positions(n: usize) -> &'static [&'static str] {
-    match n { 2 => &["BTN", "BB"], 6 => &["UTG", "HJ", "CO", "BTN", "SB", "BB"], _ => panic!("table size {n}: 2 or 6") }
+    match n {
+        2 => &["BTN", "BB"], 6 => &["UTG", "HJ", "CO", "BTN", "SB", "BB"], 9 => &["UTG", "UTG+1", "MP", "LJ", "HJ", "CO", "BTN", "SB", "BB"],
+        _ => panic!("table size {n}: 2, 6 or 9"),
+    }
 }
 
 impl Config {
-    pub fn six(opener: &str, depth: f64) -> Config {
-        let o = positions(6).iter().position(|p| *p == opener).unwrap_or_else(|| panic!("no seat {opener} at 6-max"));
-        assert!(o < 5, "the big blind never opens");
-        Config { n: 6, opener: o, depth, limp: o == 4, ..Config::default() }
+    pub fn six(opener: &str, depth: f64) -> Config { Config::ring(6, opener, depth) }
+    /// an n-handed table (6 or 9) with `opener` first in
+    pub fn ring(n: usize, opener: &str, depth: f64) -> Config {
+        let o = positions(n).iter().position(|p| *p == opener).unwrap_or_else(|| panic!("no seat {opener} at {n}-max"));
+        assert!(o < n - 1, "the big blind never opens");
+        Config { n, opener: o, depth, limp: o == n - 2, ..Config::default() }
     }
     pub fn pos(&self, seat: usize) -> &'static str { positions(self.n)[seat] }
     pub fn sb(&self) -> usize { if self.n == 2 { 0 } else { self.n - 2 } }
@@ -116,7 +127,9 @@ impl Config {
         if let Some(o) = self.open { return o; }
         if self.depth <= 12.0 { 2.0 } else if self.depth <= 25.0 { 2.2 } else if self.n > 2 && self.opener == self.sb() { 3.0 } else { 2.5 }
     }
-    pub fn format(&self) -> &'static str { if self.ante > 0.0 { "cash+ante" } else { "cash" } }
+    pub fn format(&self) -> String { format!("{}{}", if self.mtt { "mtt" } else { "cash" }, if self.bb_ante > 0.0 { "+ante" } else { "" }) }
+    /// chips a seat has in the pot beyond its contrib: the big-blind ante
+    pub fn sunk(&self, seat: usize) -> f64 { if seat == self.bb() { self.bb_ante } else { 0.0 } }
     pub fn rake(&self, pot: f64) -> f64 { if self.rake_pct > 0.0 { (pot * self.rake_pct).min(self.rake_cap) } else { 0.0 } }
     pub fn defenders(&self) -> Vec<usize> { (self.opener + 1..self.n).collect() }
 }
@@ -166,18 +179,21 @@ impl Tree {
         m
     }
 
+    /// the most a seat can raise to (live chips) before any pair is known: its stack less its antes
     fn cap(&self) -> f64 { self.cfg.depth - self.cfg.ante }
+    fn lcap(&self, sub: &Sub) -> f64 { sub.cap - self.cfg.ante }
     /// a raise-to that leaves less than a quarter of the stack behind is the all-in
-    fn sized(&self, to: f64) -> (f64, bool) {
-        let cap = self.cap();
+    fn sized(&self, to: f64) -> (f64, bool) { self.sized_in(self.cap(), to) }
+    fn sized_in(&self, cap: f64, to: f64) -> (f64, bool) {
         let to = r10(to);
         if to >= cap - 1e-9 || cap - to < 0.25 * cap { (cap, true) } else { (to, false) }
     }
     fn sub(&self, o: usize, d: usize) -> Sub {
         let c = &self.cfg;
-        let dead: f64 = (0..c.n).filter(|&s| s != o && s != d).map(|s| c.blind(s) + c.ante).sum();
+        let dead: f64 = (0..c.n).filter(|&s| s != o && s != d).map(|s| c.blind(s) + c.ante).sum::<f64>() + c.bb_ante;
         let oop = if c.post_order(o) < c.post_order(d) { 0 } else { 1 };
-        Sub { pair: [o as u8, d as u8], oop_player: oop, dead_pot: dead, contrib0: [c.blind(o) + c.ante, c.blind(d) + c.ante] }
+        let cap = c.depth - c.sunk(o).max(c.sunk(d));
+        Sub { pair: [o as u8, d as u8], oop_player: oop, dead_pot: dead, contrib0: [c.blind(o) + c.ante, c.blind(d) + c.ante], cap }
     }
     fn c0(&self, live: [f64; 2]) -> [f64; 2] { [live[0] + self.cfg.ante, live[1] + self.cfg.ante] }
 
@@ -205,16 +221,18 @@ impl Tree {
     }
 
     /// the k-th seat behind the opener faces the open: fold (to the next seat, or the opener wins), call, or 3-bet
-    fn defend(&mut self, k: usize, open: f64, o_jam: bool) -> usize {
+    fn defend(&mut self, k: usize, open0: f64, o_jam0: bool) -> usize {
         let cfg = self.cfg.clone();
         let (o, defs) = (cfg.opener, cfg.defenders());
         let d = defs[k];
         let sub = self.sub(o, d);
+        let cap = self.lcap(&sub);
+        // against a shorter defender (the big blind after its ante) the open counts up to the effective stack
+        let (open, o_jam) = if open0 >= cap - 1e-9 { (cap, true) } else { (open0, o_jam0) };
         let live = [open, cfg.blind(d)];
         let d_ip = cfg.post_order(d) > cfg.post_order(o);
-        let (tb, t_jam) = self.sized(open * if d_ip { cfg.three_ip } else { cfg.three_oop });
-        let (fb, f_jam) = self.sized(tb * if d_ip { cfg.four_oop } else { cfg.four_ip });
-        let cap = self.cap();
+        let (tb, t_jam) = self.sized_in(cap, open * if d_ip { cfg.three_ip } else { cfg.three_oop });
+        let (fb, f_jam) = self.sized_in(cap, tb * if d_ip { cfg.four_oop } else { cfg.four_ip });
         let (op, dp) = (cfg.pos(o).to_string(), cfg.pos(d).to_string());
         let mk = |pos: &str, sit: String, to: Option<(f64, bool)>| Some(Export { pos: pos.to_string(), sit, sz: to.and_then(|x| if x.1 { None } else { Some(x.0) }), jam: to.map(|x| x.1).unwrap_or(false) });
         let d_ex = mk(&dp, format!("{}@{op}", if o_jam { "vsJam" } else { "vsOpen" }), if o_jam { None } else { Some((tb, t_jam)) });
@@ -226,7 +244,7 @@ impl Tree {
         if last {
             acts.push(("fold".into(), 0, false, Box::new(move |t: &mut Tree| t.term(Kind::Fold { winner: o as u8 }, 0, sub, c0))));
         } else {
-            acts.push(("fold".into(), 0, true, Box::new(move |t: &mut Tree| t.defend(k + 1, open, o_jam))));
+            acts.push(("fold".into(), 0, true, Box::new(move |t: &mut Tree| t.defend(k + 1, open0, o_jam0))));
         }
         let called = [open, open];
         acts.push(("call".into(), 1, false, Box::new(move |t: &mut Tree| if o_jam { t.term(Kind::AllinPre, 0, sub, t.c0(called)) } else { t.deal(sub, t.c0(called)) })));
@@ -242,8 +260,8 @@ impl Tree {
     fn vs_limp(&mut self, o: usize, d: usize) -> usize {
         let sub = self.sub(o, d);
         let live = [1.0, 1.0];
-        let (iso, iso_jam) = self.sized(self.cfg.iso);
-        let cap = self.cap();
+        let cap = self.lcap(&sub);
+        let (iso, iso_jam) = self.sized_in(cap, self.cfg.iso);
         let acts: Vec<Act> = vec![
             ("check".into(), 1, false, Box::new(move |t: &mut Tree| t.deal(sub, t.c0(live)))),
             (format!("raise {iso}"), 2, false, Box::new(move |t: &mut Tree| t.facing(sub, 0, [1.0, iso], iso_jam, None, vec![(cap, true, None)]))),
@@ -260,7 +278,7 @@ impl Tree {
         acts.push(("fold".into(), 0, false, Box::new(move |t: &mut Tree| t.term(Kind::Fold { winner: sub.pair[1 - p] }, 0, sub, folded))));
         acts.push(("call".into(), 1, false, Box::new(move |t: &mut Tree| if jam { t.term(Kind::AllinPre, 0, sub, t.c0(called)) } else { t.deal(sub, t.c0(called)) })));
         if !jam {
-            let cap = self.cap();
+            let cap = self.lcap(&sub);
             let (nto, njam, nex) = if more.is_empty() { (cap, true, None) } else { more.remove(0) };
             let (nto, njam) = if nto <= to + 1e-9 { (cap, true) } else { (nto, njam) };
             let mut nlive = live; nlive[p] = nto;
@@ -283,13 +301,13 @@ impl Tree {
 
     /// a new street with `c` in from each player: showdown after the river or when someone is all-in
     fn street(&mut self, sub: Sub, street: u8, c: f64) -> usize {
-        if street > 3 || c >= self.cfg.depth - 1e-9 { return self.term(Kind::Showdown, street.min(3), sub, [c, c]); }
+        if street > 3 || c >= sub.cap - 1e-9 { return self.term(Kind::Showdown, street.min(3), sub, [c, c]); }
         self.open_node(sub, street, sub.oop_player as usize, c, false)
     }
 
     fn bets(&self, sub: Sub, street: u8, c: f64) -> Vec<(f64, bool)> {
         let pot = 2.0 * c + sub.dead_pot;
-        let cap = self.cfg.depth;
+        let cap = sub.cap;
         let fr = match street { 1 => &self.cfg.flop_bets, 2 => &self.cfg.turn_bets, _ => &self.cfg.river_bets };
         let mut out: Vec<(f64, bool)> = vec![];
         for &f in fr {
@@ -317,7 +335,7 @@ impl Tree {
     /// a raise to `raise_mult` times the bet (when it leaves real chips behind) and the all-in; facing a raise: fold,
     /// call or the all-in; facing the all-in: fold or call.
     fn facing_post(&mut self, sub: Sub, street: u8, p: usize, contrib: [f64; 2], to: f64, raises: u8) -> usize {
-        let cap = self.cfg.depth;
+        let cap = sub.cap;
         let mut c = contrib; c[1 - p] = to;
         let mut acts: Vec<Act> = vec![];
         let cf = c;

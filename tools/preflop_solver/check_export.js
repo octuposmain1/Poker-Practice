@@ -1,5 +1,7 @@
 // Dry-run check of a preflop_solver export, without touching the shipped table:
 //   node tools/preflop_solver/check_export.js FILE.json
+// Stacks are the file's meta.table_depth (a node's depth is the app's effective stack there, 1bb less against a
+// big blind that posted a big-blind ante).
 // 1. tools/build_preflop_table.js validates every node (parseJSON / validate);
 // 2. the nodes are imported into a temporary copy of public/js/preflop_data.js, which must pass checkTable;
 // 3. with that copy loaded, each node's spot is dealt (heads-up or 6-max: the seats before the opener fold, the seats
@@ -22,7 +24,7 @@ function ok(c, msg) { console.log((c ? 'PASS ' : 'FAIL ') + msg); c ? pass++ : f
 
 const file = process.argv[2];
 if (!file) { console.error('usage: node tools/preflop_solver/check_export.js FILE.json'); process.exit(2); }
-const text = fs.readFileSync(file, 'utf8'), raw = JSON.parse(text).nodes;
+const text = fs.readFileSync(file, 'utf8'), raw = JSON.parse(text).nodes, tableDepth = +(JSON.parse(text).meta || {}).table_depth || 0;
 let nodes = null;
 try { nodes = B.parseJSON(B.engine(), text, file); } catch (e) { ok(false, 'validate: ' + e.message); }
 if (nodes) {
@@ -38,7 +40,7 @@ try {
   const find = (pos, sit) => raw.find(r => r.pos === pos && r.sit === sit);
   for (const r of raw) {
     const POS = P.POS[r.n], seat = s => POS.indexOf(s);
-    const m = /^(rfi|vsOpen|vsJam|vs3bet|vs4bet)(?:@(\w+))?$/.exec(r.sit);
+    const m = /^(rfi|vsOpen|vsJam|vs3bet|vs4bet)(?:@([\w+]+))?$/.exec(r.sit);
     if (!m) { console.log(`skip ${r.pos} ${r.sit}: no fixed line to deal`); continue; }
     // the line: [seat, raise-to node or null for a fold] in table order up to the hero's decision
     const [O, D] = m[1] === 'rfi' || m[1] === 'vs3bet' ? [r.pos, m[2]] : [m[2], r.pos];
@@ -55,7 +57,7 @@ try {
       }
     }
     const h = seat(r.pos);
-    const G = P.createHand({ format: r.format.replace('+ante', ''), heroCards: P.parseCards('AhAs') }, POS.map((_, i) => ({ name: 'P' + i, type: i === h ? 'hero' : 'reg', stack: r.depth * BB })));
+    const G = P.createHand({ format: r.format.replace('+ante', ''), ante: r.format.endsWith('+ante'), heroCards: P.parseCards('AhAs') }, POS.map((_, i) => ({ name: 'P' + i, type: i === h ? 'hero' : 'reg', stack: (tableDepth || r.depth) * BB })));
     let dealt = true;
     for (const [s, node] of steps) {
       if (G.toAct !== s) { dealt = false; break; }

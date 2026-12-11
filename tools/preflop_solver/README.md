@@ -1,13 +1,15 @@
 # preflop_solver
 
-Clean-room preflop solver for the trainer's preflop charts (Accuracy Phases 4B and 4C-1): heads-up, and 6-max spots
-with two players to a pot (ADR-002). It writes v2 chart nodes that
+Clean-room preflop solver for the trainer's preflop charts (Accuracy Phases 4B, 4C-1 and 4C-2): heads-up, and 6-max
+and 9-max spots with two players to a pot (ADR-002), for cash games and for tournaments with a big-blind ante. It writes v2 chart nodes that
 `tools/build_preflop_table.js --import` accepts. It does not touch `public/js/preflop_data.js`; Phase 4C ships charts.
 
 ```
 cargo build --release
 ./target/release/preflop_solver --spot hu_40bb --flops 25 --iters 2000 --check 500 --out tmp_hu40.json
 ./target/release/preflop_solver --spot 6m_rfi_CO --depth 100 --rake 0.05,3 --out tmp_6m_co.json
+./target/release/preflop_solver --spot 9m_rfi_HJ --depth 100 --rake 0.05,3 --out tmp_9m_hj.json
+./target/release/preflop_solver --spot 6m_rfi_CO --depth 40 --mtt --bb-ante --out tmp_6m_mtt.json
 node check_export.js tmp_hu40.json      # validate, import into a temporary table copy, check the app's grading binds
 cargo test --release
 ```
@@ -15,7 +17,8 @@ cargo test --release
 ## How it works
 
 - **Preflop:** exact tree over the 169 classes. Heads-up the button (small blind) opens, limps or folds. At 6-max
-  (`--spot 6m_rfi_UTG|HJ|CO|BTN|SB`) one seat opens and each seat behind it folds, calls or 3-bets; the first to call or
+  (`--spot 6m_rfi_UTG|HJ|CO|BTN|SB`) and 9-max (`--spot 9m_rfi_UTG|UTG+1|MP|LJ|HJ|CO|BTN|SB`, seats as `PT.POS[9]`)
+  one seat opens and each seat behind it folds, calls or 3-bets; the first to call or
   3-bet plays the opener heads-up and the rest fold, leaving their blinds in the pot. Only a small-blind opener can limp
   (`--no-limp` / `--limp` change that). Sizes are the app's own preflop buttons (`heroOptions` in
   `public/js/evaluate.js`, ADR-008): open 2.5bb deep (6-max small blind 3bb; 2.2bb at 25bb or less, 2bb at 12bb or
@@ -35,6 +38,11 @@ cargo test --release
   probabilities (with card removal against the opener's hand) scale the opener's reach. The game is exactly zero-sum
   over all seats preflop; after a flop the dead blinds are paid on sampled runouts, so there the sum is zero up to
   that sampling (about 0.001bb).
+- **Formats:** cash by default (`--rake pct,cap` in bb, no rake before a flop). `--mtt --bb-ante` is the app's
+  `mtt+ante` format: the big blind posts a 1bb ante into a dead pot (`createHand` in `game.js`), so its stack is 1bb
+  shorter, and a two-player pot plays to the shorter of the two stacks. Each node exports that effective depth (the
+  app's `effStack`), and the meta records `table_depth`. `--ante` (every seat) is for experiments only and cannot be
+  exported.
 - **All-in preflop:** this repository's exact class-vs-class equities (`docs/accuracy/exact_preflop_equity.json`).
 - **EVs:** big blinds relative to folding (fold = 0.00), as `evaluate.js` and `pushfold_cfr.js` use them. The summary
   prints non-root nodes reach-weighted (how often each hand gets there), with the unweighted share alongside.

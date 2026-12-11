@@ -1,12 +1,14 @@
 //! preflop_solver: solve a preflop spot and write v2 chart nodes.
 //!   preflop_solver --spot hu_40bb --flops 25 --iters 2000 --out tmp_hu40.json
 //!   preflop_solver --spot 6m_rfi_CO --depth 100 --rake 0.05,3 --out tmp_6m_co.json
-//! Options: --spot hu_40bb|hu_100bb|hu_20bb|hu_10bb_pf|6m_rfi_UTG|6m_rfi_HJ|6m_rfi_CO|6m_rfi_BTN|6m_rfi_SB,
-//!   --depth BB (6-max default 100), --ante BB, --rake PCT,CAP (cap in bb), --open BB, --three IP,OOP (3-bet multiples,
+//! Options: --spot hu_40bb|hu_100bb|hu_20bb|hu_10bb_pf|6m_rfi_<UTG|HJ|CO|BTN|SB>|9m_rfi_<UTG|UTG+1|MP|LJ|HJ|CO|BTN|SB>,
+//!   --depth BB (6- and 9-max default 100), --mtt (tournament chart keys), --bb-ante (the app's big-blind ante: 1bb
+//!   from the big blind, dead; format +ante), --ante BB (every seat; analysis only, not exportable), --rake PCT,CAP (cap in bb), --open BB, --three IP,OOP (3-bet multiples,
 //!   default 3,4), --four IP,OOP (4-bet multiples, default 2.2,2.6), --iso BB, --no-limp, --limp,
-//!   --raise MULT (postflop raise-to, x the bet; 0 = all-in only), --pushfold, --flops N, --iters N,
+//!   --raise MULT (postflop raise-to, x the bet; 0 = all-in only), --no-post-allin, --pushfold, --flops N, --iters N,
 //!   --runouts-per-flop K (turn-river runouts per flop per iteration), --eval N (runouts per flop for the measure, default 64),
-//!   --dcfr A,B,G (discount exponents, default 1.5,0.5,2), --cfr-plus (negative regrets to 0), --seed N,
+//!   --dcfr A,B,G (discount exponents, default 1.5,0.5,2), --cfr-plus (negative regrets to 0), --range-blind (postflop
+//!   regrets not weighted by own reach, as before 4C-2), --seed N,
 //!   --check N (measure every N iterations), --flop-bets 33,75 --turn-bets 75 --river-bets 75, --buckets F,T,R,
 //!   --threads N, --out FILE, --full-br (also measure against a best response that sees its exact cards)
 use preflop_solver::buckets::{build_all, BucketCfg};
@@ -37,11 +39,14 @@ fn main() {
         "hu_100bb" => Config { depth: 100.0, ..Config::default() },
         "hu_20bb" => Config { depth: 20.0, ..Config::default() },
         "hu_10bb_pf" => Config { depth: 10.0, pushfold: true, ..Config::default() },
-        x if x.starts_with("6m_rfi_") => Config::six(&x[7..], 100.0),
+        x if x.starts_with("6m_rfi_") => Config::ring(6, &x[7..], 100.0),
+        x if x.starts_with("9m_rfi_") => Config::ring(9, &x[7..], 100.0),
         x => panic!("unknown --spot {x}"),
     };
     if let Some(v) = get("--depth") { cfg.depth = v.parse().unwrap(); }
     if let Some(v) = get("--ante") { cfg.ante = v.parse().unwrap(); }
+    if has("--mtt") { cfg.mtt = true; }
+    if has("--bb-ante") { cfg.bb_ante = 1.0; }
     if let Some(v) = get("--rake") { let p: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect(); cfg.rake_pct = p[0]; cfg.rake_cap = *p.get(1).unwrap_or(&3.0); }
     if let Some(v) = get("--open") { cfg.open = Some(v.parse().unwrap()); }
     if let Some(v) = get("--three") { (cfg.three_ip, cfg.three_oop) = pair(&v); }
@@ -51,10 +56,13 @@ fn main() {
     if has("--no-limp") { cfg.limp = false; }
     if has("--limp") { cfg.limp = true; }
     if has("--pushfold") { cfg.pushfold = true; }
+    if has("--no-post-allin") { cfg.post_allin = false; }
     if let Some(v) = get("--flop-bets") { cfg.flop_bets = list(&v); }
     if let Some(v) = get("--turn-bets") { cfg.turn_bets = list(&v); }
     if let Some(v) = get("--river-bets") { cfg.river_bets = list(&v); }
-    if let Some(v) = get("--buckets") { let b: Vec<usize> = v.split(',').map(|x| x.parse().unwrap()).collect(); cfg.buckets = BucketCfg { flop_e: b[0], turn_e: b[1], river: b[2], ..BucketCfg::default() }; }
+    if let Some(v) = get("--buckets") { let b: Vec<usize> = v.split(',').map(|x| x.parse().unwrap()).collect(); cfg.buckets = BucketCfg { flop_e: b[0], turn_e: b[1], river: b[2], ..cfg.buckets.clone() }; }
+    assert!(!(cfg.mtt && cfg.rake_pct > 0.0), "tournaments have no rake");
+    assert!(cfg.ante == 0.0 || get("--out").is_none(), "--ante (every seat) has no app format to export; the app's ante is --bb-ante");
     let mut opts = Opts::default();
     let nflops: usize = get("--flops").map(|v| v.parse().unwrap()).unwrap_or(25);
     if let Some(v) = get("--iters") { opts.iters = v.parse().unwrap(); }
@@ -64,6 +72,7 @@ fn main() {
     if let Some(v) = get("--check") { opts.check_every = v.parse().unwrap(); }
     if let Some(v) = get("--dcfr") { let d: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect(); opts.alpha = d[0]; opts.beta = d[1]; opts.gamma = d[2]; }
     if has("--cfr-plus") { opts.floor = true; }
+    if has("--range-blind") { opts.range_weight = false; }
     opts.verbose = true;
     opts.full_br = has("--full-br");
     if let Some(v) = get("--threads") { rayon::ThreadPoolBuilder::new().num_threads(v.parse().unwrap()).build_global().unwrap(); }
@@ -97,7 +106,11 @@ fn main() {
     println!("memory: estimate {:.0} MB (postflop tables {:.0} MB); peak RSS {}", est as f64 / 1048576.0, (fd.len() * tree.n_post * 8) as f64 / 1048576.0,
         peak_rss_mb().map(|x| format!("{x:.0} MB")).unwrap_or_else(|| "n/a on this OS".into()));
     for (it, e, h) in &s.history { println!("convergence: iteration {it:>6} exploitability {:.1} mbb/hand in-sample, {:.1} held out", 1000.0 * e, 1000.0 * h); }
-    if opts.full_br { println!("exploitability against a full-information best response (abstraction error included): {:.4} bb/hand", m.expl_full); }
+    if opts.full_br {
+        println!("exploitability against a full-information best response (abstraction error included): {:.4} bb/hand", m.expl_full);
+        let per: Vec<String> = tree.seats_in_play().iter().map(|&p| format!("{} {:+.4} (in-abstraction {:+.4})", cfg.pos(p as usize), m.br_full[p as usize] - m.v[p as usize], m.br[p as usize] - m.v[p as usize])).collect();
+        println!("best-response gain by seat (bb/hand): {}", per.join(", "));
+    }
     let vals: Vec<String> = m.v.iter().enumerate().map(|(p, v)| format!("{} {:+.4}", cfg.pos(p), v)).collect();
     println!("values (bb/hand): {}, expected rake {:.4}, sum + rake {:+.2e}", vals.join(", "), m.rake, m.v.iter().sum::<f64>() + m.rake);
     let outs = export::nodes(&s);
