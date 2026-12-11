@@ -2,6 +2,7 @@ node_modules/
 /target/
 solver-wasm/target/
 tools/flop_ref/target/
+tools/preflop_solver/target/
 *.log
 .DS_Store
 .claude/
