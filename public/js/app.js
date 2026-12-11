@@ -9,7 +9,13 @@ const f1 = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(1);
 const sgn = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
 const pc = x => Math.round(x * 100) + '%';
 /* Display units (ADR-009, S.unit): the hand on screen's scale; fu/fub show engine chips, ux converts "12.5bb" text */
-const unitCtx = (g, rec) => { g = g || G; rec = rec || (play && play.rec) || null; const cash = g ? g.cfg.format === 'cash' : rec ? rec.fmt === 'cash' : true; return { unit: S.unit === 'chips' ? 'chips' : 'bb', cash, bbc: (g && g.runCtx && g.runCtx.bbc) || (rec && rec.bbc) || null }; };
+const unitCtx = (g, rec) => {
+  g = g || G; rec = rec || (play && play.rec) || null;
+  const cash = g ? g.cfg.format === 'cash' : rec ? rec.fmt === 'cash' : true;
+  // a pool's cash stakes (pools.js): the run being played, or the saved hand's run; custom runs and spots: $1/$2
+  const run = play && play.kind === 'run' ? play.run : rec && rec.run ? RUNS.list.find(r => r.id === rec.run) : null;
+  return { unit: S.unit === 'chips' ? 'chips' : 'bb', cash, usd: PT.POOLS ? PT.POOLS.usdOf(run) : 2, bbc: (g && g.runCtx && g.runCtx.bbc) || (rec && rec.bbc) || null };
+};
 const fu = c => S.unit === 'chips' ? PT.ELO.money(c / BB, unitCtx()) : fb(c);
 const fub = c => S.unit === 'chips' ? PT.ELO.money(c / BB, unitCtx()) : fb(c) + 'bb';
 const ux = (t, ctx) => PT.ELO.units(t, ctx || unitCtx());
