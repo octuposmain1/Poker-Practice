@@ -837,7 +837,7 @@ function goBack() {
 /* ---------- Grading panel ---------- */
 /* "42% Check / 58% Bet 7.5bb (75%)": a solver's frequencies for this hand, options played at least 1% of the time */
 function solverMix(d) {
-  if (!d.solve || !['River CFR', 'Street CFR', 'Exact turn', 'Push/fold CFR'].includes(d.solve.m)) return '';
+  if (!d.solve || !['River CFR', 'Street CFR', 'Exact turn', 'Push/fold CFR', 'Preflop table'].includes(d.solve.m)) return '';
   const xs = d.opts.filter((o, i) => o.freq != null && o.freq >= 0.01 && (!o.custom || i === d.idx));
   if (!xs.length) return '';
   return xs.sort((a, b) => b.freq - a.freq).map(o => Math.round(o.freq * 100) + '% ' + o.label).join(' / ');
@@ -1011,7 +1011,7 @@ function coachPrompt(d) {
     `Opponents still in: ${f.opp.map(o => `${o.name} (${o.pos}, ${hideT ? 'style unknown' : typeOf(o.type).label}, ${o.stack}bb)`).join(', ')}.`,
     `Pot ${d.potBB.toFixed(1)}bb, to call ${d.toCall.toFixed(1)}bb. Hero equity vs their likely ranges: ${pc(d.eq)}.${d.toCall > 0 ? ` Equity needed to call: ${pc(d.need)}.` : ''}${d.BF > 1.01 ? ` ICM bubble factor ${d.BF.toFixed(2)}.` : ''}`,
     `Engine EV of each option vs balanced opponents (bb, fold = 0): ${opts}.`,
-    solverMix(d) ? `${d.solve.m === 'Push/fold CFR' ? 'Push/fold equilibrium' : d.solve.m === 'Street CFR' ? 'Heads-up solver for this street (later streets estimated)' : d.solve.m === 'Exact turn' ? 'Exact heads-up turn solver (every river card)' : 'Exact heads-up river solver'}: with this hand it plays ${solverMix(d)}.` : '',
+    solverMix(d) ? `${d.solve.m === 'Push/fold CFR' ? 'Push/fold equilibrium' : d.solve.m === 'Preflop table' ? 'Solved preflop chart' : d.solve.m === 'Street CFR' ? 'Heads-up solver for this street (later streets estimated)' : d.solve.m === 'Exact turn' ? 'Exact heads-up turn solver (every river card)' : 'Exact heads-up river solver'}: with this hand it plays ${solverMix(d)}.` : '',
     `Best: ${d.opts[d.best].label}. Hero chose: ${d.opts[d.idx].label} (EV lost ${d.loss.toFixed(2)}bb, graded ${VLABEL[d.v]}).`,
     d.exploit && !hideT ? `Exploit: against these opponents' real tendencies, ${d.exploit.label} earns ${d.exploit.gain.toFixed(2)}bb more than the balanced play.` : ''
   ].filter(Boolean).join('\n');

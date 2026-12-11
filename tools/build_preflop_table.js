@@ -14,17 +14,20 @@
    solves reached 0.005bb exploitability.
 
    CSV: a header row, then one row per hand class:
-     format,n,pos,sit,depth,hand,fold,call,raise[,jam]
+     format,n,pos,sit,depth,hand,fold,call,raise[,jam][,stage][,sz]
      cash,6,CO,rfi,100,AKs,0,0,1
    Shares as fractions or percentages (a row summing to about 100 is read as percentages). jam = 1 marks the node's
-   raise as an all-in. JSON: [{ format, n, pos, sit, depth, jam?, strategy: { "AKs": [fold, call, raise], ... } }],
-   or { fold, call, raise } objects in place of the arrays.
+   raise as an all-in. JSON: [{ format, n, pos, sit, depth, jam?, stage?, sz?, strategy: { "AKs": [fold, call, raise], ... },
+   ev?: { "AKs": [fold, call, raise], ... } }], or { fold, call, raise } objects in place of the arrays.
    Every node needs all 169 classes, each summing to 1 (within 0.02; rescaled), a format of cash, cash+ante, mtt or
-   mtt+ante, a table size of 2-9, positions that exist at that size, and a situation rfi, vsOpen@POS or vsJam@POS. */
+   mtt+ante, a table size of 2-9, positions that exist at that size, and a situation rfi, vsOpen@POS, vsJam@POS,
+   squeeze@POS, vs3bet@POS or vs4bet@POS. Optional (table v 2): stage chip (the default), bubble or final, which goes
+   into the key as a fifth part when not chip; sz, the node's raise-to in big blinds; ev, all 169 classes' EVs in big
+   blinds relative to folding (stored in 0.01bb steps, ±327.67bb). */
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const ROOT = path.resolve(__dirname, '..'), JS = path.join(ROOT, 'public', 'js'), TABLE = path.join(JS, 'preflop_data.js');
-const FORMATS = ['cash', 'cash+ante', 'mtt', 'mtt+ante'], NCL = 169, BB = 100;
+const FORMATS = ['cash', 'cash+ante', 'mtt', 'mtt+ante'], STAGES = ['chip', 'bubble', 'final'], NCL = 169, BB = 100;
 const BASE_DEPTHS = [2, 3, 4, 5, 6, 7, 8, 10, 12, 15];
 
 /* the engine in its own context (no globals leak into the caller) */
@@ -37,15 +40,15 @@ function engine(tableFile) {
 }
 const fail = (where, msg) => { throw new Error(`${where}: ${msg}`); };
 
-/* one node: { format, n, pos, sit, depth, jam, p: Float32Array(507) } → validated and normalised */
+/* one node: { format, n, pos, sit, depth, jam, stage?, sz?, ev?, p: Float32Array(507) } → validated and normalised */
 function validate(PT, nd, where) {
   if (!FORMATS.includes(nd.format)) fail(where, `format "${nd.format}" is not one of ${FORMATS.join(', ')}`);
   const n = +nd.n; if (!Number.isInteger(n) || n < 2 || n > 9) fail(where, `table size "${nd.n}" is not 2-9`);
   const names = PT.POS[n];
   if (!names.includes(nd.pos)) fail(where, `position "${nd.pos}" does not exist ${n}-handed (${names.join(', ')})`);
-  const m = /^(rfi|vsOpen@(.+)|vsJam@(.+))$/.exec(nd.sit || '');
-  if (!m) fail(where, `situation "${nd.sit}" is not rfi, vsOpen@POS or vsJam@POS`);
-  const vs = m[2] || m[3];
+  const m = /^(rfi|(?:vsOpen|vsJam|squeeze|vs3bet|vs4bet)@(.+))$/.exec(nd.sit || '');
+  if (!m) fail(where, `situation "${nd.sit}" is not rfi, vsOpen@POS, vsJam@POS, squeeze@POS, vs3bet@POS or vs4bet@POS`);
+  const vs = m[2];
   if (vs && (!names.includes(vs) || vs === nd.pos)) fail(where, `situation "${nd.sit}": ${vs} is not another position ${n}-handed`);
   if (nd.pos === 'BB' && nd.sit === 'rfi') fail(where, 'the big blind is never first in');
   const d = +nd.depth; if (!(d > 0 && d <= 1000)) fail(where, `depth "${nd.depth}" is not a stack in big blinds (0-1000]`);
@@ -57,7 +60,18 @@ function validate(PT, nd, where) {
     if (Math.abs(s - 1) > 0.02) fail(where, `${PT.className(k)}: shares sum to ${s.toFixed(3)}, not 1`);
     p[k * 3] = f / s; p[k * 3 + 1] = c / s; p[k * 3 + 2] = r / s;
   }
-  return { k: [nd.format, n, nd.pos, nd.sit].join('|'), d, jam: nd.jam ? 1 : 0, p };
+  const stage = nd.stage == null || nd.stage === '' ? 'chip' : nd.stage;
+  if (!STAGES.includes(stage)) fail(where, `stage "${nd.stage}" is not one of ${STAGES.join(', ')}`);
+  let sz = null;
+  if (nd.sz != null && nd.sz !== '') { sz = +nd.sz; if (!(sz > 0 && sz <= 1000)) fail(where, `sz "${nd.sz}" is not a raise-to in big blinds (0-1000]`); }
+  let ev = null;
+  if (nd.ev != null) {
+    if (nd.ev.length !== NCL * 3) fail(where, 'ev needs values for all 169 classes');
+    ev = Float32Array.from(nd.ev);
+    for (let x = 0; x < NCL * 3; x++) if (!Number.isFinite(ev[x]) || Math.abs(ev[x]) > 327.67) fail(where, `${PT.className(Math.floor(x / 3))}: EVs must be numbers within ±327.67bb`);
+  }
+  const k = [nd.format, n, nd.pos, nd.sit]; if (stage !== 'chip') k.push(stage);
+  return { k: k.join('|'), d, jam: nd.jam ? 1 : 0, sz, ev, p };
 }
 const truthy = x => x === true || x === 1 || /^(1|true|yes|y)$/i.test(String(x == null ? '' : x).trim());
 function classIndex(PT, name, where) {
@@ -71,12 +85,14 @@ function parseCSV(PT, text, file) {
   if (!lines.length) fail(file, 'empty');
   const head = lines[0].split(',').map(s => s.trim().toLowerCase());
   const col = name => { const i = head.indexOf(name); if (i < 0 && name !== 'jam') fail(file, `header needs a "${name}" column`); return i; };
-  const C = Object.fromEntries(['format', 'n', 'pos', 'sit', 'depth', 'hand', 'fold', 'call', 'raise', 'jam'].map(x => [x, col(x)]));
+  const col2 = name => head.indexOf(name); // optional columns
+  const C = Object.assign(Object.fromEntries(['format', 'n', 'pos', 'sit', 'depth', 'hand', 'fold', 'call', 'raise', 'jam'].map(x => [x, col(x)])), { stage: col2('stage'), sz: col2('sz') });
   const groups = new Map();
   lines.slice(1).forEach((line, li) => {
     const cells = line.split(',').map(s => s.trim()), where = `${file} line ${li + 2}`;
-    const key = [cells[C.format], cells[C.n], cells[C.pos], cells[C.sit], cells[C.depth]].join('|');
-    if (!groups.has(key)) groups.set(key, { format: cells[C.format], n: +cells[C.n], pos: cells[C.pos], sit: cells[C.sit], depth: +cells[C.depth], jam: false, rows: new Map(), where });
+    const stage = C.stage >= 0 ? cells[C.stage] || 'chip' : 'chip';
+    const key = [cells[C.format], cells[C.n], cells[C.pos], cells[C.sit], cells[C.depth], stage].join('|');
+    if (!groups.has(key)) groups.set(key, { format: cells[C.format], n: +cells[C.n], pos: cells[C.pos], sit: cells[C.sit], depth: +cells[C.depth], stage, sz: C.sz >= 0 ? cells[C.sz] : null, jam: false, rows: new Map(), where });
     const g = groups.get(key), k = classIndex(PT, cells[C.hand], where);
     if (g.rows.has(k)) fail(where, `${cells[C.hand]} is listed twice for ${key}`);
     let v = [cells[C.fold], cells[C.call], cells[C.raise]].map(Number);
@@ -108,7 +124,20 @@ function parseJSON(PT, text, file) {
       p[k * 3] = x[0]; p[k * 3 + 1] = x[1]; p[k * 3 + 2] = x[2];
     }
     if (seen.size !== NCL) fail(where, `${NCL - seen.size} of the 169 classes are missing`);
-    return validate(PT, { format: nd.format, n: nd.n, pos: nd.pos, sit: nd.sit, depth: nd.depth, jam: !!nd.jam, p }, where);
+    let ev = null;
+    if (nd.ev != null) {
+      if (typeof nd.ev !== 'object') fail(where, '"ev" must be an object of hand class → EVs');
+      ev = new Float64Array(NCL * 3); const got = new Set();
+      for (const [name, v] of Object.entries(nd.ev)) {
+        const k = classIndex(PT, name, where);
+        if (got.has(k)) fail(where, `ev: ${name} given twice`); got.add(k);
+        const x = Array.isArray(v) ? v.map(Number) : [v && v.fold, v && v.call, v && v.raise].map(Number);
+        if (x.length !== 3 || x.some(y => !Number.isFinite(y))) fail(where, `ev: ${name} needs [fold, call, raise]`);
+        ev[k * 3] = x[0]; ev[k * 3 + 1] = x[1]; ev[k * 3 + 2] = x[2];
+      }
+      if (got.size !== NCL) fail(where, `ev: ${NCL - got.size} of the 169 classes are missing`);
+    }
+    return validate(PT, { format: nd.format, n: nd.n, pos: nd.pos, sit: nd.sit, depth: nd.depth, jam: !!nd.jam, stage: nd.stage, sz: nd.sz, ev, p }, where);
   });
 }
 function readFile(PT, file) {
@@ -144,6 +173,12 @@ function toRecord(PT, nd) {
   const bytes = PT.preflopEncode(nd.p), back = PT.preflopDecode(bytes);
   for (let x = 0; x < NCL * 3; x++) if (Math.abs(back[x] - nd.p[x]) > 2 / 3 / 250 + 1e-6) fail(nd.k + ' ' + nd.d, 'does not survive encoding');
   const r = { k: nd.k, d: nd.d, src: nd.src, s: PT.preflopB64.enc(bytes) }; if (nd.jam) r.jam = 1;
+  if (nd.sz) r.sz = Math.round(nd.sz * 1000) / 1000;
+  if (nd.ev) {
+    const eb = PT.preflopEncodeEV(nd.ev), eback = PT.preflopDecodeEV(eb);
+    for (let x = 0; x < NCL * 3; x++) if (Math.abs(eback[x] - nd.ev[x]) > 0.005 + 1e-4) fail(nd.k + ' ' + nd.d, 'EVs do not survive encoding');
+    r.ev = PT.preflopB64.enc(eb);
+  }
   return r;
 }
 function readTable(file) {
@@ -158,13 +193,15 @@ function checkTable(PT, data, where) {
     const id = r.k + ' @' + r.d;
     if (seen.has(id)) fail(where, `${id} stored twice`); seen.add(id);
     if (!['solver', 'import', 'baseline'].includes(r.src)) fail(where, `${id}: unknown source "${r.src}"`);
-    const [format, n, pos, sit] = r.k.split('|');
-    validate(PT, { format, n: +n, pos, sit, depth: r.d, jam: r.jam, p: PT.preflopDecode(PT.preflopB64.dec(r.s)) }, id);
+    const parts = r.k.split('|'), [format, n, pos, sit, stage] = parts;
+    if (parts.length !== 4 && !(parts.length === 5 && stage !== 'chip')) fail(where, `${id}: a key is FORMAT|N|POS|SIT, with |bubble or |final on ICM spots`);
+    const nd = validate(PT, { format, n: +n, pos, sit, stage, depth: r.d, jam: r.jam, sz: r.sz, ev: r.ev ? PT.preflopDecodeEV(PT.preflopB64.dec(r.ev)) : null, p: PT.preflopDecode(PT.preflopB64.dec(r.s)) }, id);
+    if (nd.k !== r.k) fail(where, `${id}: key does not round-trip (${nd.k})`);
   }
   return data.nodes.length;
 }
 function writeTable(file, text, records) {
-  const body = 'PT.PREFLOP_DATA = {"v":1,"nodes":[\n' + records.map(r => JSON.stringify(r)).join(',\n') + '\n]};';
+  const body = 'PT.PREFLOP_DATA = {"v":2,"nodes":[\n' + records.map(r => JSON.stringify(r)).join(',\n') + '\n]};';
   const out = text.replace(/(\/\* DATA-BEGIN[^\n]*\n)[\s\S]*?(\n\/\* DATA-END \*\/)/, (_, a, b) => a + body + b);
   fs.writeFileSync(file, out);
 }

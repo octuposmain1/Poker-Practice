@@ -74,7 +74,7 @@ Multiway turns and rivers, flops and preflop keep the quick grade.
 | Turn, quick grade | The option it calls best costs at most 1% of the pot in 74 of 96 hands, and up to 11.8% (135% once, at a line the equilibrium almost never takes, which now shows the "provisional" note). EVs of the options a hand plays are off by a median of 0.70bb (5% of the pot), up to 5.7bb | Rough. The cause is the leaf model, not too few iterations |
 | Flop grades (quick only) | The option it calls best costs at most 1% of the pot in 30 of 36 hands (mean 1.7%; worst 49%, at a lead the equilibrium almost never makes). EVs of the options a hand plays are off by a median of 0.58bb (6% of the pot), up to 4.5bb | Rough. The leaf model again; an exact solve needs 1.4–6 GB and minutes per spot, beyond the browser |
 | Multiway equity (the lookahead) | Per runout with the pot split among tied players: off by 0.6 points on flops, 0.5 on turns and 0.3 on rivers on average (worst 2.6) | Close |
-| The preflop lookahead | Makes the solved push/fold game's shove-or-fold choice for 92% of hands (worst spot 71%), at a cost of 0.006bb per hand; shoves too little under ICM | Close with antes; off under ICM |
+| The preflop lookahead | Makes the solved push/fold game's shove-or-fold choice for 97% of hands (worst spot 94%), at a cost of 0.001bb per hand; overvalues premium shoves under ICM | Close |
 | The river grade's ranges | After an exact turn solve, the river starts from its ranges: the river grade's EVs drift a median 7% of the pot from an equilibrium's, against 21.5% from the range tracker's; the best option is the same in 13 of 14 river starts (9 from the tracker's) and costs 0.28% of the pot on average, up to 3.9%. Otherwise the tracker's ranges stay | Close after an exact turn solve; the largest gap left otherwise |
 
 The rest of this page gives the detail.
@@ -411,19 +411,23 @@ antes, bubble and final-table ICM).
 
 | | Result |
 |---|---|
-| Same shove-or-fold choice | **92.4% of hands** on average; worst spot 70.7% |
-| What following the lookahead costs | 0.006bb per hand on average; worst spot 0.036bb |
-| Shove EV, lookahead against solved | off by a median 0.09bb |
+| Same shove-or-fold choice | **97.4% of hands** on average; worst spot 94.3% (was 92.4%, worst 70.7%) |
+| What following the lookahead costs | 0.001bb per hand on average; worst spot 0.002bb (was 0.006bb, worst 0.036bb) |
+| Shove EV, lookahead against solved | off by a median 0.08bb (was 0.09bb) |
 
-- **Antes, early stages:** close. It shoves 63–79% of hands where the solved game shoves 67–79%, and agrees on 95–99%.
-- **ICM:** it shoves too little. On the bubble at 7bb it shoves 35% of hands against the solved 53%, and at a final
-  table at 14bb (#3668419428) 46% against 75%, agreeing on only 71% of hands.
-- **Where the EVs go wrong:** it overvalues premium hands (AA by 0.2–0.65bb) and undervalues the weakest (72o by
-  0.3–0.45bb). Its shove EVs rest on a one-step model of how the others answer, not on a solved one, and the gap is
-  largest where ICM makes calling costly.
+- **Antes, early stages:** close. It shoves 71–80% of hands where the solved game shoves 67–79%, and agrees on 95–99%.
+- **ICM:** close since Phase 4A. On the bubble at 7bb it shoves 53.5% of hands against the solved 53.4% (it was
+  35%), and at a final table at 14bb (#3668419428) 79% against 75% (it was 46%), agreeing on 96% of hands (it was
+  71%). The old gap came from valuing the pot won when everyone folds as plain chips while the called branches were
+  scaled by ICM; a chip won uncontested is worth more prize equity per chip than one won in a big called pot, so fold
+  equity was undervalued. The uncontested pot is now scaled by the same gain-per-chip ratio.
+- **Where the EVs go wrong:** it overvalues premium hands, most under ICM (AA by 0.2–0.45bb early, 0.45–0.9bb under
+  ICM). Its shove EVs rest on a one-step model of how the others answer, not on a solved one. The choice of action,
+  which drives the grade, is far closer than the EVs.
 - **What it means:** these push/fold spots are graded by the solved game, so this is a measure of the lookahead,
   not of those grades. The lookahead grades every other preflop decision (opens, 3-bets, calls), where no exact
-  reference exists yet. Its errors there are likely of a similar size or larger.
+  reference exists yet. Its errors there are likely of a similar size or larger. A preflop chart node that ships
+  solved EVs (preflop table v2) replaces the lookahead's rows for that spot; no shipped node carries EVs yet.
 
 ## 8. Range drift: the river grade's ranges against the equilibrium's
 
