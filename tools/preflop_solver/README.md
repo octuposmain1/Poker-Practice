@@ -30,7 +30,14 @@ cargo test --release
   a random hand (flop and turn: 8 levels x a draw flag; river: 10 levels).
 - **Flops:** a deterministic subset of the 1,755 distinct flops, stratified by suits, pairing and high card. Its
   weights are fitted so each rank shows up as often as on a random flop, and so checked-down flops pay every class its
-  exact all-in equity. Without the fit, low connected hands were mispriced by up to 6 equity points.
+  exact all-in equity. Every flop keeps at least a quarter of an equal share (`buckets::FLOOR`), so none is
+  solved for nothing and small subsets stay finite. Without the fit, low connected hands were mispriced by up to 6 equity points.
+- **Range-aware buckets (`--range-buckets`, off by default; Phase 4C-2b):** a pilot solve (`--pilot N`, default 150
+  iterations) gives each pot type's ranges (single-raised or limped; 3-bet or more) for the opener and the other
+  player. Flop, turn and river buckets are then rebuilt per pot type and actor: strength against the opponent's range,
+  in quantiles weighted by the actor's own range, and on the flop and turn split by potential (the spread of that
+  strength over the next card). The real solve starts from scratch on them. It costs about 100s and little memory, and
+  it did not move the big blind's defense (see Known limits).
 - **Solver:** discounted CFR (α 1.5, β 0.5, γ 2; `--dcfr`, `--cfr-plus`) on 1,326-combo range vectors. Every flop of
   the subset has its own postflop strategy (f32 tables; preflop f64), and every iteration plays every flop, in parallel,
   with `--runouts-per-flop` seeded turn and river cards (default 1). Results are seeded and the same on any thread count.
@@ -61,7 +68,8 @@ cargo test --release
   Payoffs are exact (a checked-down leaf pays each hand its equity), and none of these moved it: more bet sizes,
   finer buckets (32/32/20, or 60 river buckets), no raises, no postflop all-in, 40bb stacks, 2000 iterations, 4
   runouts per flop, regrets weighted by own reach (now the default; `--range-blind` turns it off), or turn
-  strategies keyed by the turn card. Tournament charts with the big-blind ante are less affected (6-max CO 40bb
+  strategies keyed by the turn card. Phase 4C-2b's range- and potential-aware buckets (`--range-buckets`) lowered
+  the in-abstraction exploitability but left the big blind at about 20%. Tournament charts with the big-blind ante are less affected (6-max CO 40bb
   `mtt+ante`: the big blind defends about 61%).
 - The in-sample exploitability (the `--check` figure) is mostly the best response fitting the noise of its sample
   runouts, so it flattens. The held-out figure, fitted on half the runouts and scored on the other half, shows the

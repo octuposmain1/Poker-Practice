@@ -17,7 +17,7 @@
 //! opener's values. A seat out of a subtree loses its blind and ante. With these the measure of every branch is the same
 //! from every seat, so the game is zero-sum over all seats; after a flop the dead blinds are paid on sampled runouts,
 //! so there the sum is zero up to that sampling.
-use crate::buckets::{Board, FlopData, NV};
+use crate::buckets::{Board, FlopData, RefRanges, NV};
 use crate::cards::{combos, Rng, NC, NCL};
 use crate::tree::{Kind, Node, Tree, MAXA};
 use rayon::prelude::*;
@@ -69,7 +69,12 @@ pub struct Solver<'a> {
     pub history: Vec<(usize, f64, f64)>,
     /// seconds spent in measure()
     pub measure_s: f64,
+    /// each postflop decision node's range-aware bucket table (pot type * 2 + the actor's pair slot)
+    pub tbl: Vec<u8>,
 }
+
+/// 0: a single-raised or limped pot; 1: a 3-bet pot or bigger (either player put in more than 5bb before the flop)
+pub fn pot_type(d: &Node) -> usize { if d.contrib[0].max(d.contrib[1]) > 5.0 { 1 } else { 0 } }
 
 fn choose(n: f64, k: f64) -> f64 { let mut r = 1.0; for i in 0..k as usize { r *= (n - i as f64) / (i as f64 + 1.0); } r }
 
@@ -133,7 +138,7 @@ impl<'a> Solver<'a> {
         if !fd.is_empty() {
             for k in 0..NC {
                 let p: f64 = fd.iter().filter(|d| d.mask & cb.mask[k] == 0).map(|d| d.weight).sum();
-                fcor[k] = if p > 0.0 { 1.0 / p } else { 0.0 };
+                fcor[k] = if p > 1e-9 { 1.0 / p } else { 0.0 };
             }
         }
         let q1 = choose(50.0, 3.0) / choose(52.0, 3.0);
@@ -141,8 +146,18 @@ impl<'a> Solver<'a> {
         let r = choose(45.0, 2.0) / choose(49.0, 2.0);
         let kconst = q1 * q1 / (q2 * r);
         let np = if fd.is_empty() { 0 } else { tree.n_post * fd.len() };
+        let mut tbl = vec![0u8; tree.nodes.len()];
+        for d in tree.nodes.iter().filter(|n| n.kind == Kind::Deal) {
+            let pt = pot_type(d);
+            for (i, n) in tree.nodes.iter().enumerate() {
+                if n.street > 0 && n.kind == Kind::Decision && n.info >= d.lo && n.info < d.hi {
+                    let slot = if n.sub.pair[0] == n.player { 0 } else { 1 };
+                    tbl[i] = (pt * 2 + slot) as u8;
+                }
+            }
+        }
         Solver { tree, fd, eq, rpre: vec![0.0; tree.n_pre], spre: vec![0.0; tree.n_pre], rpost: vec![0.0; np], spost: vec![0.0; np], fcor, kconst, opts, iter: 0,
-            captures: HashMap::new(), history: vec![], measure_s: 0.0 }
+            captures: HashMap::new(), history: vec![], measure_s: 0.0, tbl }
     }
 
     /// preflop strategy rows (169 x actions): current (regret matching) or average
@@ -358,7 +373,7 @@ impl<'a> Solver<'a> {
         let na = n.children.len();
         let mut sg = vec![0.0; n.nb * na];
         for x in 0..n.nb { row_strat(rg, ss, n.info + x * na, na, true, &mut sg[x * na..(x + 1) * na]); }
-        let bk: Vec<Vec<usize>> = boards.iter().enumerate().map(|(bi, b)| (0..NC).map(|k| if sc[bi][k] == 0.0 { usize::MAX } else { self.bucket(n.street, b, k) }).collect()).collect();
+        let bk: Vec<Vec<usize>> = boards.iter().enumerate().map(|(bi, b)| (0..NC).map(|k| if sc[bi][k] == 0.0 { usize::MAX } else { self.bucket(id, n.street, b, k) }).collect()).collect();
         if n.player as usize == p {
             let vals: Vec<Vec<Vec<f64>>> = (0..na).map(|a| self.post_multi(n.children[a], p, full, fit, own, opp, sc, boards, rg, ss)).collect();
             // the group each (board, combo) decides in
@@ -403,9 +418,55 @@ impl<'a> Solver<'a> {
     }
 
     #[inline]
-    fn bucket(&self, street: u8, b: &Board, k: usize) -> usize {
+    fn bucket(&self, id: usize, street: u8, b: &Board, k: usize) -> usize {
         let d = &self.fd[b.f];
+        if !d.rturn.is_empty() {
+            let t = self.tbl[id] as usize;
+            return (match street { 1 => d.rflop[t][k], 2 => d.rturn[t][b.t * NC + k], _ => d.rriver[t][b.p * NC + k] }) as usize;
+        }
         (match street { 1 => d.flop_b[k], 2 => d.turn_b[b.t * NC + k], _ => d.river_b[b.p * NC + k] }) as usize
+    }
+
+    /// reference ranges for range-aware buckets, from the average preflop strategy: each flop leaf's two players'
+    /// reach (by combo), normalized, mixed over the leaves of a pot type by how often the leaf is reached (every
+    /// seat's mean reach, the seats that folded included)
+    pub fn ref_ranges(&self) -> RefRanges {
+        let cb = combos();
+        let n = self.tree.cfg.n;
+        let mut acc = [[vec![0.0; NC], vec![0.0; NC]], [vec![0.0; NC], vec![0.0; NC]]];
+        let mut stack: Vec<(usize, Vec<Vec<f64>>)> = vec![(0, vec![vec![1.0; NCL]; n])];
+        while let Some((id, reach)) = stack.pop() {
+            let nd = &self.tree.nodes[id];
+            match nd.kind {
+                Kind::Decision if nd.street == 0 => {
+                    let na = nd.children.len();
+                    let sg = self.strat(nd, true);
+                    let p = nd.player as usize;
+                    for a in 0..na {
+                        let mut r = reach.clone();
+                        for c in 0..NCL { r[p][c] *= sg[c * na + a]; }
+                        stack.push((nd.children[a], r));
+                    }
+                }
+                Kind::Deal => {
+                    let mean = |r: &[f64]| (0..NCL).map(|c| r[c] * cb.of_class[c].len() as f64).sum::<f64>() / NC as f64;
+                    let mass: f64 = reach.iter().map(|r| mean(r)).product();
+                    if !(mass > 0.0) { continue; }
+                    let pt = pot_type(nd);
+                    for slot in 0..2 {
+                        let r = &reach[nd.sub.pair[slot] as usize];
+                        let tot = mean(r) * NC as f64;
+                        for k in 0..NC { acc[pt][slot][k] += mass * r[cb.cls[k] as usize] / tot; }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for pt in 0..2 { for slot in 0..2 {
+            let s: f64 = acc[pt][slot].iter().sum();
+            for x in acc[pt][slot].iter_mut() { *x = if s > 0.0 { *x / s * NC as f64 } else { 1.0 }; }
+        } }
+        RefRanges { w: acc }
     }
 
     /// a postflop terminal: fold or showdown
@@ -462,7 +523,7 @@ impl<'a> Solver<'a> {
         for x in 0..n.nb { row_strat(rg, ss, n.info + x * na, na, mode != Mode::Train, &mut sg[x * na..(x + 1) * na]); }
         const NO: u16 = u16::MAX;
         let mut bk = [NO; NC];
-        for k in 0..NC { if sc[k] != 0.0 { bk[k] = (self.bucket(n.street, b, k) * na) as u16; } }
+        for k in 0..NC { if sc[k] != 0.0 { bk[k] = (self.bucket(id, n.street, b, k) * na) as u16; } }
         let mut v;
         if n.player as usize == p {
             let mut vals: [Vec<f64>; MAXA] = Default::default();

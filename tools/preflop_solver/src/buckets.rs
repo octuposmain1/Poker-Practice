@@ -31,6 +31,78 @@ pub struct FlopData {
     pub sd_rank: Vec<u32>,
     /// each combo's expected strength at the river against a uniform hand (its all-in equity on this flop)
     pub ehs: Vec<f64>,
+    /// range-aware turn and river buckets (empty until `rebucket`): one table per pot type and pair slot,
+    /// index `ptype * 2 + slot`
+    pub rflop: Vec<Vec<u8>>,
+    pub rturn: Vec<Vec<u8>>,
+    pub rriver: Vec<Vec<u8>>,
+}
+
+/// Reference ranges for range-aware buckets: combo weights by pot type (0 single-raised or limped, 1 3-bet or more)
+/// and pair slot (0 the opener, 1 the other player), from a pilot solve
+#[derive(Clone, Debug)]
+pub struct RefRanges { pub w: [[Vec<f64>; 2]; 2] }
+
+/// each listed combo's weighted share of the card-disjoint listed combos it beats (ties half), weights `w`
+pub fn strength_w(order: &[u16], rank: &[u32], w: &[f64], out: &mut [f64]) {
+    let cb = combos();
+    let n = order.len();
+    let mut card_tot = [0f64; 52];
+    let mut total = 0.0;
+    for &k in order { let x = w[k as usize]; total += x; card_tot[cb.a[k as usize] as usize] += x; card_tot[cb.b[k as usize] as usize] += x; }
+    let (mut cum, mut cum_card) = (0f64, [0f64; 52]);
+    let mut s = 0;
+    while s < n {
+        let mut e = s + 1;
+        while e < n && rank[e] == rank[s] { e += 1; }
+        let (mut gt, mut gcard) = (0f64, [0f64; 52]);
+        for g in s..e { let k = order[g] as usize; let x = w[k]; gt += x; gcard[cb.a[k] as usize] += x; gcard[cb.b[k] as usize] += x; }
+        for g in s..e {
+            let k = order[g] as usize; let (a, b) = (cb.a[k] as usize, cb.b[k] as usize);
+            let below = cum - cum_card[a] - cum_card[b];
+            let tie = gt - gcard[a] - gcard[b] + w[k];
+            let tot = total - card_tot[a] - card_tot[b] + w[k];
+            out[k] = if tot > 1e-12 { ((below + 0.5 * tie) / tot).clamp(0.0, 1.0) } else { 0.5 };
+        }
+        cum += gt;
+        for g in s..e { let k = order[g] as usize; cum_card[cb.a[k] as usize] += w[k]; cum_card[cb.b[k] as usize] += w[k]; }
+        s = e;
+    }
+}
+
+/// `n` own-weighted quantiles of `e`, each split in two at the own-weighted median of `sd` (bucket = level * 2 + upper)
+fn split2(list: &[u16], e: &[f64], sd: &[f64], own: &[f64], n: usize, out: &mut [u8]) {
+    let mut lvl = vec![0u8; out.len()];
+    wquantiles(list, e, own, n, &mut lvl);
+    for q in 0..n as u8 {
+        let mut m: Vec<u16> = list.iter().cloned().filter(|&k| lvl[k as usize] == q).collect();
+        if m.is_empty() { continue; }
+        m.sort_by(|&x, &y| sd[x as usize].partial_cmp(&sd[y as usize]).unwrap().then(x.cmp(&y)));
+        let tot: f64 = m.iter().map(|&k| own[k as usize] + 1e-9).sum();
+        let mut acc = 0.0;
+        for &k in &m {
+            let x = own[k as usize] + 1e-9;
+            out[k as usize] = q * 2 + ((acc + 0.5 * x) / tot >= 0.5) as u8;
+            acc += x;
+        }
+    }
+}
+
+/// bucket by quantile of `val`, each combo counting by `own` (plus a small floor so hands outside the range still
+/// spread over the buckets); ties broken by combo index
+fn wquantiles(list: &[u16], val: &[f64], own: &[f64], n: usize, out: &mut [u8]) {
+    let mut o: Vec<u16> = list.to_vec();
+    o.sort_by(|&x, &y| val[x as usize].partial_cmp(&val[y as usize]).unwrap().then(x.cmp(&y)));
+    let mean = list.iter().map(|&k| own[k as usize]).sum::<f64>() / list.len().max(1) as f64;
+    let eps = 0.05 * mean.max(1e-12);
+    let tot: f64 = list.iter().map(|&k| own[k as usize] + eps).sum();
+    let mut acc = 0.0;
+    for &k in &o {
+        let x = own[k as usize] + eps;
+        let q = (((acc + 0.5 * x) / tot) * n as f64) as usize;
+        out[k as usize] = q.min(n - 1) as u8;
+        acc += x;
+    }
 }
 
 /// each listed combo's share of card-disjoint listed combos it beats (ties half), listed combos sorted by value
@@ -143,14 +215,61 @@ impl FlopData {
         }
         let mut flop_b = vec![255u8; NC];
         quantiles(&o, &ehs, bc.flop_e, &mut flop_b, Some((&now, bc.draw)));
-        FlopData { cards: f.cards, weight: f.weight, mask, rest, pidx, flop_b, turn_b, river_b, sd_order, sd_rank, ehs }
+        FlopData { cards: f.cards, weight: f.weight, mask, rest, pidx, flop_b, turn_b, river_b, sd_order, sd_rank, ehs, rflop: vec![], rturn: vec![], rriver: vec![] }
     }
     pub fn bytes(&self) -> usize {
         self.pidx.len() * 2 + self.flop_b.len() + self.turn_b.len() + self.river_b.len() + self.sd_order.len() * 2 + self.sd_rank.len() * 4
+            + self.rflop.iter().chain(&self.rturn).chain(&self.rriver).map(|t| t.len()).sum::<usize>()
+    }
+
+    /// Range-aware turn and river buckets for each pot type and pair slot. River: strength against the opponent's
+    /// reference range, in quantiles weighted by the player's own range. Turn: expected river strength against that
+    /// range in `turn_e` own-weighted quantiles, each split by potential (the spread of its river strength over the
+    /// rivers) at the own-weighted median of the level.
+    pub fn rebucket(&mut self, rr: &RefRanges, bc: &BucketCfg) {
+        let cb = combos();
+        self.rflop.clear(); self.rturn.clear(); self.rriver.clear();
+        let mut hs = vec![0f64; NP * NC];
+        for tbl in 0..4 {
+            let (pt, slot) = (tbl / 2, tbl % 2);
+            let (own, opp) = (&rr.w[pt][slot], &rr.w[pt][1 - slot]);
+            let mut river_b = vec![255u8; NP * NC];
+            for p in 0..NP {
+                let (o, rk) = (&self.sd_order[p * NV..(p + 1) * NV], &self.sd_rank[p * NV..(p + 1) * NV]);
+                strength_w(o, rk, opp, &mut hs[p * NC..(p + 1) * NC]);
+                wquantiles(o, &hs[p * NC..(p + 1) * NC], own, bc.river, &mut river_b[p * NC..(p + 1) * NC]);
+            }
+            let mut turn_b = vec![255u8; 49 * NC];
+            let (mut e, mut sd) = (vec![0f64; NC], vec![0f64; NC]);
+            let (mut fe1, mut fe2, mut fc) = (vec![0f64; NC], vec![0f64; NC], vec![0f64; NC]);
+            for t in 0..49 {
+                let tm = self.mask | (1u64 << self.rest[t]);
+                let list: Vec<u16> = (0..NC as u16).filter(|&k| cb.mask[k as usize] & tm == 0).collect();
+                for &k in &list {
+                    let k = k as usize; let (mut s1, mut s2, mut c) = (0.0, 0.0, 0.0);
+                    for r in 0..49 {
+                        if r == t || cb.mask[k] & (1u64 << self.rest[r]) != 0 { continue; }
+                        let x = hs[self.pidx[t * 49 + r] as usize * NC + k]; s1 += x; s2 += x * x; c += 1.0;
+                    }
+                    e[k] = s1 / c; sd[k] = (s2 / c - e[k] * e[k]).max(0.0).sqrt();
+                    fe1[k] += e[k]; fe2[k] += e[k] * e[k]; fc[k] += 1.0;
+                }
+                split2(&list, &e, &sd, own, bc.turn_e, &mut turn_b[t * NC..(t + 1) * NC]);
+            }
+            // flop: expected turn strength against the range, split by its spread over the turns
+            let flist: Vec<u16> = (0..NC as u16).filter(|&k| cb.mask[k as usize] & self.mask == 0).collect();
+            for &k in &flist { let k = k as usize; e[k] = fe1[k] / fc[k]; sd[k] = (fe2[k] / fc[k] - e[k] * e[k]).max(0.0).sqrt(); }
+            let mut flop_b = vec![255u8; NC];
+            split2(&flist, &e, &sd, own, bc.flop_e, &mut flop_b);
+            self.rflop.push(flop_b); self.rturn.push(turn_b); self.rriver.push(river_b);
+        }
     }
 }
 
 pub fn build_all(flops: &[Flop], bc: &BucketCfg) -> Vec<FlopData> { flops.par_iter().map(|f| FlopData::new(f, bc)).collect() }
+
+/// range-aware buckets on every flop (in parallel; each flop's tables depend only on its cards and the ranges)
+pub fn rebucket_all(fd: &mut [FlopData], rr: &RefRanges, bc: &BucketCfg) { fd.par_iter_mut().for_each(|d| d.rebucket(rr, bc)); }
 
 /// one sampled board: a flop of the subset and a turn and river from the 49 cards left
 #[derive(Clone, Copy, Debug)]
@@ -171,9 +290,13 @@ impl Board {
     }
 }
 
+/// the smallest weight a flop keeps after calibration, as a share of an equal weight (1 / flops)
+pub const FLOOR: f64 = 0.25;
+
 /// Calibrates the subset's weights so a checked-down flop pays every class its exact all-in equity against a uniform
 /// hand: exponentiated-gradient descent on the weights (they stay positive and sum to 1) of the combo-weighted squared
-/// error over the 169 classes, with a pull toward the stratified weights so no flop takes over. Returns the mean and
+/// error over the 169 classes, with a pull toward the stratified weights so no flop takes over, and a floor of FLOOR / n
+/// under every weight. Returns the mean and
 /// worst absolute equity error (in equity points) before and after.
 pub fn calibrate(fd: &mut [FlopData], eq: &[f64]) -> ([f64; 2], [f64; 2]) {
     use crate::cards::NCL;
@@ -206,8 +329,21 @@ pub fn calibrate(fd: &mut [FlopData], eq: &[f64]) -> ([f64; 2], [f64; 2]) {
         for f in 0..nf { let x = w[f] * nv[f * NCL + c]; s += x * ef[f * NCL + c]; n += x; }
         if n > 0.0 { s / n } else { target[c] } }).collect() };
     let err = |p: &[f64]| { let e: Vec<f64> = (0..NCL).map(|c| (p[c] - target[c]).abs()).collect(); [e.iter().sum::<f64>() / NCL as f64, e.iter().cloned().fold(0.0, f64::max)] };
-    let w0: Vec<f64> = fd.iter().map(|d| d.weight).collect();
-    let before = err(&pred(&w0));
+    // every flop keeps at least FLOOR of an equal share, so none is computed for nothing and no combo's card-removal
+    // factor (1 / the weight of the flops it fits) blows up on a small subset
+    let floor = FLOOR / nf as f64;
+    let clamp = |w: &mut Vec<f64>| {
+        for _ in 0..50 {
+            let mut done = true;
+            for x in w.iter_mut() { if *x < floor { *x = floor; done = false; } }
+            let s: f64 = w.iter().sum();
+            for x in w.iter_mut() { *x /= s; }
+            if done { break; }
+        }
+    };
+    let before = err(&pred(&fd.iter().map(|d| d.weight).collect::<Vec<f64>>()));
+    let mut w0: Vec<f64> = fd.iter().map(|d| d.weight).collect();
+    clamp(&mut w0);
     let mut w = w0.clone();
     let (eta, lambda) = (0.03, 5e-5);
     for it in 0..20000 {
@@ -226,6 +362,7 @@ pub fn calibrate(fd: &mut [FlopData], eq: &[f64]) -> ([f64; 2], [f64; 2]) {
         for f in 0..nf { w[f] *= (-eta * g[f] / gm).exp(); }
         let s: f64 = w.iter().sum();
         for x in w.iter_mut() { *x /= s; }
+        clamp(&mut w);
     }
     let after = err(&pred(&w));
     for (d, x) in fd.iter_mut().zip(&w) { d.weight = *x; }

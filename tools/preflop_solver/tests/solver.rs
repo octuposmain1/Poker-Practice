@@ -47,6 +47,64 @@ fn evaluator_counts_every_five_card_hand() {
 }
 
 #[test]
+fn calibrated_flop_weights_keep_a_floor_and_small_subsets_stay_finite() {
+    let eq = eqtab::exact();
+    let bc = BucketCfg { flop_e: 2, turn_e: 2, river: 2, draw: 0.08 };
+    for n in [4usize, 25, 49] {
+        let mut fd = build_all(&subset(n), &bc);
+        let (_, after) = preflop_solver::buckets::calibrate(&mut fd, &eq);
+        let (lo, hi) = fd.iter().fold((1f64, 0f64), |(a, b), d| (a.min(d.weight), b.max(d.weight)));
+        eprintln!("{n} flops: weights {lo:.4}..{hi:.4} (equal share {:.4}), check-down error mean {:.2} / worst {:.2} points", 1.0 / n as f64, 100.0 * after[0], 100.0 * after[1]);
+        assert!(lo >= 0.999 * preflop_solver::buckets::FLOOR / n as f64, "{n} flops: smallest weight {lo}");
+        assert!((fd.iter().map(|d| d.weight).sum::<f64>() - 1.0).abs() < 1e-9);
+        if n >= 25 { assert!(after[0] < 0.010 && after[1] < 0.045, "{n} flops: error {:?}", after); }
+    }
+    // four flops: a short solve stays finite and zero-sum
+    let cfg = Config { depth: 20.0, buckets: bc, ..Config::default() };
+    let tree = Tree::build(cfg.clone());
+    let mut fd = build_all(&subset(4), &cfg.buckets);
+    preflop_solver::buckets::calibrate(&mut fd, &eq);
+    let mut s = Solver::new(&tree, &fd, &eq, Opts { iters: 20, eval_per_flop: 4, ..Opts::default() });
+    let m = s.run();
+    assert!(m.v.iter().all(|x| x.is_finite() && x.abs() < 50.0) && m.expl.is_finite(), "{:?} expl {}", m.v, m.expl);
+    assert!((m.v[0] + m.v[1]).abs() < 1e-6);
+}
+
+#[test]
+fn range_aware_buckets_cover_every_valid_combo_on_any_thread_count() {
+    use preflop_solver::buckets::{rebucket_all, RefRanges};
+    let bc = BucketCfg { flop_e: 4, turn_e: 4, river: 6, draw: 0.08 };
+    // synthetic reference ranges: strong hands for the opener, a wider range for the other player
+    let cb = combos();
+    let w = |lo: f64| (0..NC).map(|k| { let r = (cb.a[k] >> 2).max(cb.b[k] >> 2) as f64; if r >= lo { 1.0 } else { 0.05 } }).collect::<Vec<f64>>();
+    let rr = RefRanges { w: [[w(9.0), w(6.0)], [w(11.0), w(9.0)]] };
+    let build = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        pool.install(|| { let mut fd = build_all(&subset(4), &bc); rebucket_all(&mut fd, &rr, &bc); fd })
+    };
+    let (a, b) = (build(1), build(4));
+    for (x, y) in a.iter().zip(&b) { assert_eq!((&x.rflop, &x.rturn, &x.rriver), (&y.rflop, &y.rturn, &y.rriver), "thread count changed the buckets"); }
+    for d in &a {
+        assert_eq!((d.rflop.len(), d.rturn.len(), d.rriver.len()), (4, 4, 4));
+        for tbl in 0..4 {
+            for k in 0..NC {
+                let ok = cb.mask[k] & d.mask == 0;
+                assert_eq!(ok, (d.rflop[tbl][k] as usize) < bc.n(1), "flop combo {k}");
+                for t in 0..49 {
+                    let ok = ok && cb.mask[k] & (1u64 << d.rest[t]) == 0;
+                    assert_eq!(ok, (d.rturn[tbl][t * NC + k] as usize) < bc.n(2), "turn combo {k}");
+                }
+            }
+            for p in 0..preflop_solver::buckets::NP { for &k in &d.sd_order[p * NV..(p + 1) * NV] { assert!((d.rriver[tbl][p * NC + k as usize] as usize) < bc.n(3)); } }
+            // every bucket is used on the flop
+            let mut used = vec![false; bc.n(1)];
+            for k in 0..NC { if cb.mask[k] & d.mask == 0 { used[d.rflop[tbl][k] as usize] = true; } }
+            assert!(used.iter().all(|&u| u), "table {tbl}: unused flop buckets");
+        }
+    }
+}
+
+#[test]
 fn flop_subsets_are_weighted_and_valid() {
     let all = canonical();
     assert_eq!(all.len(), 1755);

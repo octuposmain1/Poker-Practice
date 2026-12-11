@@ -10,6 +10,7 @@
 //!   --dcfr A,B,G (discount exponents, default 1.5,0.5,2), --cfr-plus (negative regrets to 0), --range-blind (postflop
 //!   regrets not weighted by own reach, as before 4C-2), --seed N,
 //!   --check N (measure every N iterations), --flop-bets 33,75 --turn-bets 75 --river-bets 75, --buckets F,T,R,
+//!   --range-buckets (range- and potential-aware buckets from a pilot solve), --pilot N (its iterations, default 150),
 //!   --threads N, --out FILE, --full-br (also measure against a best response that sees its exact cards)
 use preflop_solver::buckets::{build_all, BucketCfg};
 use preflop_solver::cards::{class_size, parse_class, NCL};
@@ -57,6 +58,8 @@ fn main() {
     if has("--limp") { cfg.limp = true; }
     if has("--pushfold") { cfg.pushfold = true; }
     if has("--no-post-allin") { cfg.post_allin = false; }
+    let range_buckets = has("--range-buckets");
+    let pilot_iters: usize = get("--pilot").map(|v| v.parse().unwrap()).unwrap_or(150);
     if let Some(v) = get("--flop-bets") { cfg.flop_bets = list(&v); }
     if let Some(v) = get("--turn-bets") { cfg.turn_bets = list(&v); }
     if let Some(v) = get("--river-bets") { cfg.river_bets = list(&v); }
@@ -94,6 +97,22 @@ fn main() {
     println!("flops: {} of the 1,755 canonical flops; buckets flop {} turn {} river {}; precompute {:.1}s", fd.len(), cfg.buckets.n(1), cfg.buckets.n(2), cfg.buckets.n(3), t_pre);
     if !fd.is_empty() { println!("flop weights calibrated to the exact all-in equities: class equity error mean {:.2} / worst {:.2} points, was {:.2} / {:.2}", 100.0 * cal1[0], 100.0 * cal1[1], 100.0 * cal0[0], 100.0 * cal0[1]); }
     println!("CFR: DCFR alpha {} beta {} gamma {}{}, {} runout(s) per flop per iteration", opts.alpha, if opts.floor { "-inf (CFR+ floor)".to_string() } else { opts.beta.to_string() }, opts.gamma, "", opts.runouts);
+
+    if range_buckets && !fd.is_empty() {
+        // pilot: a short solve on the uniform buckets gives each pot type's ranges; turn and river buckets are rebuilt
+        // against them, and the real solve starts from scratch
+        let tp = Instant::now();
+        let rr = {
+            let mut p = Solver::new(&tree, &fd, &eq, Opts { iters: pilot_iters, check_every: 0, ..opts.clone() });
+            for _ in 0..pilot_iters { p.iterate(); }
+            p.ref_ranges()
+        };
+        preflop_solver::buckets::rebucket_all(&mut fd, &rr, &cfg.buckets);
+        let t_pilot = tp.elapsed().as_secs_f64();
+        let share = |w: &[f64]| { let m = w.iter().cloned().fold(0.0, f64::max); 100.0 * w.iter().map(|x| x / m).sum::<f64>() / w.len() as f64 };
+        println!("range-aware buckets: pilot {pilot_iters} iterations and rebucketing in {t_pilot:.1}s; reference ranges (effective share of combos) single-raised {:.0}% / {:.0}%, 3-bet {:.0}% / {:.0}%",
+            share(&rr.w[0][0]), share(&rr.w[0][1]), share(&rr.w[1][0]), share(&rr.w[1][1]));
+    }
     let mut s = Solver::new(&tree, &fd, &eq, opts.clone());
     let t1 = Instant::now();
     let m = s.run();
