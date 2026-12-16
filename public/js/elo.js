@@ -65,6 +65,23 @@ function quality(lb, la, p) {
   const floor = lb <= tol(p), eff = floor ? 0 : la != null ? Math.min(lb, la) : lb;
   return { q: Math.exp(-eff / Math.max(1, 0.1 * p)), floor, eff };
 }
+/* Accuracy out of 100 over saved hands since t0: the mean decision quality q against balanced play (the rating's
+   q with the EV given away measured against balanced opponents only) × 100, plus how many decisions got each verdict */
+function accuracy(hands, t0) {
+  let s = 0, n = 0, hn = 0;
+  const v = { best: 0, inacc: 0, mistake: 0, blunder: 0 };
+  for (const h of hands || []) {
+    if (!h || !Array.isArray(h.dec) || (t0 && !(h.t >= t0))) continue;
+    let any = 0;
+    for (const d of h.dec) {
+      const x = inputs(d); if (!x) continue;
+      s += quality(x[0], null, x[2]).q; n++; any = 1;
+      const k = norm(d).v; if (k in v) v[k]++;
+    }
+    hn += any;
+  }
+  return { acc: n ? 100 * s / n : null, n, hands: hn, v };
+}
 const expected = R => 1 / (1 + Math.pow(10, (PAR - R) / 400));
 /* The rating change of one decision at rating R after n rated decisions */
 function delta(R, n, lb, la, p, g) {
@@ -285,5 +302,5 @@ function units(text, ctx) {
   return out + (inTa ? tail : conv(tail));
 }
 
-PT.ELO = { START, PAR, PROV, K1, K2, CAP, EXPLOIT_MIN, tol, norm, actLoss, inputs, quality, expected, delta, empty, put, replay, compact, sanitize, merge, GLYPH, glyph, takeaway, runSeries, careerSeries, dualPaths, money, units };
+PT.ELO = { START, PAR, PROV, K1, K2, CAP, EXPLOIT_MIN, tol, norm, actLoss, inputs, quality, accuracy, expected, delta, empty, put, replay, compact, sanitize, merge, GLYPH, glyph, takeaway, runSeries, careerSeries, dualPaths, money, units };
 })(typeof window !== 'undefined' ? window : globalThis);

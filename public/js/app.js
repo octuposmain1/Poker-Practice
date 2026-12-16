@@ -77,17 +77,18 @@ $('#bSettings').onclick = () => {
   $('#sUnit').value = S.unit === 'chips' ? 'chips' : 'bb'; $('#sRakePct').value = String(+S.rakePct || 0); $('#sRakeCap').value = String(S.rakeCap == null ? 3 : +S.rakeCap);
   const c = COACH.cfg();
   $('#sCoach').value = c.mode; $('#sProxy').value = c.proxyUrl; $('#sBase').value = c.baseUrl; $('#sModel').value = c.model; $('#sKey').value = COACH.key(); $('#sKeyP').checked = c.keyPersist;
-  syncCoachFields(); paintRuntime(); openSheet('#setSheet');
+  syncCoachFields(); paintRuntime(); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
 };
-$('#sDone').onclick = () => { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
+$('#sDone').onclick = () => saveSettings();
+function saveSettings() { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
   S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr'; S.deep = $('#sDeep').checked;
   S.unit = $('#sUnit').value === 'chips' ? 'chips' : 'bb';
   const rp = +$('#sRakePct').value, rc = +$('#sRakeCap').value;
   S.rakePct = Number.isFinite(rp) ? Math.max(0, Math.min(10, rp)) : 0; S.rakeCap = Number.isFinite(rc) ? Math.max(0, Math.min(50, rc)) : 3;
   COACH.save({ mode: $('#sCoach').value, proxyUrl: $('#sProxy').value, baseUrl: $('#sBase').value, model: $('#sModel').value, keyPersist: $('#sKeyP').checked }, $('#sKey').value);
   coachSync();
-  store('pdt-settings', S); applyLook(); closeSheet('#setSheet'); if (G && pane === 'play') render(); if (H) renderGrade(); if (pane === 'results') renderResults();
-};
+  store('pdt-settings', S); applyLook(); closeSheet('#setSheet'); markTabs(); if (G && pane === 'play') render(); if (H) renderGrade(); if (pane === 'results') renderResults();
+}
 /* Show only the fields the chosen coach uses, with what it sends where */
 function syncCoachFields() {
   const m = $('#sCoach').value, ai = m === 'openai' || m === 'auto', px = m === 'proxy' || m === 'auto';
@@ -121,14 +122,14 @@ function openSheet(id) { lastFocus = document.activeElement; $(id).hidden = fals
 function closeSheet(id) { $(id).hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
 const SHEETS = ['#pickSheet', '#setSheet', '#copySheet'];
 const sheetOpen = () => SHEETS.some(id => !$(id).hidden);
-for (const id of SHEETS) $(id).addEventListener('click', e => { if (e.target.id === id.slice(1)) closeSheet(id); });
-/* Keys: 1–6 the action buttons, F fold, C check/call, R size box, A all-in, E explain, S star, Space stays on the
+for (const id of SHEETS) if (id !== '#setSheet') $(id).addEventListener('click', e => { if (e.target.id === id.slice(1)) closeSheet(id); });
+/* Keys: 1–9 the action buttons, F fold, C check/call, R size box, A all-in, E explain, S star, Space stays on the
    hand when the next one is about to deal, N/Enter next; replay: arrows, Home, End. A modifier (Ctrl, Cmd, Alt,
    Shift) or focus in a text box, select or note leaves the key alone. */
 document.addEventListener('keydown', e => {
   const ae = document.activeElement;
   if (e.key === 'Escape') {
-    for (const id of SHEETS) if (!$(id).hidden) closeSheet(id);
+    for (const id of SHEETS) if (!$(id).hidden) { if (id === '#setSheet') saveSettings(); else closeSheet(id); }
     if (ae && ae.id === 'aNum') ae.blur();
     return;
   }
@@ -147,7 +148,7 @@ document.addEventListener('keydown', e => {
   }
   if (G.over) { if (k === 'n' || k === 'enter') { const b = $('#aNext'); if (b) { e.preventDefault(); b.click(); } } return; }
   if (!heroTurn() || e.repeat) return;
-  if (/^[1-6]$/.test(k)) { const b = $$('#actions [data-o]')[+k - 1]; if (b) { e.preventDefault(); b.click(); } return; }
+  if (/^[1-9]$/.test(k)) { const b = $$('#actions [data-o]')[+k - 1]; if (b) { e.preventDefault(); b.click(); } return; }
   if (k === 'r') { const num = $('#aNum'); if (num) { e.preventDefault(); num.focus(); num.select(); } return; }
   if (!H.E) return;
   const o = H.E.opts.filter(x => !x.custom), L = PT.legal(G, G.hero);
@@ -168,7 +169,34 @@ function toggleStar(r, say) {
 
 /* ---------- Tabs and panes ---------- */
 for (const b of $$('.tab')) b.onclick = () => setTab(b.dataset.mode);
-function markTabs() { $$('.tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.mode === tab))); }
+/* The left rail groups the tabs: Play (random, pick, cash, mtt), Train, Review (results, history, leaks); the top bar
+   shows the selected group's tabs. Each group remembers its last tab. */
+const GRP = { random: 'play', pick: 'play', cash: 'play', mtt: 'play', train: 'train', results: 'review', history: 'review', leaks: 'review' };
+const GRPNAME = { play: 'Play', train: 'Train', review: 'Review', settings: 'Settings' };
+const lastIn = load('pdt-lastTab', { play: 'random', review: 'results' });
+function markTabs() {
+  const g = GRP[tab] || 'play', set = !$('#setSheet').hidden;
+  if (g !== 'train') { lastIn[g] = tab; store('pdt-lastTab', lastIn); }
+  $$('.tab').forEach(b => { b.setAttribute('aria-selected', String(b.dataset.mode === tab)); b.hidden = b.dataset.grp !== g || g === 'train'; });
+  $$('.rl[data-go]').forEach(b => { const on = set ? b.dataset.go === 'settings' : b.dataset.go === g; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  $('#here').textContent = GRPNAME[set ? 'settings' : g];
+  paintTopRate();
+}
+/* Top bar: the Elo rating and today's change (rated hands only) */
+function paintTopRate() {
+  const E = ELO.S, el = $('#topRate'); if (!el) return;
+  if (!E || !E.n) { el.innerHTML = '<span class="muted">Unrated</span>'; return; }
+  const t0 = new Date().setHours(0, 0, 0, 0);
+  let r0 = E.start; for (const x of E.series || []) { if (x.t >= t0) break; r0 = x.r; }
+  const d = E.r - r0;
+  el.innerHTML = `Rating <b>${Math.round(E.r).toLocaleString('en-US')}</b>${Math.abs(d) >= 0.5 ? ` <span class="${d > 0 ? 'pos' : 'neg'}">${d > 0 ? '▲' : '▼'}${Math.abs(Math.round(d))} today</span>` : ''}`;
+}
+for (const b of $$('.rl[data-go]')) b.addEventListener('click', () => {
+  const g = b.dataset.go;
+  if (g === 'settings') return;
+  if (!$('#setSheet').hidden) saveSettings();
+  setTab(g === 'train' ? 'train' : lastIn[g] || (g === 'play' ? 'random' : 'results'));
+});
 function park() {
   if (H) clearTimeout(H.timer);
   stopCoach(); cancelSolve();
@@ -791,7 +819,10 @@ function renderActions() {
   const L = PT.legal(G, G.hero);
   const opts = H.E ? H.E.opts.filter(o => !o.custom) : [{ kind: L.toCall ? 'fold' : 'check', label: L.toCall ? 'Fold' : 'Check' }, ...(L.toCall ? [{ kind: 'call', label: 'Call ' + fb(L.callAmt) }] : [])];
   const cls = o => o.kind === 'fold' ? 'fold' : o.kind === 'call' || o.kind === 'check' ? 'call' : o.to >= L.maxTo ? 'jam' : 'raise';
-  let h = `<div class="acts">${opts.map((o, i) => `<button class="act ${cls(o)}" data-o="${i}"${i < 6 ? ` aria-keyshortcuts="${i + 1}"><kbd class="kb" aria-hidden="true">${i + 1}</kbd>` : '>'}${esc(ux(o.label))}</button>`).join('')}</div>`;
+  // under each label: a bet's size as a share of the pot after calling (postflop) or a multiple of the bet faced (preflop)
+  const pot0 = PT.effPot(G, G.hero), cb0 = G.curBet;
+  const sub = o => o.kind === 'check' ? 'free' : o.kind !== 'raise' ? '' : o.to >= L.maxTo ? 'all-in' : G.street === 0 ? (cb0 > 0 ? (o.to / cb0).toFixed(1) + '×' : '') : Math.round((o.to - cb0) / Math.max(1, pot0 + L.toCall) * 100) + '% pot';
+  let h = `<div class="acts one">${opts.map((o, i) => `<button class="act ${cls(o)}" data-o="${i}"${i < 9 ? ` aria-keyshortcuts="${i + 1}"><kbd class="kb" aria-hidden="true">${i + 1}</kbd>` : '>'}${esc(ux(o.label))}${sub(o) ? `<small>${sub(o)}</small>` : ''}</button>`).join('')}</div>`;
   if (L.canRaise && L.maxTo > L.minTo) {
     const def = (opts.find(o => o.kind === 'raise') || { to: L.minTo }).to;
     const word = G.street > 0 && G.curBet === 0 ? 'Bet' : 'Raise to';
@@ -950,58 +981,69 @@ function renderGrade() {
   const hideT = typesHidden(), hasAct = !hideT && d.opts.some(o => o.act != null);
   const view = hasAct && S.evView === 'act' ? 'act' : 'base', val = o => view === 'act' ? o.act : o.ev;
   const topAct = view === 'act' ? list.reduce((b, x) => val(x.o) > val(b.o) ? x : b, list[0]).i : -1;
-  // bar scale: one huge blunder (say a -80bb jam) must not squash the realistic options into a sliver, so the
-  // lower bound is clamped to a few times the size of the other options; the numbers stay exact
-  const evs = list.map(x => val(x.o)), srt = evs.slice().sort((a, b) => a - b), hi = Math.max(...evs);
-  let lo = Math.min(srt[0], 0);
-  const floor = -Math.max(2, 3 * Math.abs(hi), 1.5 * Math.abs(Math.min(0, srt.length > 1 ? srt[1] : 0)));
-  if (lo < floor) lo = floor;
-  const span = hi - lo || 1;
-  let h = `<div class="verdict v-${d.v}"><span class="vl">${close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${d.loss < 0.005 ? '0.00' : '−' + d.loss.toFixed(2)}bb</span></div>`;
-  h += `<p class="vs">You: <b>${esc(ch.label)}</b>${d.idx === d.best ? ' — the top play.' : `<br>Best: <b>${esc(best.label)}</b>`}</p>`;
-  if (hasAct) h += `<div class="seg evpill" role="group" aria-label="Show EV against"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>`;
-  h += `<div class="evs">${list.map(({ o, i }) => { const v = val(o); return `<div class="ev${i === d.best ? ' best' : ''}${i === d.idx ? ' you' : ''}"><span class="lb"><span class="lt">${esc(o.label)}</span>${i === d.best ? '<span class="tag b">Best</span>' : ''}${i === topAct && i !== d.best ? '<span class="tag t">Top vs table</span>' : ''}${i === d.idx ? '<span class="tag y">You</span>' : ''}</span><span class="val">${sgn(v)}</span><span class="trk${v < lo ? ' cut' : ''}"><i style="width:${Math.max(2, (v - lo) / span * 100)}%"></i></span></div>`; }).join('')}</div>`;
-  const solved = d.solve && (d.solve.m === 'River CFR' || d.solve.m === 'Exact turn'), pfSolved = d.solve && d.solve.m === 'Push/fold CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
-  const exTurn = d.solve && d.solve.m === 'Exact turn', refining = d.solve && d.solve.deep === 'run';
-  const mix = solverMix(d);
-  if (mix) h += `<p class="mix"><b>Solver mix</b> with your hand: ${esc(mix)}</p>`;
-  h += view === 'act' ? `<p class="muted">EV in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.${rakeTxt(d)}</p>` : `<p class="muted">EV in big blinds from this point, against balanced opponents. Folding is 0.${rakeTxt(d)} ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes, d.solve.fellBack)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}</p>`;
-  const rareTxt = rareNote(d), rare = !!rareTxt;
-  if (refining) h += `<p class="muted refining" role="status">${rareTxt}An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
-  else if (rare) h += `<p class="muted refining" role="status">${rareTxt}Treat this grade with care${S.deep === false ? ', or turn on "Refine turn and river grades with an exact solve" in Settings for a final grade' : ''}.</p>`;
-  if (d.solve && !d.solve.saved && S.solveBadge !== false) { const w = d.solve.where === 'worker' ? 'computed in a background worker' : 'computed on the page'; h += `<p class="solvebadge" title="${w[0].toUpperCase() + w.slice(1)}" aria-label="${esc(solveBadge(d.solve))}, ${w}">${esc(solveBadge(d.solve))}</p>`; }
-  h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
-  if (d.exploit && !hideT) {
-    const types = [...new Set(d.facts.opp.filter(o => o.type !== 'reg').map(o => typeOf(o.type).label.toLowerCase()))];
-    h += `<div class="exploit"><b>Exploit note.</b> Against this ${esc(types.join(' and ') || 'table')}, the most profitable play is <b>${esc(d.exploit.label)}</b>: ${d.exploit.gain.toFixed(2)}bb more than ${esc(best.label.toLowerCase())} would make against them.${d.exploit.lossAct > 0.05 ? ` Against their real tendencies your move gives up ${d.exploit.lossAct.toFixed(2)}bb.` : ' Your move already captures that.'}</div>`;
-  }
+  // Beginner reads "wins on average"; the other levels read EV (the same number)
+  const beg = S.level === 'beginner', evW = beg ? 'wins on average' : 'EV';
   if (!d.rng && play && play.kind === 'replay' && play.step === d.hi && G && !G.over) d.rng = rangeSnap(G.hero); // replays rebuild it from the replayed hand
-  if (d.rng && d.rng.length) h += rangeHTML(d, hideT);
-  h += '<div class="coach" id="coachBox"></div>';
-  box.innerHTML = ux(h);
-  const rd = box.querySelector('#rngD');
-  if (rd) {
-    rd.ontoggle = () => { RNG.open = rd.open; };
-    rd.querySelectorAll('[data-rv]').forEach(b => b.onclick = () => { RNG.sel = +b.dataset.rv; renderGrade(); });
+  const hasRng = !beg && !!(d.rng && d.rng.length), onRng = hasRng && GT.tab === 'ranges';
+  let h = hasRng ? `<div class="gtabs" role="tablist" aria-label="Grade panel"><button role="tab" data-gt="grade" aria-selected="${!onRng}">Grade</button><button role="tab" data-gt="ranges" aria-selected="${onRng}">Ranges</button></div>` : '';
+  h += '<div class="gbody">';
+  if (onRng) h += rangeHTML(d, hideT);
+  else {
+    const gl = PT.ELO.glyph(d), share = d.potBB > 0 ? d.loss / d.potBB : 0;
+    const lossTxt = d.loss < 0.005 ? '0.00bb' : '−' + d.loss.toFixed(2) + 'bb';
+    const shareTxt = d.loss < 0.005 ? 'nothing given away' : (share < 0.01 ? 'under 1%' : Math.round(share * 100) + '%') + ' of the pot';
+    h += `<div class="vhead v-${d.v}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}<small>${shareTxt}</small></span></div>`;
+    h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
+    const row = (cls, k, o) => `<div class="ybr ${cls}"><span class="k">${k}</span><b>${esc(o.label)}</b><span class="v">${sgn(val(o))}bb<small>${evW}</small></span></div>`;
+    h += `<div class="yb">${d.idx === d.best ? row('you top', 'Your choice · best', ch) : row('you', 'Your choice', ch) + row('best', 'Best', best)}</div>`;
+    if (hasAct) h += `<div class="seg evpill" role="group" aria-label="Show EV against"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>`;
+    const anyF = list.some(x => x.o.freq != null);
+    const rows = list.map(({ o, i }) => `<tr class="${i === d.best ? 'isbest' : ''}"><td>${esc(o.label)}${i === d.idx ? '<span class="yt">YOU</span>' : ''}${i === topAct && i !== d.best ? '<span class="tt">TOP VS TABLE</span>' : ''}</td>${anyF ? `<td class="n">${o.freq == null ? '–' : Math.round(o.freq * 100) + '%'}</td>` : ''}<td class="n">${sgn(val(o))}bb</td></tr>`).join('');
+    const solved = d.solve && (d.solve.m === 'River CFR' || d.solve.m === 'Exact turn'), pfSolved = d.solve && d.solve.m === 'Push/fold CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
+    const exTurn = d.solve && d.solve.m === 'Exact turn', refining = d.solve && d.solve.deep === 'run';
+    const how = view === 'act' ? `${beg ? 'Wins on average' : 'EV'} in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.${rakeTxt(d)}` : `${beg ? 'Wins on average' : 'EV'} in big blinds from this point, against balanced opponents. Folding is 0.${rakeTxt(d)} ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes, d.solve.fellBack)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}`;
+    h += `<details class="allopt" id="optD"${GT.opts ? ' open' : ''}><summary>${GT.opts ? 'Hide the options' : `Show all ${list.length} options`}</summary><div class="in2"><table class="optt"><thead><tr><th>Option</th>${anyF ? '<th class="n">Solver uses</th>' : ''}<th class="n">${beg ? 'Wins on avg' : 'EV'}</th></tr></thead><tbody>${rows}</tbody></table>${anyF ? `<p class="muted">"Solver uses" is how often the balanced strategy picks each option with your exact hand.</p>` : ''}<p class="muted">${how}</p></div></details>`;
+    const rareTxt = rareNote(d), rare = !!rareTxt;
+    if (refining) h += `<p class="muted refining" role="status">${rareTxt}An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
+    else if (rare) h += `<p class="muted refining" role="status">${rareTxt}Treat this grade with care${S.deep === false ? ', or turn on "Refine turn and river grades with an exact solve" in Settings for a final grade' : ''}.</p>`;
+    if (d.solve && !d.solve.saved && S.solveBadge !== false) { const w = d.solve.where === 'worker' ? 'computed in a background worker' : 'computed on the page'; h += `<p class="solvebadge" title="${w[0].toUpperCase() + w.slice(1)}" aria-label="${esc(solveBadge(d.solve))}, ${w}">${esc(solveBadge(d.solve))}</p>`; }
+    if (d.exploit && !hideT) {
+      const types = [...new Set(d.facts.opp.filter(o => o.type !== 'reg').map(o => typeOf(o.type).label.toLowerCase()))];
+      h += `<div class="exploit"><b>Exploit note.</b> Against this ${esc(types.join(' and ') || 'table')}, the most profitable play is <b>${esc(d.exploit.label)}</b>: ${d.exploit.gain.toFixed(2)}bb more than ${esc(best.label.toLowerCase())} would make against them.${d.exploit.lossAct > 0.05 ? ` Against their real tendencies your move gives up ${d.exploit.lossAct.toFixed(2)}bb.` : ' Your move already captures that.'}</div>`;
+    }
+    h += '<div class="coach" id="coachBox"></div>';
   }
+  h += '</div>';
+  box.innerHTML = ux(h);
+  box.querySelectorAll('[data-gt]').forEach(b => b.onclick = () => { GT.tab = b.dataset.gt; renderGrade(); });
+  const od = box.querySelector('#optD');
+  if (od) od.ontoggle = () => { GT.opts = od.open; od.querySelector('summary').textContent = od.open ? 'Hide the options' : `Show all ${list.length} options`; };
+  box.querySelectorAll('[data-rv]').forEach(b => b.onclick = () => { RNG.sel = +b.dataset.rv; RNG.cell = -1; renderGrade(); });
+  const rg = box.querySelector('.rgrid');
+  if (rg) rg.onclick = e => { const c = e.target.closest('[data-c]'); if (!c) return; RNG.cell = +c.dataset.c; renderGrade(); };
   box.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { S.evView = b.dataset.ev; store('pdt-settings', S); renderGrade(); });
-  paintCoach(d);
+  if (!onRng) paintCoach(d);
 }
-const RNG = { open: false, sel: -1 };
+/* the grade panel's open tab (Grade | Ranges) and whether the full option table is open; both stay across decisions */
+const GT = { tab: 'grade', opts: false };
+const RNG = { sel: -1, cell: -1 };
+/* The Ranges tab: an opponent's range before your move on the 13×13 grid (brighter = more likely); click a square
+   for its weight */
 function rangeHTML(d, hideT) {
   const v = d.rng.find(x => x.i === RNG.sel) || d.rng[0];
   const act = !hideT && S.evView === 'act' && v.act, R = act ? v.act : v.base;
-  if (!R) return '';
+  if (!R) return '<p class="muted">No range to show for this decision.</p>';
   const who = d.rng.length > 1 ? `<div class="seg rsel" role="group" aria-label="Whose range">${d.rng.map(x => `<button data-rv="${x.i}" aria-pressed="${x === v}">${esc(x.name)}</button>`).join('')}</div>` : '';
   const how = act ? `as a ${esc(typeOf(v.type).label.toLowerCase())} plays it` : 'read as a balanced player';
   let cells = '';
   for (let c = 0; c < 169; c++) {
-    const a = R.g[c], nm = PT.className(c);
-    if (a < 0) { cells += `<span class="x" title="${nm}: not possible with these cards">${nm}</span>`; continue; }
+    const a = R.g[c], nm = PT.className(c), on = c === RNG.cell ? ' on' : '';
+    if (a < 0) { cells += `<span class="x${on}" data-c="${c}" title="${nm}: not possible with these cards">${nm}</span>`; continue; }
     const mix = (x, y) => Math.round(x + (y - x) * a);
-    cells += `<span style="background:rgb(${mix(22, 95)},${mix(32, 214)},${mix(28, 160)})${a > 0.55 ? ';color:#06281a' : ''}" title="${nm}: ${Math.round(a * 100)}%">${nm}</span>`;
+    cells += `<span class="${on.trim()}" data-c="${c}" style="background:rgb(${mix(18, 76)},${mix(24, 201)},${mix(33, 240)})${a > 0.55 ? ';color:#04131b' : ''}" title="${nm}: ${Math.round(a * 100)}%">${nm}</span>`;
   }
-  return `<details class="rng" id="rngD"${RNG.open ? ' open' : ''}><summary>Their range here</summary>${who}<p class="muted">${esc(v.name)} (${v.pos}), ${how}, before your move: about ${pc(R.width)} of hands. Brighter squares are more likely.</p><div class="rgrid" role="img" aria-label="Range grid for ${esc(v.name)}: about ${pc(R.width)} of hands">${cells}</div></details>`;
+  const sel = RNG.cell >= 0 ? (R.g[RNG.cell] < 0 ? `<b>${PT.className(RNG.cell)}</b>: not possible with these cards.` : `<b>${PT.className(RNG.cell)}</b>: ${Math.round(R.g[RNG.cell] * 100)}% as likely as their most likely hands.`) : 'Click a square to see how likely that hand is.';
+  return `<h3 class="rvh" style="margin-top:0">${esc(v.name)}'s range (${v.pos})</h3>${who}<p class="muted">${how[0].toUpperCase() + how.slice(1)}, before your move: about ${pc(R.width)} of hands.</p><div class="rgrid" role="img" aria-label="Range grid for ${esc(v.name)}: about ${pc(R.width)} of hands">${cells}</div><div class="rlegend"><span>Less likely</span><i></i><span>More likely</span></div><p class="rcell" aria-live="polite">${sel}</p>`;
 }
 function notes(d) {
   const out = [], best = d.opts[d.best], ch = d.opts[d.idx], adv = S.level === 'advanced', beg = S.level === 'beginner';
@@ -1034,7 +1076,7 @@ const coachName = () => COACH.name() === 'Claude' ? 'Claude' : 'the AI coach';
 const coachWho = () => COACH.name() === 'Claude' ? 'Claude' : 'The coach';
 /* Settings link inside a muted hint */
 const coachHint = () => `${esc(COACH.hint())} <button class="linkbtn" data-open-settings>Open Settings</button>`;
-document.addEventListener('click', e => { if (e.target.closest && e.target.closest('[data-open-settings]')) $('#bSettings').click(); });
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('[data-open-settings]')) { $('#bSettings').click(); $('#sAdv').open = true; $('#sCoach').scrollIntoView({ block: 'center' }); } });
 coachSync();
 (async () => {
   await COACH.init();
@@ -1125,6 +1167,7 @@ const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 const ELO = { L: PT.ELO.sanitize(load('pdt-elo', null)), S: null };
 ELO.S = PT.ELO.replay(ELO.L);
 function eloSave() {
+  setTimeout(paintTopRate);
   PT.ELO.compact(ELO.L);
   if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); }
   ELO.S = PT.ELO.replay(ELO.L);

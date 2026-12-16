@@ -334,17 +334,32 @@ function renderResults() {
   const el = $('#results');
   if (RV.id) return renderReport(el);
   const L = RUNS.list;
-  let h = '<h1>Results</h1><p class="muted">Every cash session and tournament you have played, newest first.</p>';
+  let h = '<h1>Overview</h1>';
   const E = ELO.S, cs = PT.ELO.careerSeries(HIST.list, E);
+  h += '<div class="accrow">';
   if (E.n) h += `<section class="box elocard"><h2>Your Elo</h2><div class="figs"><div class="fig"><b>${Math.round(E.r)}</b><span>Current rating</span></div><div class="fig"><b>${Math.round(E.pk)}</b><span>Peak</span></div><div class="fig"><b>${E.n}</b><span>Rated decisions</span></div></div><p class="muted">Elo scores the quality of your decisions in rated sessions and tournaments, not the cards: a good call that loses still gains. Deleting hands doesn't change it, and drills and replays don't count.</p>${cs.bank.length > 1 ? '<div class="chart"><svg id="crChart" role="img" aria-label="Net big blinds and Elo over your rated hands"></svg></div>' : ''}</section>`;
   else h += '<section class="box elocard"><h2>Your Elo</h2><p class="muted">Play a rated cash session or tournament to get an Elo rating. It scores the quality of your decisions, not the cards.</p></section>';
+  h += accCard() + '</div>';
   const bp = PT.POOLS.summary(L, HIST.list);
   if (bp.some(x => x.id !== 'custom')) h += `<section class="box bypool"><h2>By table</h2><table class="stack"><thead><tr><th>Table</th><th class="n">Runs</th><th class="n">Hands</th><th class="n">EV lost / decision</th><th class="n">Net (cash)</th><th class="n">In the money</th><th class="n" title="Exploits of the table you took (!!)">!!</th></tr></thead><tbody>${bp.map(x => `<tr><td>${esc(x.name)}</td><td class="n">${x.runs}</td><td class="n">${x.hands}</td><td class="n">${x.nDec ? x.perDec.toFixed(2) + 'bb' : '–'}</td><td class="n">${x.cash ? f1(x.net) + 'bb' : '–'}</td><td class="n">${x.tour ? `${x.itm} of ${x.tour}` : '–'}</td><td class="n">${x.exploits}</td></tr>`).join('')}</tbody></table></section>`;
+  h += '<h2>Sessions and tournaments</h2>';
   h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from the Cash session or Tournament tab.</div>';
   el.innerHTML = h;
   wireRunCards(el);
   const cr = $('#crChart');
   if (cr) chart(cr, () => dualChart(cr, cs.bank, cs.elo, eloChartOpts('rated hands', i => i ? 'Rated hand ' + i : 'Start', v => f1(v) + 'bb net')));
+}
+/* Review overview: accuracy out of 100 over the last 30 days, with each grade's share */
+function accCard() {
+  const A = PT.ELO.accuracy(HIST.list, Date.now() - 30 * 864e5);
+  if (!A.n) return '<section class="acc"><div><b>–</b><span class="ttl">Accuracy</span></div><p class="muted">Play some hands to get an accuracy score out of 100. It measures how close your decisions are to the solver, not the cards.</p></section>';
+  const G4 = [['best', 'Best', 'var(--best)', '✓'], ['inacc', 'Inaccuracy', 'var(--inacc)', '?!'], ['mistake', 'Mistake', 'var(--bad)', '?'], ['blunder', 'Blunder', 'var(--blun)', '??']];
+  const sh = k => A.v[k] / A.n;
+  return `<section class="acc" aria-label="Accuracy"><div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:4px"><b>${Math.round(A.acc)}</b><span class="ttl">Accuracy</span><span class="muted" style="margin-left:auto">last 30 days</span></div>
+<p class="muted">100 means every decision matched the solver. Each mistake costs more the bigger the share of the pot it gives away.</p>
+<div class="gbar" role="img" aria-label="${G4.map(([k, l]) => `${l} ${pc(sh(k))}`).join(', ')}">${G4.map(([k, , c]) => `<i style="width:${100 * sh(k)}%;background:${c}"></i>`).join('')}</div>
+<div class="leg">${G4.map(([k, l, , g]) => `<span><span class="vb gl-${k}" aria-hidden="true" style="width:22px;height:22px;font-size:10px">${g}</span>${l}<em>${pc(sh(k))}</em></span>`).join('')}</div>
+<p class="muted" style="margin-top:10px">${A.hands} hand${A.hands === 1 ? '' : 's'} · ${A.n} decision${A.n === 1 ? '' : 's'}</p></section>`;
 }
 const eloChartOpts = (xlabel, at, ta, fa) => ({ ca: '#5fd6a0', cb: '#f6c453', la: 'Bankroll', lb: 'Elo', fa: fa || (v => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v))), fb: v => String(Math.round(v)), ta, tb: v => 'Elo ' + Math.round(v), xlabel, empty: 'Play a few hands to see the graph', at });
 function byCtx(items) {
@@ -506,7 +521,7 @@ function handMatch(r, F) {
 function renderHistory() {
   const el = $('#history');
   if (!HV.built) {
-    el.innerHTML = `<h1>History</h1><p class="muted" id="hWhere"></p><div class="warn" id="hWarn" hidden></div>
+    el.innerHTML = `<h1>All hands</h1><p class="muted" id="hWhere"></p><div class="warn" id="hWarn" hidden></div>
     <div class="iobar"><button class="btn ghost" id="hCopyJ">Copy backup (JSON)</button><button class="btn ghost" id="hDlJ" hidden>Download backup</button><button class="btn ghost" id="hImpJ">Import backup</button><input type="file" id="hFile" accept="application/json,.json" hidden></div>
     <div class="filters">
       <label class="fld grow">Search<input type="search" id="hQ" placeholder="Cards, spot or note, e.g. AKs river" autocomplete="off"></label>
