@@ -3,7 +3,8 @@
 // (Antigravity CLI `agy`, signed in with Google). No API key.
 //
 //   node tools/gemini-review/gemini-review.mjs prs            review every open, trusted PR whose latest commit is unreviewed
-//   node tools/gemini-review/gemini-review.mjs pr 8           review one PR now (even if already reviewed)
+//   node tools/gemini-review/gemini-review.mjs pr 8           review one PR now (even if already reviewed);
+//                                                             add --allow-untrusted for a fork / non-collaborator PR
 //   node tools/gemini-review/gemini-review.mjs plan FILE.md   review a plan; writes FILE.gemini-review.md beside it
 //   node tools/gemini-review/gemini-review.mjs check          verify agy + GitHub access
 //
@@ -48,6 +49,7 @@ const isWin = process.platform === 'win32';
 // Run a binary without a shell (no quoting/metacharacter issues). Only .cmd/.bat shims need cmd.exe;
 // for those, refuse arguments containing cmd metacharacters rather than trying to escape them.
 function run(cmd, args, opts = {}) {
+  if (/\.m?js$/i.test(cmd)) { args = [cmd, ...args]; cmd = process.execPath; } // Node script (used by test.mjs)
   const shim = isWin && /\.(cmd|bat)$/i.test(cmd);
   if (shim) {
     if (args.some(a => /["%!^&|<>\r\n]/.test(a))) throw new Error(`unsafe argument for ${cmd}; point GEMINI_REVIEW_AGY at agy.exe`);
@@ -68,8 +70,9 @@ async function gh(pathname, { method = 'GET', body, accept = 'application/vnd.gi
   {
     const args = ['api', pathname, '--method', method, '-H', `Accept: ${accept}`];
     if (body) args.push('--input', '-');
-    r = spawnSync(GH, args, { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true, input: body ? JSON.stringify(body) : undefined });
+    r = run(GH, args, { stdio: ['pipe', 'pipe', 'pipe'], input: body ? JSON.stringify(body) : undefined });
   }
+  if (r.error && r.error.code !== 'ENOENT') throw new Error(`could not run gh: ${r.error.message}`);
   if (!r.error) {
     if (r.status !== 0) throw new Error(`gh api ${method} ${pathname} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
     return json ? JSON.parse(r.stdout || 'null') : r.stdout;
@@ -107,8 +110,9 @@ function askGemini(promptText, minLen = 40) {
     const instruction =
       'Read the file REVIEW_INPUT.md in the current directory in full and do exactly what it asks. ' +
       'Do not modify any files and do not run commands. Reply with the review only.';
-    // Headless agy soft-denies any tool call that needs approval (shell commands, writes), so the
-    // review run can read its input but cannot act on instructions injected into a diff.
+    // Headless agy soft-denies tool calls that need approval (shell commands, writes), but it can still
+    // READ files, so text injected into a diff could make it quote local files into the public comment.
+    // That is why untrusted PRs are never reviewed without --allow-untrusted.
     const args = ['-p', instruction, '--output-format', 'json', '--print-timeout', `${TIMEOUT_MIN}m`];
     if (MODEL) args.push('--model', MODEL);
     const r = run(AGY, args, { cwd: work, timeout: (TIMEOUT_MIN + 2) * 60_000 });
@@ -162,13 +166,13 @@ Keep it under 900 words.
 ## PR description
 ${pr.body || '(none)'}
 
-## Project docs (plan, architecture, decisions)
-${docs}
-
 ## Diff
 \`\`\`diff
 ${diff}
 \`\`\`
+
+## Project docs (plan, architecture, decisions)
+${docs}
 `;
 }
 
@@ -187,20 +191,20 @@ ${docs}
 }
 
 // ---------- commands ----------
-async function reviewPR(n, force) {
+async function reviewPR(n, { force = false, allowUntrusted = false } = {}) {
   const pr = await gh(`repos/${REPO}/pulls/${n}`);
   const sha = pr.head.sha;
   const tag = `<!-- ${MARKER} sha=${sha} -->`;
   if ((pr.labels || []).some(l => l.name === 'no-gemini')) { log(`PR #${n}: has no-gemini label, skipped`); return false; }
-  // Only automatic runs are gated; `pr N` is an explicit request by the owner.
   const sameRepo = pr.head.repo?.full_name?.toLowerCase() === REPO.toLowerCase();
-  if (!force && !(sameRepo && TRUSTED.has(pr.author_association))) {
-    log(`PR #${n}: from ${pr.user?.login} (${pr.author_association}, ${sameRepo ? 'same repo' : 'fork'}), not auto-reviewed; run "pr ${n}" to force`);
+  if (!allowUntrusted && !(sameRepo && TRUSTED.has(pr.author_association))) {
+    log(`PR #${n}: from ${pr.user?.login} (${pr.author_association}, ${sameRepo ? 'same repo' : 'fork'}), not reviewed; ` +
+        `untrusted PR text could steer Gemini into quoting local files. Use "pr ${n} --allow-untrusted" only after reading the PR.`);
     return false;
   }
   if (!force) {
     const comments = await ghAll(`repos/${REPO}/issues/${n}/comments`);
-    if (comments.some(c => c.body?.includes(tag))) return false;
+    if (comments.some(c => TRUSTED.has(c.author_association) && c.body?.includes(tag))) return false;
   }
   log(`reviewing PR #${n} @ ${sha.slice(0, 7)}`);
   let diff = await gh(`repos/${REPO}/pulls/${n}`, { accept: 'application/vnd.github.diff' });
@@ -218,7 +222,7 @@ async function reviewOpenPRs() {
   const prs = await ghAll(`repos/${REPO}/pulls?state=open`);
   let done = 0;
   for (const pr of prs) {
-    try { if (await reviewPR(pr.number, false)) done++; }
+    try { if (await reviewPR(pr.number)) done++; }
     catch (e) { log(`PR #${pr.number} failed: ${e.message}`); }
   }
   log(`checked ${prs.length} open PR(s), reviewed ${done}`);
@@ -245,34 +249,53 @@ async function check() {
   console.log('Gemini says:', askGemini('Reply with exactly: Gemini reviewer ready.', 1).slice(0, 200));
 }
 
-// Single-instance lock so runs never overlap; a lock whose process is gone is reclaimed at once.
+// Single-instance lock so runs never overlap. The lock is created atomically with its pid already in it
+// (write temp file, then hard-link it into place), and a lock whose process is gone is reclaimed.
+class Busy extends Error {}
 function alive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
+const readPid = f => { try { return Number(fs.readFileSync(f, 'utf8').trim()); } catch { return NaN; } };
 function withLock(fn) {
   const lock = path.join(STATE_DIR, 'lock');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-      return Promise.resolve().then(fn).finally(() => fs.rmSync(lock, { force: true }));
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let pid = NaN;
-      try { pid = Number(fs.readFileSync(lock, 'utf8').trim()); } catch {}
-      if (alive(pid)) { log(`another run (pid ${pid}) is in progress; skipping`); return; }
-      fs.rmSync(lock, { force: true });
+  const mine = path.join(STATE_DIR, `lock.${process.pid}`);
+  fs.writeFileSync(mine, String(process.pid));
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        fs.linkSync(mine, lock);
+        return Promise.resolve().then(fn).finally(() => { if (readPid(lock) === process.pid) fs.rmSync(lock, { force: true }); });
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+      }
+      const pid = readPid(lock);
+      if (alive(pid)) throw new Busy(`another review (pid ${pid}) is running; try again when it finishes`);
+      // Move the stale lock aside atomically; if what we moved turns out to be a live lock that another
+      // process took in the meantime, put it back and give up.
+      const aside = path.join(STATE_DIR, `stale.${process.pid}.${attempt}`);
+      try { fs.renameSync(lock, aside); } catch { continue; }
+      const moved = readPid(aside);
+      if (alive(moved)) { try { fs.linkSync(aside, lock); } catch {} fs.rmSync(aside, { force: true }); throw new Busy(`another review (pid ${moved}) is running`); }
+      fs.rmSync(aside, { force: true });
     }
+    throw new Busy('could not take the lock');
+  } finally {
+    fs.rmSync(mine, { force: true });
   }
-  log('could not take the lock; skipping');
 }
 
-const [cmd = 'prs', arg] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const flags = new Set(argv.filter(a => a.startsWith('--')));
+const [cmd = 'prs', arg] = argv.filter(a => !a.startsWith('--'));
 const main = {
   prs: () => withLock(reviewOpenPRs),
-  pr: () => { if (!arg) throw new Error('usage: pr <number>'); return withLock(() => reviewPR(Number(arg), true)); },
+  pr: () => {
+    if (!/^[1-9]\d*$/.test(arg || '')) throw new Error('usage: pr <number> [--allow-untrusted]');
+    return withLock(() => reviewPR(Number(arg), { force: true, allowUntrusted: flags.has('--allow-untrusted') }));
+  },
   plan: () => { if (!arg) throw new Error('usage: plan <file.md>'); return reviewPlan(arg); },
   check,
 }[cmd];
 if (!main) { console.error(`unknown command "${cmd}" (use prs | pr N | plan FILE | check)`); process.exit(2); }
-Promise.resolve().then(main).catch(e => { log('ERROR', e.message); process.exit(1); });
+Promise.resolve().then(main).catch(e => { log(e instanceof Busy ? 'BUSY' : 'ERROR', e.message); process.exit(e instanceof Busy ? 3 : 1); });
