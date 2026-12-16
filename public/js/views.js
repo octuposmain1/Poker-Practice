@@ -85,12 +85,13 @@ function toast(msg, undo) {
 
 /* ---------- Views ---------- */
 function showView(v) { showPane(v); renderView(v); window.scrollTo(0, 0); }
-function renderView(v) { if (v === 'results') renderResults(); else if (v === 'history') renderHistory(); else if (v === 'leaks') renderLeaks(); }
+function renderView(v) { if (v === 'results') renderResults(); else if (v === 'history') renderHistory(); else if (v === 'leaks') renderLeaks(); else if (v === 'train') renderTrain(); }
 function refreshView() { if (pane === 'lobby') showLobby(tab); else if (pane !== 'play') renderView(pane); }
 
 /* ---------- Runs: titles, lifecycle ---------- */
 function runTitle(r) {
   const c = r.cfg, pl = PT.POOLS.get(c.pool);
+  if (c.boss && PT.LADDER.tierOf(c.boss)) return `Boss Run ${c.boss}: ${PT.LADDER.tierOf(c.boss).name} · ${pl ? pl.name : KIND[r.kind]}`;
   if (pl) return `${pl.name} · ${r.kind === 'cash' ? `${c.size}-max cash · ${pl.stakes}` : `${c.size} players · ${PT.STRUCT[c.struct].label}`}`;
   if (r.kind === 'cash') return `Cash session · ${c.size === 2 ? 'heads-up' : c.size + '-max'} · ${c.depth}bb`;
   if (r.kind === 'sng') return `Sit & go · ${c.size} players · ${PT.STRUCT[c.struct].label}`;
@@ -113,6 +114,7 @@ function runOverText(r) {
 }
 function finalizeRun(run) {
   run.sum = PT.runSummary(run); run.tEnd = Date.now();
+  if (run.cfg.boss) ladBoss(run); // the Mastery Ladder gate: decisions only
   if (run.kind === 'cash') return;
   const alive = run.players.filter(p => !p.out).sort((a, b) => b.chips - a.chips);
   const outs = run.players.filter(p => p.out).sort((a, b) => a.out - b.out);
@@ -212,10 +214,15 @@ function renderRunbar() {
     info.push(r.cfg.exam ? 'Exam mode' : `EV lost <b>${r.stats.loss.toFixed(1)}bb</b>`);
     const pl = PT.POOLS.get(r.cfg.pool);
     if (pl) info.unshift(`<span class="badge pool" title="${esc(pl.blurb)}">${esc(pl.name)}</span>`);
+    if (r.cfg.boss) info.unshift(`<span class="badge boss" title="Passed on EV lost per decision, not on chips won">Boss Run ${r.cfg.boss}</span>`);
     info.push(r.cfg.rated ? `<span class="badge rated" title="This table counts toward your Elo. Grades show when each hand ends.">Rated · Elo ${Math.round(ELO.S.r)}</span>` : '<span class="badge" title="Practice: this table does not change your Elo">Unrated</span>');
     btns = live ? `<button class="btn ghost" id="rbPause">Pause</button><button class="btn ghost" id="rbEnd">${endArm ? 'Click again to end' : 'End early'}</button>` : '<button class="btn" id="rbReport">See the report</button>';
+  } else if (play.kind === 'lesson') {
+    const L = PT.LADDER.lessonOf(play.les), st = PT.LADDER.lessonStat(LAD.L, play.les);
+    info.push(`<span class="badge boss">Tier ${L.t} lesson</span>`, `<b>${esc(L.name)}</b>`, st.done ? 'Passed' : `${st.n} of ${st.need} decisions · ${pc(st.good)} good`);
+    btns = '<button class="btn ghost" id="rbBack">Back to Train</button>';
   } else {
-    info.push(`<b>${play.kind === 'drill' ? 'Drill: ' + esc(DRILL[play.type].toLowerCase()) : 'Replay'}</b>`, esc(play.rec.label || ''), esc(when(play.rec.t)));
+    info.push(`<b>${play.kind === 'drill' ? (play.review ? 'Blunder Queue review' : 'Drill: ' + esc(DRILL[play.type].toLowerCase())) : 'Replay'}</b>`, esc(play.rec.label || ''), esc(when(play.rec.t)));
     btns = `<button class="btn ghost" id="rbBack">${esc(play.back && play.back.label || 'Back')}</button>`;
   }
   el.innerHTML = `<div class="rbs">${info.map(x => `<span>${x}</span>`).join('')}</div><div class="rbb">${btns}</div>`;
@@ -360,6 +367,7 @@ function renderReport(el) {
   else if (run.place) head = `Finished ${PT.ordinal(run.place)} of ${run.cfg.field}${run.prize ? ', in the money' : ''}`;
   else head = `Ended early after ${s.hands} hands`;
   let h = `<button class="btn ghost" id="rvBack">← All results</button><h1>${esc(head)}</h1><p class="muted">${esc(runTitle(run))}${run.cfg.exam ? ' · exam mode' : ''} · ${esc(when(run.t0))}${live ? ' · still in progress' : ''}</p>`;
+  if (run.cfg.boss && !live) h += bossBanner(run, items);
   const fig = (b, t) => `<div class="fig"><b>${b}</b><span>${t}</span></div>`;
   h += `<div class="figs">${fig(s.hands, 'Hands played')}${fig(s.perDec.toFixed(2) + 'bb', 'EV lost per decision')}${fig(pc(s.acc), 'Decisions on the best line')}${run.kind === 'cash' ? fig(f1(s.bb100), 'bb per 100 hands') : fig(run.prize ? pc(run.prize) : '—', 'Share of the prize pool')}</div>`;
   // 'dual': bankroll (net, or the tournament stack) next to Elo, for rated runs; the default there
@@ -383,7 +391,7 @@ function renderReport(el) {
   h += reportFoot(run, live);
   el.innerHTML = run.kind === 'cash' ? ux(h, { unit: S.unit, cash: true, usd: PT.POOLS.usdOf(run), bbc: null }) : h;
   $('#sumTxt').textContent = run.summary || '';
-  wireReportFoot(run);
+  wireReportFoot(run); wireBoss(el);
   if ($('#rvSum')) $('#rvSum').onclick = () => summarizeRun(run, s, ctx, worst, items.length);
   if ($('#rvSumStop')) $('#rvSumStop').onclick = () => { if (RV.ctl) RV.ctl.abort(); };
   const back = { view: 'report', id: run.id, label: 'Back to the report' };
@@ -735,7 +743,7 @@ function handText(r) {
   if (r.note) out.push('Note: ' + r.note);
   return out.join('\n');
 }
-const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list, elo: ELO.L });
+const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list, elo: ELO.L, ladder: LAD.L });
 /* Download: inside Claude, the page's downloads capability; elsewhere a normal browser download (Blob + <a download>).
    Copy backup stays as the way out when neither works. */
 const DL = { fn: null, native: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function' && 'download' in document.createElement('a') };
@@ -835,6 +843,7 @@ const BK = (() => {
     const cfg = { kind: k, size, field, opp: one(c.opp, OPP.map(o => o[0]), 'mix'), exam: !!c.exam };
     if (c.rated === true) cfg.rated = true; // counts toward Elo; a run saved before Elo existed stays unrated
     if (PT.POOLS && PT.POOLS.get(c.pool)) cfg.pool = c.pool; // a real-world table (pools.js); unknown ids import as custom
+    if (Number.isInteger(c.boss) && PT.LADDER && PT.LADDER.tierOf(c.boss)) cfg.boss = c.boss; // a Mastery Ladder boss run (tier 1-5)
     if (cash) {
       cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0);
       // the same bounds as a saved hand's cfg.rake (cap in big blinds); kept only when valid, so an unraked run stays as it was
@@ -878,8 +887,11 @@ async function importBackup(file) {
   if (!rawH) { toast('That file is not a Poker Decision Trainer backup.'); return; }
   const hands = rawH.slice(0, 5000).map(BK.hand).filter(Boolean), runsIn = rawR.slice(0, 500).map(BK.run).filter(Boolean);
   const eloIn = data && !Array.isArray(data) && data.elo ? PT.ELO.sanitize(data.elo) : null, nElo = eloIn ? Object.keys(eloIn.e).length + eloIn.base.n : 0;
-  if (!hands.length && !runsIn.length && !nElo) { toast('No hands or sessions found in that file.'); return; }
+  const ladIn = data && !Array.isArray(data) && data.ladder ? PT.LADDER.sanitize(data.ladder) : null;
+  const nLad = ladIn ? Object.keys(ladIn.les).length + Object.keys(ladIn.boss).length + Object.keys(ladIn.q).length : 0;
+  if (!hands.length && !runsIn.length && !nElo && !nLad) { toast('No hands or sessions found in that file.'); return; }
   if (nElo) { ELO.L = PT.ELO.merge(ELO.L, eloIn); eloSave(); } // the rating's ledger: imported hands alone never change it
+  if (nLad) { LAD.L = PT.LADDER.merge(LAD.L, ladIn); ladSave(); } // ladder progress and the queue: passed stays passed
   const sync = [], ids = [];
   let add = 0, upd = 0, same = 0;
   const hById = new Map(HIST.list.map(x => [x.id, x]));
@@ -908,6 +920,42 @@ async function importBackup(file) {
 }
 
 /* ---------- Leak report ---------- */
+/* ---------- Train: the Mastery Ladder and the Blunder Queue (ladder.js) ---------- */
+/* The first lesson that teaches a situation (PT.SIT id), for the Leaks "Lesson" button */
+const lessonFor = sit => { if (!sit) return null; for (const T of PT.LADDER.TIERS) { const i = T.les.findIndex(x => x.sits.includes(sit)); if (i >= 0) return PT.LADDER.lid(T.t, i + 1); } return null; };
+function bossBanner(run, items) {
+  const r = PT.LADDER.bossEval(run, items.map(x => x.d)); if (!r) return '';
+  const worst = items.filter(x => x.d.loss > 0.05).sort((a, b) => b.d.loss - a.d.loss).slice(0, 3);
+  let h = `<div class="bossban ${r.pass ? 'pass' : 'fail'}"><h2>${r.pass ? `Boss Run ${r.t} passed` : `Boss Run ${r.t} not passed yet`}</h2>`;
+  h += `<p>${r.pass ? `You lost ${r.perDec.toFixed(2)}bb per decision over ${r.nDec} decisions (the bar is ${r.bar.toFixed(2)}bb) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
+  if (worst.length) h += `<p class="muted">Your costliest decisions:</p><div class="acts">${worst.map(x => `<button class="mini" data-bretry="${x.r.id}:${x.k}">Retry: ${STREET[x.d.st]}, ${esc(String(x.d.ch).toLowerCase())} (−${x.d.loss.toFixed(2)}bb)</button>`).join('')}</div>`;
+  return h + `<div class="acts"><button class="btn" data-boss="${r.t}">${r.pass ? 'Play it again' : 'Try again'}</button><button class="btn ghost" data-goto="train">Back to Train</button></div></div>`;
+}
+function wireBoss(el) {
+  el.querySelectorAll('[data-boss]').forEach(b => b.onclick = () => { const c = PT.LADDER.bossCfg(+b.dataset.boss); if (!c) return; tab = c.kind === 'cash' ? 'cash' : 'mtt'; markTabs(); startRun(c); });
+  el.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => setTab(b.dataset.goto, { fresh: true }));
+  el.querySelectorAll('[data-bretry]').forEach(b => b.onclick = () => { const [id, k] = b.dataset.bretry.split(':'), rec = HIST.list.find(r => r.id === id); if (rec) startDrill(rec, 'exact', +k, { view: 'results', label: 'Back to the report' }); });
+}
+function renderTrain() {
+  const el = $('#train'), L = LAD.L, tiers = PT.LADDER.ladder(L), now = Date.now();
+  if (HIST.ready) { const ids = new Set(HIST.list.map(r => r.id)); if (PT.LADDER.qPrune(L, k => ids.has(k.split(':')[0]))) ladSave(); }
+  const due = reviewsDue(), total = Object.keys(L.q).length, nextAt = PT.LADDER.qNext(L, now);
+  let h = '<h1>Train</h1><p class="lede">Work up the Mastery Ladder: three short lessons per tier, then a Boss Run that you pass on the quality of your decisions, never on luck. Your own mistakes come back in the Blunder Queue until you get them right.</p>';
+  h += `<section class="qcard"><div><h2 style="margin:0">Blunder Queue</h2><p class="muted" style="margin:4px 0 0">${due.length ? `${due.length} decision${due.length === 1 ? '' : 's'} due for review.` : total ? `Nothing due. Next review ${nextAt && nextAt - now < 864e5 ? 'later today' : nextAt ? 'on ' + new Date(nextAt).toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'soon'}.` : 'Empty. Mistakes and blunders you make land here.'} ${total} in the queue${L.qr ? `, ${L.qr} fixed for good` : ''}.</p></div>${due.length ? '<button class="btn pri" id="qGo">Review now</button>' : ''}</section>`;
+  h += '<div class="tiers">' + tiers.map(T => {
+    const st = T.done ? '<span class="badge done">Done</span>' : T.unlocked ? '' : '<span class="badge">Locked</span>';
+    const les = T.lessons.map(x => `<div class="lesson"><b>${esc(x.name)}</b><span class="muted">${x.done ? 'Passed' : x.n ? `${x.n} of ${x.need} · ${pc(x.good)} good · ${x.bl} blunder${x.bl === 1 ? '' : 's'}` : 'Not started'}</span><span class="trk"><i style="width:${x.done ? 100 : Math.round(x.n / x.need * 100)}%"></i></span>${T.unlocked ? `<button class="mini" data-lesson="${x.id}">${x.done ? 'Practise' : x.n ? 'Continue' : 'Start'}</button>` : ''}</div>`).join('');
+    const pool = PT.POOLS.get(T.boss.pool), bl = T.bossPassed ? 'Boss passed' : T.lessonsDone ? 'Boss Run' : T.unlocked ? 'Boss Run (skip the lessons)' : 'Skip ahead: challenge the boss';
+    return `<article class="tier${T.unlocked ? '' : ' locked'}"><h3>Tier ${T.t}: ${esc(T.name)} ${st}</h3><p class="muted" style="margin:0">${esc(T.blurb)} A lesson passes when ${pc(PT.LADDER.GOOD_MIN)} of your latest ${PT.LADDER.WINDOW} decisions are on the best line or an inaccuracy, with at most ${PT.LADDER.LES_BL} blunder.</p>
+      <div class="lessons">${les}</div>
+      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass at ${T.boss.bar.toFixed(2)}bb per decision or less, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}, best ${T.bestPerDec.toFixed(2)}bb` : ''}</span></div></article>`;
+  }).join('') + '</div>';
+  el.innerHTML = h;
+  if ($('#qGo')) $('#qGo').onclick = () => startReview();
+  el.querySelectorAll('[data-lesson]').forEach(b => b.onclick = () => startLesson(b.dataset.lesson));
+  wireBoss(el);
+}
+
 const LV = { drills: true, mode: 'all', date: 'all', icm: 'all', sort: 'total' };
 const LEAK_MIN = 5; // decisions a situation needs before it can be called your biggest leak
 const TRAIN = { 'Preflop: open first in': 'rfi', 'Preflop: BB vs open': 'bbDefend', 'Preflop: facing an open': 'vsOpen', 'Preflop: facing a 3-bet': 'vs3bet', 'Preflop: facing a 4-bet+': 'vs4bet', 'Preflop: push or fold': 'pushfold', 'Preflop: facing an all-in': 'vsJam', 'Preflop: squeeze spot': 'squeeze', 'Flop: betting as the aggressor': 'cbetIP', 'Flop: facing a bet': 'vsCbet', 'Flop: facing a raise': 'vsCheckRaise', 'Turn: betting as the aggressor': 'turnBarrel', 'Turn: facing a bet': 'vsTurnBet', 'River: betting as the aggressor': 'riverValue', 'River: facing a bet': 'riverCatch' };
@@ -930,7 +978,7 @@ function renderLeaks() {
     h = `<h1>${worst && worst.loss > 0.5 ? `Your biggest leak: ${esc(worst.k.toLowerCase())}` : 'Leak report'}</h1><p class="muted">${where} ${L.length} hands${L.some(r => r.mode === 'drill') ? ', drills included' : ''}.${worst ? '' : ` A situation needs ${LEAK_MIN} graded decisions before it can be called your biggest leak.`}</p>${filters}`;
     h += `<div class="figs"><div class="fig"><b>${nD}</b><span>Graded decisions</span></div><div class="fig"><b>${(tot / nD).toFixed(2)}bb</b><span>EV lost per decision</span></div><div class="fig"><b>${pc(good / nD)}</b><span>Decisions on the best line</span></div><div class="fig"><b>${tot.toFixed(1)}bb</b><span>Total EV lost</span></div></div>`;
     h += '<h2>EV lost per decision over time</h2><div class="chart"><svg id="trend" role="img" aria-label="Rolling EV lost per decision"></svg></div>';
-    h += `<div class="grid2"><section><h2>By situation</h2><table class="stack"><thead><tr><th>Situation</th><th class="n">Decisions</th><th class="n">Avg lost</th><th class="n">Total</th><th></th></tr></thead><tbody>${ctx.map(x => `<tr${x.n < LEAK_MIN ? ` class="few" title="Fewer than ${LEAK_MIN} decisions"` : ''}><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n">${(x.loss / x.n).toFixed(2)}</td><td class="n">${x.loss.toFixed(1)}</td><td class="n">${TRAIN[x.k] ? `<button class="mini" data-train="${TRAIN[x.k]}">Train</button>` : ''}</td></tr>`).join('')}</tbody></table></section>`;
+    h += `<div class="grid2"><section><h2>By situation</h2><table class="stack"><thead><tr><th>Situation</th><th class="n">Decisions</th><th class="n">Avg lost</th><th class="n">Total</th><th></th></tr></thead><tbody>${ctx.map(x => `<tr${x.n < LEAK_MIN ? ` class="few" title="Fewer than ${LEAK_MIN} decisions"` : ''}><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n">${(x.loss / x.n).toFixed(2)}</td><td class="n">${x.loss.toFixed(1)}</td><td class="n">${TRAIN[x.k] ? `<button class="mini" data-train="${TRAIN[x.k]}">Train</button>` : ''}${lessonFor(TRAIN[x.k]) ? ` <button class="mini" data-lesson="${lessonFor(TRAIN[x.k])}" title="The Mastery Ladder lesson for this spot">Lesson</button>` : ''}</td></tr>`).join('')}</tbody></table></section>`;
     const emax = Math.max(...err.map(x => x.loss), 0.01);
     h += `<section><h2>By mistake type</h2>${err.length ? err.map(x => `<div class="row"><span>${esc(x.k)} <span class="muted">· ${x.n}</span></span><b style="text-align:right">${x.loss.toFixed(1)}bb</b><span class="trk"><i style="width:${x.loss / emax * 100}%"></i></span></div>`).join('') : '<p class="muted">No mistakes recorded yet.</p>'}</section></div>`;
   }
@@ -943,6 +991,7 @@ function renderLeaks() {
   $('#lvSort').onchange = e => { LV.sort = e.target.value; renderLeaks(); };
   $('#lvDrills').onchange = e => { LV.drills = e.target.checked; renderLeaks(); };
   $('#lvHist').onclick = () => setTab('history', { fresh: true });
+  el.querySelectorAll('[data-lesson]').forEach(b => b.onclick = () => { tab = 'train'; markTabs(); startLesson(b.dataset.lesson); });
   el.querySelectorAll('[data-train]').forEach(b => b.onclick = () => { PICK.sit = b.dataset.train; PICK.pos = 'any'; PICK.hero = []; PICK.board = []; setTab('pick', { fresh: true, noSheet: true }); });
   const s = $('#trend');
   if (s) {

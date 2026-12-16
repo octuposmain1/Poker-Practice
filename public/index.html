@@ -263,6 +263,24 @@ tr.me td{color:var(--sel);font-weight:700}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start!important}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--mute)}.stack td:empty{display:none}}
 @media(max-width:600px){.hsum{grid-template-columns:auto minmax(0,1fr);gap:4px 10px}.hn{grid-column:1/-1;flex-direction:row;justify-content:flex-start;gap:10px}.runcard .acts{width:100%}.runbar .rbs{flex-basis:100%}.filters .fld{flex:1 1 140px}.filters select{width:100%}}
 @media(prefers-reduced-motion:reduce){.card.new{animation:none}.seat{transition:none}}
+@media(min-width:701px){.top{flex-wrap:nowrap}.brand{flex:none}.tabs{min-width:0}.tab,.gear{flex:none}.tab{padding:0 12px}}
+.gear{min-height:44px;min-width:44px;padding:0 10px;font-size:20px;display:inline-flex;align-items:center;justify-content:center}
+.tiers{display:grid;gap:12px}
+.tier{border:1px solid var(--line);border-radius:14px;padding:14px 16px;background:var(--panel)}
+.tier.locked{opacity:.6}
+.tier h3{margin:0 0 4px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tier .lessons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.lesson{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.lesson b{font-size:14px}
+.lesson .trk{height:6px;border-radius:3px;background:var(--panel2);overflow:hidden}
+.lesson .trk i{display:block;height:100%;background:#5fd6a0}
+.badge.done{background:#1d6a47;color:#eafff4}
+.badge.boss{background:#6b3fa0;color:#f4ecff}
+.qcard{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:14px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.bossban{border-radius:12px;padding:12px 14px;margin:0 0 14px;border:1px solid var(--line)}
+.bossban.pass{background:rgba(95,214,160,.12);border-color:#2f7d5a}
+.bossban.fail{background:rgba(255,107,82,.1);border-color:#8a3b2f}
+@media(max-width:700px){.tier .lessons{grid-template-columns:minmax(0,1fr)}}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -277,7 +295,9 @@ tr.me td{color:var(--sel);font-weight:700}
     <button class="tab" role="tab" data-mode="results" aria-selected="false">Results</button>
     <button class="tab" role="tab" data-mode="history" aria-selected="false">History</button>
     <button class="tab" role="tab" data-mode="leaks" aria-selected="false">Leaks</button>
+    <button class="tab" role="tab" data-mode="train" aria-selected="false">Train</button>
   </nav>
+  <button class="btn ghost gear" id="bSettings" aria-label="Settings" title="Settings"><span aria-hidden="true">⚙</span></button>
 </header>
 <div class="bar" id="bar">
   <label class="fld">Game<select id="fFmt"><option value="cash">Cash game</option><option value="mtt">Tournament</option></select></label>
@@ -285,7 +305,6 @@ tr.me td{color:var(--sel);font-weight:700}
   <label class="fld" id="wDepth">Stacks<select id="fDepth"><option value="40">40bb</option><option value="100">100bb</option><option value="200">200bb</option></select></label>
   <label class="fld" id="wStage" hidden>Stage<select id="fStage"><option value="chip">Early / middle (chip EV)</option><option value="bubble">Money bubble (ICM)</option><option value="final">Final table (ICM)</option></select></label>
   <label class="fld">Opponents<select id="fOpp"><option value="mix">Mixed table</option><option value="reg">Regs (balanced)</option><option value="station">Calling stations</option><option value="nit">Nits</option><option value="maniac">Maniacs</option></select></label>
-  <button class="btn ghost" id="bSettings">Settings</button>
 </div>
 <main class="play" id="play">
   <section class="stage">
@@ -303,6 +322,7 @@ tr.me td{color:var(--sel);font-weight:700}
 <section class="view" id="results" hidden></section>
 <section class="view" id="history" hidden></section>
 <section class="view leaks" id="leaks" hidden></section>
+<section class="view train" id="train" hidden></section>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div class="sheet" id="pickSheet" hidden><div class="in" role="dialog" aria-modal="true" aria-labelledby="pickT">
   <h2 id="pickT">Pick a spot</h2>
@@ -378,6 +398,7 @@ tr.me td{color:var(--sel);font-weight:700}
 <script src="js/runs.js"></script>
 <script src="js/elo.js"></script>
 <script src="js/pools.js"></script>
+<script src="js/ladder.js"></script>
 <script src="js/storage.js"></script>
 <script src="js/coach.js"></script>
 <script src="js/solver.js"></script>

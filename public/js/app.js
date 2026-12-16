@@ -179,7 +179,7 @@ function park() {
 function setTab(t, o = {}) {
   park();
   tab = t; markTabs();
-  const sl = o.fresh ? null : SLOTS[t];
+  const sl = o.fresh || t === 'train' ? null : SLOTS[t]; // Train always opens on the ladder
   if (sl) return restore(sl);
   G = null; H = null; play = null;
   if (t === 'random' || t === 'pick') {
@@ -192,7 +192,7 @@ function setTab(t, o = {}) {
 }
 function showPane(w) {
   pane = w;
-  for (const id of ['play', 'lobby', 'results', 'history', 'leaks']) $('#' + id).hidden = id !== w;
+  for (const id of ['play', 'lobby', 'results', 'history', 'leaks', 'train']) $('#' + id).hidden = id !== w;
   $('#bar').hidden = !(w === 'play' && play && play.kind === 'spot');
 }
 function blankTable() {
@@ -306,6 +306,7 @@ function nextHand(tries = 0) {
     if (play.kind === 'spot') Gm = PT.setupSpot(spotOpts());
     else if (play.kind === 'run') { if (play.run.status !== 'live') return showReport(play.run.id); Gm = PT.runSetupHand(play.run); }
     else if (play.kind === 'drill') Gm = PT.drillHand(play.rec, play.type, play.k);
+    else if (play.kind === 'lesson') { Gm = PT.setupSpot(PT.LADDER.lessonSpot(play.les)); Gm.meta.mode = 'pick'; }
     else return;
   } catch (err) {
     console.error(err); showPane('play');
@@ -325,7 +326,7 @@ function startHand(Gm, tries = 0) {
     doAct(a);
   }
   // a scripted spot can end before the hero acts (short stacks all-in during the script): deal again, up to 3 times
-  if (G.over && tries < 3 && (play.kind === 'spot' || (play.kind === 'drill' && play.type !== 'exact'))) return nextHand(tries + 1);
+  if (G.over && tries < 3 && (play.kind === 'spot' || play.kind === 'lesson' || (play.kind === 'drill' && play.type !== 'exact'))) return nextHand(tries + 1);
   showPane('play');
   render(); renderGrade(); step();
 }
@@ -468,6 +469,7 @@ function applyDeep(job) {
     rec.loss = +rec.dec.reduce((s, x) => s + x.loss, 0).toFixed(3);
     rec.ed = Date.now(); persistHand(rec);
     if (rec.rated) eloPut(rec); // the decision's ledger entry is rewritten: the rating is as if the deep grade had come first
+    ladRegrade(rec);
     if (rec.run) runRegrade(rec, d.loss - was.loss, (d.v === 'best' ? 1 : 0) - (was.v === 'best' ? 1 : 0));
   }
   deepShown(d, changed);
@@ -604,7 +606,7 @@ function finishHand() {
   const hero = G.players[G.hero], run = play.kind === 'run' ? play.run : null, ds = H.decisions;
   const decs = { n: ds.length, loss: ds.reduce((s, d) => s + d.loss, 0), good: ds.filter(d => d.v === 'best').length };
   if (ds.length) {
-    const mode = play.kind === 'spot' ? (tab === 'pick' ? 'pick' : 'random') : play.kind === 'run' ? run.kind : 'drill';
+    const mode = play.kind === 'spot' ? (tab === 'pick' ? 'pick' : 'random') : play.kind === 'lesson' ? 'pick' : play.kind === 'run' ? run.kind : 'drill';
     let label = G.meta.sitLabel || '';
     if (run) label = `${KIND[run.kind]} · hand ${run.hands + 1}`;
     if (play.kind === 'drill') label = play.rec.label || label;
@@ -619,8 +621,10 @@ function finishHand() {
     if (play.kind === 'drill') rec.drill = { of: play.rec.id, type: play.type };
     ds.forEach((d, k) => DREC.set(d, { rec, k }));
     H.rec = rec;
+    if (play.kind === 'lesson') rec.les = play.les; // in memory, for a deep regrade of this hand (progress lives in the ladder ledger)
     saveHand(rec);
     if (rec.rated) eloPut(rec);
+    ladHand(rec, ds);
   }
   if (run) {
     const ev = PT.runAfterHand(run, G, decs);
@@ -819,9 +823,13 @@ function renderEnd(el) {
   let pri;
   if (k === 'spot') pri = `<button class="btn pri" id="aNext">Next spot</button>${tab === 'pick' ? '<button class="btn ghost" id="aEdit">Change spot</button>' : ''}`;
   else if (run) pri = run.status === 'live' ? '<button class="btn pri" id="aNext">Next hand</button>' : '<button class="btn pri" id="aNext">See the report</button>';
+  else if (k === 'lesson') pri = '<button class="btn pri" id="aNext">Next hand</button><button class="btn ghost" id="aBack">Back to Train</button>';
+  else if (play.review) pri = `${reviewsDue().length ? '<button class="btn pri" id="aNext">Next review</button>' : ''}<button class="btn${reviewsDue().length ? ' ghost' : ' pri'}" id="aBack">Back to Train</button>`;
   else pri = `<button class="btn pri" id="aNext">Drill again</button><button class="btn ghost" id="aBack">${esc(play.back && play.back.label || 'Back')}</button>`;
   pri = pri.replace('id="aNext">', 'id="aNext" aria-keyshortcuts="N"><kbd class="kb" aria-hidden="true">N</kbd>');
   let h = `<div class="acts">${pri}</div>`;
+  if (k === 'lesson') { const st = PT.LADDER.lessonStat(LAD.L, play.les), L = PT.LADDER.lessonOf(play.les); h += `<p class="muted">${esc(L.name)}: ${st.done ? '<b>passed</b>' : `${st.n} of ${st.need} decisions`} · ${pc(st.good)} good · ${st.bl} blunder${st.bl === 1 ? '' : 's'} (to pass: ${pc(PT.LADDER.GOOD_MIN)} best line or inaccuracy and at most ${PT.LADDER.LES_BL} blunder, over your latest ${st.need})</p>`; }
+  if (play.review && play.result) { const r = play.result; h += `<p class="muted">Review: ${r.retired ? '<b>fixed for good</b>, this one leaves the queue' : PT.LADDER.passOf(r.v) ? `<b>passed</b>, next review in ${PT.LADDER.IV[r.box]} day${PT.LADDER.IV[r.box] === 1 ? '' : 's'}` : '<b>not yet</b>, it comes back tomorrow'}. ${reviewsDue().length} more due.</p>`; }
   const hr = H.rec;
   if (hr && !exam()) h += `<div class="qnote"><button class="star" id="aStar" aria-pressed="${!!hr.star}" aria-label="${hr.star ? 'Remove star' : 'Star this hand'}" title="Star this hand (S)">★</button><details id="aNoteD"${hr.note ? ' open' : ''}><summary>${hr.note ? 'Your note' : 'Add a note'}</summary><textarea id="aNote" rows="2" maxlength="2000" placeholder="What did you learn from this hand?" aria-label="Note for this hand">${esc(hr.note || '')}</textarea></details></div>`;
   if (H.auto) h += '<div class="autonext"><span class="status">Dealing the next hand…</span><button class="mini" id="aStop">Stay on this hand</button></div>';
@@ -847,7 +855,7 @@ function renderEnd(el) {
     nt.oninput = () => { typed(); clearTimeout(NOTE.t); NOTE.t = setTimeout(flushNote, 500); };
     nt.onchange = () => { typed(); flushNote(); toast('Note saved.'); };
   }
-  $('#aNext').onclick = () => { if (H) { clearTimeout(H.timer); H.auto = 0; } if (run && run.status !== 'live') showReport(run.id); else nextHand(); };
+  if ($('#aNext')) $('#aNext').onclick = () => { if (H) { clearTimeout(H.timer); H.auto = 0; } if (run && run.status !== 'live') showReport(run.id); else if (play.review) startReview(); else nextHand(); };
   if ($('#aEdit')) $('#aEdit').onclick = () => { fillPick(); openSheet('#pickSheet'); };
   if ($('#aBack')) $('#aBack').onclick = goBack;
   if ($('#aStop')) $('#aStop').onclick = () => { clearTimeout(H.timer); H.auto = 0; renderActions(); };
@@ -856,9 +864,27 @@ function renderEnd(el) {
     clearTimeout(H.timer); H.auto = 0;
     if (k === 'drill') return startDrill(play.rec, b.dataset.drill, play.k, play.back);
     const kk = $('#aDec') ? +$('#aDec').value : exam() ? 0 : worstIdx(rec);
-    const label = k === 'spot' ? 'Back to the spot' : run.kind === 'cash' ? 'Back to the session' : 'Back to the tournament';
+    const label = k === 'spot' ? 'Back to the spot' : k === 'lesson' ? 'Back to the lesson' : run.kind === 'cash' ? 'Back to the session' : 'Back to the tournament';
     startDrill(rec, b.dataset.drill, kk, { slot: { G, H, play }, label });
   });
+}
+function startLesson(id) {
+  if (!PT.LADDER.lessonOf(id)) return;
+  park(); play = { kind: 'lesson', les: id, back: { view: 'train', label: 'Back to Train' } };
+  nextHand();
+}
+/* Blunder Queue items that can be reviewed now: their hand is still saved and not part of a live exam run */
+function reviewsDue() {
+  const byId = new Map(HIST.list.map(r => [r.id, r]));
+  return PT.LADDER.qDue(LAD.L, Date.now(), key => { const [id, k] = key.split(':'), r = byId.get(id); return !!(r && r.dec[+k] && r.hand && !lockedRec(r)); });
+}
+function startReview() {
+  const key = reviewsDue()[0];
+  if (!key) { G = null; H = null; play = null; return showView('train'); }
+  const [id, k] = key.split(':'), rec = HIST.list.find(r => r.id === id), it = LAD.L.q[key];
+  if (H) clearTimeout(H.timer);
+  play = { kind: 'drill', rec, type: PT.LADDER.drillType(it), k: +k, back: { view: 'train', label: 'Back to Train' }, review: key };
+  nextHand();
 }
 function startDrill(rec, type, k, back) {
   if (H) clearTimeout(H.timer);
@@ -1104,6 +1130,33 @@ function eloSave() {
   ELO.S = PT.ELO.replay(ELO.L);
 }
 function eloPut(rec) { if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
+/* The Mastery Ladder ledger (ladder.js): lesson progress, boss results and the Blunder Queue. Like the Elo ledger it
+   never comes from hand history, so deletes and the history cap never remove progress. */
+const LAD = { L: PT.LADDER.sanitize(load('pdt-ladder', null)) };
+const ladSave = () => store('pdt-ladder', LAD.L);
+/* A saved hand: lesson progress, a queue review's result, and new queue items (not from drills) */
+function ladHand(rec, ds) {
+  const now = Date.now();
+  if (rec.les && PT.LADDER.lessonPut(LAD.L, rec.les, rec, now)) { const L = PT.LADDER.lessonOf(rec.les); setTimeout(() => toast(`Lesson passed: ${L.name}.`), 400); }
+  if (play.kind === 'drill' && play.review && ds.length) { play.result = PT.LADDER.qReview(LAD.L, play.review, PT.LADDER.passOf(ds[0].v), now); play.result.v = ds[0].v; }
+  PT.LADDER.qSync(LAD.L, rec, now);
+  ladSave();
+}
+function ladRegrade(rec) {
+  const now = Date.now();
+  if (rec.les) PT.LADDER.lessonPut(LAD.L, rec.les, rec, now);
+  PT.LADDER.qSync(LAD.L, rec, now);
+  const run = rec.run && RUNS.list.find(r => r.id === rec.run);
+  if (run && run.cfg.boss && run.status !== 'live') ladBoss(run);
+  ladSave();
+}
+/* A finished boss run's result, from its saved hands (again after a late regrade) */
+function ladBoss(run) {
+  const decs = HIST.list.filter(r => r.run === run.id).flatMap(r => r.dec);
+  const r = PT.LADDER.bossPut(LAD.L, run, decs, Date.now());
+  ladSave();
+  return r;
+}
 const PENDING = new Map();
 let pdelT = 0, pdelBusy = false, pdelAgain = false, pdelLast = 0;
 PDS.onerror = () => { if (!HIST.dbWarned && typeof toast === 'function') { HIST.dbWarned = true; toast('This browser refused to save your history. Export a backup from History.'); } };
