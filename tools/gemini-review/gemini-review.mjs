@@ -1,0 +1,243 @@
+#!/usr/bin/env node
+// Gemini reviewer that runs on the owner's PC with their Google AI subscription
+// (Antigravity CLI `agy`, signed in with Google). No API key.
+//
+//   node tools/gemini-review/gemini-review.mjs prs            review every open PR whose latest commit is unreviewed
+//   node tools/gemini-review/gemini-review.mjs pr 8           review one PR now (even if already reviewed)
+//   node tools/gemini-review/gemini-review.mjs plan FILE.md   review a plan; writes FILE.gemini-review.md beside it
+//   node tools/gemini-review/gemini-review.mjs check          verify agy + GitHub access
+//
+// Env (all optional):
+//   GEMINI_REVIEW_REPO     owner/name            (default octuposmain1/Poker-Practice)
+//   GEMINI_REVIEW_HANDOFF  handoff docs folder   (default G:/My Drive/Poker-trainer-handoff)
+//   GEMINI_REVIEW_MODEL    agy --model value     (default: agy's own default; list with `agy models`)
+//   GEMINI_REVIEW_AGY      path to agy           (default "agy")
+//   GEMINI_REVIEW_DRY=1    print the review instead of posting it
+//   GITHUB_TOKEN           GitHub token; otherwise taken from `gh auth token`
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const REPO = process.env.GEMINI_REVIEW_REPO || 'octuposmain1/Poker-Practice';
+const HANDOFF = process.env.GEMINI_REVIEW_HANDOFF || 'G:/My Drive/Poker-trainer-handoff';
+const MODEL = process.env.GEMINI_REVIEW_MODEL || '';
+const AGY = process.env.GEMINI_REVIEW_AGY || 'agy';
+const DRY = process.env.GEMINI_REVIEW_DRY === '1';
+const TIMEOUT = process.env.GEMINI_REVIEW_TIMEOUT || '20m';
+const CONTEXT_DOCS = ['ARCHITECTURE.md', 'DECISIONS.md', 'ROADMAP.md', 'PLAN.md', 'STATUS.md', 'SYNC_NOTES.md'];
+const MAX_DIFF = 600_000;
+const MAX_DOC = 40_000;
+const MAX_COMMENT = 60_000;
+const MARKER = 'gemini-review';
+const STATE_DIR = path.join(os.homedir(), '.gemini-review');
+const LOG = path.join(STATE_DIR, 'review.log');
+
+fs.mkdirSync(STATE_DIR, { recursive: true });
+const log = (...a) => {
+  const line = `[${new Date().toISOString()}] ${a.join(' ')}`;
+  console.error(line);
+  try { fs.appendFileSync(LOG, line + '\n'); } catch {}
+};
+const isWin = process.platform === 'win32';
+
+function run(cmd, args, opts = {}) {
+  return spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, shell: isWin, windowsHide: true, ...opts });
+}
+
+// ---------- GitHub ----------
+// Uses the GitHub CLI (`gh api`, which handles its own login); falls back to GITHUB_TOKEN if gh is not installed.
+const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+async function gh(pathname, { method = 'GET', body, accept = 'application/vnd.github+json' } = {}) {
+  const json = accept.includes('json');
+  let r;
+  {
+    const args = ['api', pathname, '--method', method, '-H', `Accept: ${accept}`];
+    if (body) args.push('--input', '-');
+    r = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true, input: body ? JSON.stringify(body) : undefined });
+  }
+  if (!r.error) {
+    if (r.status !== 0) throw new Error(`gh api ${method} ${pathname} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
+    return json ? JSON.parse(r.stdout || 'null') : r.stdout;
+  }
+  if (!token) throw new Error('GitHub CLI not found. Install it and run `gh auth login`, or set GITHUB_TOKEN.');
+  const res = await fetch(`https://api.github.com/${pathname}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: accept,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'gemini-review-script',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`GitHub ${method} ${pathname} -> ${res.status} ${(await res.text()).slice(0, 300)}`);
+  return json ? res.json() : res.text();
+}
+async function ghAll(pathname) {
+  const out = [];
+  for (let page = 1; ; page++) {
+    const sep = pathname.includes('?') ? '&' : '?';
+    const batch = await gh(`${pathname}${sep}per_page=100&page=${page}`);
+    out.push(...batch);
+    if (batch.length < 100) return out;
+  }
+}
+
+// ---------- Gemini (agy) ----------
+function askGemini(promptText) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-review-'));
+  try {
+    fs.writeFileSync(path.join(work, 'REVIEW_INPUT.md'), promptText);
+    const instruction =
+      'Read the file REVIEW_INPUT.md in the current directory in full and do exactly what it asks. ' +
+      'Do not modify any files and do not run commands. Reply with the review only.';
+    const args = ['-p', JSON.stringify(instruction), '--output-format', 'json', '--print-timeout', TIMEOUT];
+    if (MODEL) args.push('--model', JSON.stringify(MODEL));
+    // shell:true on Windows so agy.cmd/agy.ps1 shims resolve; args are pre-quoted above.
+    const r = spawnSync(AGY, args, { cwd: work, encoding: 'utf8', maxBuffer: 64 << 20, shell: true, windowsHide: true });
+    if (r.error) throw new Error(`could not start agy: ${r.error.message}`);
+    if (r.stderr?.trim()) log('agy stderr:', r.stderr.trim().slice(0, 2000));
+    if (r.status !== 0) throw new Error(`agy exited ${r.status}`);
+    let text = (r.stdout || '').trim();
+    try { text = (JSON.parse(text).response ?? text).trim(); } catch {}
+    if (text.length < 40) throw new Error(`agy returned no usable review: ${JSON.stringify(text)}`);
+    return text;
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// ---------- prompt ----------
+function readDocs() {
+  const parts = [];
+  for (const name of CONTEXT_DOCS) {
+    const p = path.join(HANDOFF, name);
+    try {
+      let t = fs.readFileSync(p, 'utf8');
+      if (t.length > MAX_DOC) t = t.slice(0, MAX_DOC) + '\n…[truncated]';
+      parts.push(`### ${name}\n\n${t}`);
+    } catch {}
+  }
+  return parts.length ? parts.join('\n\n') : '(no handoff docs found)';
+}
+
+const ROLE = `You are Gemini, the independent reviewer for the Poker-Practice project (a browser poker trainer: vanilla JS app in public/, CFR solvers, a Rust/WASM solver, grading of player decisions by EV loss).
+Claude is the architect and builder. Your job is to catch what Claude missed. Be concrete and skeptical; do not praise.
+Focus on, in order: correctness bugs (poker rules, EV/solver math, state handling, edge cases), divergence from the plan/architecture/decisions docs, missing or weak tests, performance regressions, and maintainability. Skip pure style nits.`;
+
+function prPrompt(pr, diff, docs) {
+  return `${ROLE}
+
+Review pull request #${pr.number} "${pr.title}" (${pr.head.ref} -> ${pr.base.ref}, head ${pr.head.sha.slice(0, 7)}).
+
+Respond in GitHub Markdown with exactly these sections:
+**Verdict:** one of APPROVE / APPROVE WITH NITS / REQUEST CHANGES, plus one sentence why.
+**Findings:** numbered list, most severe first. Each: [blocker|major|minor] \`path:line\` — what is wrong, why it matters, the fix. Write "None." if none.
+**Plan alignment:** does the change match the plan docs? List any gaps.
+**Tests:** what is untested that should be.
+Keep it under 900 words.
+
+## PR description
+${pr.body || '(none)'}
+
+## Project docs (plan, architecture, decisions)
+${docs}
+
+## Diff
+\`\`\`diff
+${diff}
+\`\`\`
+`;
+}
+
+function planPrompt(file, text, docs) {
+  return `${ROLE}
+
+Review this plan BEFORE it is built: ${path.basename(file)}.
+Respond in Markdown with: **Verdict** (GO / GO WITH CHANGES / RETHINK + one sentence), **Risks** (numbered, most severe first), **Missing** (what the plan leaves unspecified that the builder will have to guess), **Suggested changes** (concrete edits). Under 900 words.
+
+## Plan under review
+${text}
+
+## Other project docs
+${docs}
+`;
+}
+
+// ---------- commands ----------
+async function reviewPR(n, force) {
+  const pr = await gh(`repos/${REPO}/pulls/${n}`);
+  const sha = pr.head.sha;
+  const tag = `<!-- ${MARKER} sha=${sha} -->`;
+  if (!force) {
+    const comments = await ghAll(`repos/${REPO}/issues/${n}/comments`);
+    if (comments.some(c => c.body?.includes(tag))) return false;
+  }
+  if ((pr.labels || []).some(l => l.name === 'no-gemini')) return false;
+  log(`reviewing PR #${n} @ ${sha.slice(0, 7)}`);
+  let diff = await gh(`repos/${REPO}/pulls/${n}`, { accept: 'application/vnd.github.diff' });
+  if (diff.length > MAX_DIFF) diff = diff.slice(0, MAX_DIFF) + '\n…[diff truncated]';
+  let review = askGemini(prPrompt(pr, diff, readDocs()));
+  if (review.length > MAX_COMMENT) review = review.slice(0, MAX_COMMENT) + '\n…[truncated]';
+  const body = `${tag}\n## 🔷 Gemini review — \`${sha.slice(0, 7)}\`\n\n${review}\n\n---\n_Automated review by Gemini (owner's subscription, run locally via tools/gemini-review). Push a new commit to get a fresh review; add the \`no-gemini\` label to skip._`;
+  if (DRY) { console.log(body); return true; }
+  await gh(`repos/${REPO}/issues/${n}/comments`, { method: 'POST', body: { body } });
+  log(`posted review on PR #${n}`);
+  return true;
+}
+
+async function reviewOpenPRs() {
+  const prs = await ghAll(`repos/${REPO}/pulls?state=open`);
+  let done = 0;
+  for (const pr of prs) {
+    try { if (await reviewPR(pr.number, false)) done++; }
+    catch (e) { log(`PR #${pr.number} failed: ${e.message}`); }
+  }
+  log(`checked ${prs.length} open PR(s), reviewed ${done}`);
+}
+
+function reviewPlan(file) {
+  const abs = path.resolve(file);
+  const text = fs.readFileSync(abs, 'utf8');
+  const out = abs.replace(/(\.md)?$/i, '.gemini-review.md');
+  const review = askGemini(planPrompt(abs, text, readDocs()));
+  fs.writeFileSync(out, `# Gemini review of ${path.basename(abs)}\n_${new Date().toISOString()}_\n\n${review}\n`);
+  log(`wrote ${out}`);
+  console.log(out);
+}
+
+async function check() {
+  const v = run(AGY, ['--version']);
+  console.log('agy:', v.status === 0 ? (v.stdout || v.stderr).trim() : `NOT FOUND (${(v.stderr || v.error?.message || '').trim()})`);
+  const me = await gh('user');
+  console.log('GitHub:', me.login);
+  const repo = await gh(`repos/${REPO}`);
+  console.log('Repo:', repo.full_name, '(push access:', !!repo.permissions?.push, ')');
+  console.log('Handoff docs:', CONTEXT_DOCS.filter(d => fs.existsSync(path.join(HANDOFF, d))).join(', ') || 'none found at ' + HANDOFF);
+  console.log('Gemini says:', askGemini('Reply with exactly: Gemini reviewer ready.').slice(0, 200));
+}
+
+// Single-instance lock so scheduled runs never overlap.
+function withLock(fn) {
+  const lock = path.join(STATE_DIR, 'lock');
+  try {
+    const age = Date.now() - fs.statSync(lock).mtimeMs;
+    if (age < 60 * 60 * 1000) { log('another run is in progress; skipping'); return; }
+    fs.rmSync(lock, { force: true });
+  } catch {}
+  fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+  return Promise.resolve().then(fn).finally(() => fs.rmSync(lock, { force: true }));
+}
+
+const [cmd = 'prs', arg] = process.argv.slice(2);
+const main = {
+  prs: () => withLock(reviewOpenPRs),
+  pr: () => { if (!arg) throw new Error('usage: pr <number>'); return withLock(() => reviewPR(Number(arg), true)); },
+  plan: () => { if (!arg) throw new Error('usage: plan <file.md>'); return reviewPlan(arg); },
+  check,
+}[cmd];
+if (!main) { console.error(`unknown command "${cmd}" (use prs | pr N | plan FILE | check)`); process.exit(2); }
+Promise.resolve().then(main).catch(e => { log('ERROR', e.message); process.exit(1); });
