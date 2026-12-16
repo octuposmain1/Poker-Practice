@@ -256,19 +256,33 @@ function dualPaths(a, b, W, H, pad) {
 }
 
 /* ---------- Display units (ADR-009): engine and storage stay in bb / chips at 1bb = 100 ---------- */
-/* ctx: { unit: 'bb' | 'chips', cash: bool, bbc: tournament big blind in chips or null }.
-   Cash shows $1/$2 stakes (1bb = $2); tournaments show level chips (bbc, or 200 when the hand has no level). */
+/* ctx: { unit: 'bb' | 'chips', cash: bool, usd: dollars per big blind (cash; default 2), bbc: tournament big blind in chips or null }.
+   Cash shows the pool's stakes (pools.js usd) or $1/$2 (1bb = $2); tournaments show level chips (bbc, or 200 when the hand has no level). */
 function money(bb, ctx, suffix) {
   if (!fin(bb)) bb = 0;
   if (!ctx || ctx.unit !== 'chips') { const a = Math.abs(bb - Math.round(bb)) < 0.05 ? String(Math.round(bb)) : bb.toFixed(Math.abs(bb) < 1 ? 2 : 1); return a + (suffix ? 'bb' : ''); }
   const s = bb < 0 ? '-' : '', x = Math.abs(bb);
-  if (ctx.cash) { const v = x * 2; return s + '$' + (Math.abs(v - Math.round(v)) < 0.005 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)); }
+  if (ctx.cash) { const v = x * (fin(ctx.usd) && ctx.usd > 0 ? ctx.usd : 2); return s + '$' + (Math.abs(v - Math.round(v)) < 0.005 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)); }
   return s + Math.round(x * (fin(ctx.bbc) && ctx.bbc > 0 ? ctx.bbc : 200)).toLocaleString('en-US');
 }
 /* Every "12.5bb" in a display string, in the chosen unit (labels from evaluate.js, grade text) */
 function units(text, ctx) {
   if (!ctx || ctx.unit !== 'chips' || typeof text !== 'string') return text;
-  return text.replace(/(\d+(?:\.\d+)?)bb\b/g, (m, x) => money(+x, ctx, true));
+  const conv = t => t.replace(/(\d+(?:\.\d+)?)bb\b/g, (m, x) => money(+x, ctx, true));
+  if (text.indexOf('<') < 0) return conv(text);
+  /* HTML: only the text between tags; tags (attributes) and <textarea> contents (the user's own notes) stay as written */
+  let out = '', i = 0, inTa = false;
+  const re = /<\/?([a-zA-Z][\w-]*)\b[^>]*>|<!--[\s\S]*?-->/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const seg = text.slice(i, m.index);
+    out += inTa ? seg : conv(seg);
+    out += m[0];
+    if (m[1] && m[1].toLowerCase() === 'textarea') inTa = m[0][1] !== '/';
+    i = re.lastIndex;
+  }
+  const tail = text.slice(i);
+  return out + (inTa ? tail : conv(tail));
 }
 
 PT.ELO = { START, PAR, PROV, K1, K2, CAP, EXPLOIT_MIN, tol, norm, actLoss, inputs, quality, expected, delta, empty, put, replay, compact, sanitize, merge, GLYPH, glyph, takeaway, runSeries, careerSeries, dualPaths, money, units };

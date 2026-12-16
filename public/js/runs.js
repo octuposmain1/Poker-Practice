@@ -42,7 +42,9 @@ function createRun(c) {
   };
   const startChips = kind === 'cash' ? c.depth * BB : STRUCT[c.struct].start * BB;
   run.players.push({ pid: 0, name: 'You', type: 'hero', chips: startChips, out: 0 });
-  for (let i = 1; i < field; i++) run.players.push({ pid: i, name: nm[i - 1], type: PT.randType(c.opp), chips: startChips, out: 0 });
+  // a pool run (pools.js) seats the pool's mix; otherwise each opponent's style is drawn from the lobby's choice
+  const pool = PT.POOLS && PT.POOLS.get(c.pool), seatsT = pool ? PT.POOLS.seatTypes(c.pool, field - 1) : null;
+  for (let i = 1; i < field; i++) run.players.push({ pid: i, name: nm[i - 1], type: seatsT ? seatsT[i - 1] : PT.randType(c.opp), chips: startChips, out: 0 });
   if (kind === 'cash') run.bought = startChips / BB;
   const nT = Math.ceil(field / size), order = run.players.map(p => p.pid);
   for (let i = order.length - 1; i > 0; i--) { const j = PT.rint(i + 1); [order[i], order[j]] = [order[j], order[i]]; }

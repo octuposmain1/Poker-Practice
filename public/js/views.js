@@ -90,7 +90,8 @@ function refreshView() { if (pane === 'lobby') showLobby(tab); else if (pane !==
 
 /* ---------- Runs: titles, lifecycle ---------- */
 function runTitle(r) {
-  const c = r.cfg;
+  const c = r.cfg, pl = PT.POOLS.get(c.pool);
+  if (pl) return `${pl.name} · ${r.kind === 'cash' ? `${c.size}-max cash · ${pl.stakes}` : `${c.size} players · ${PT.STRUCT[c.struct].label}`}`;
   if (r.kind === 'cash') return `Cash session · ${c.size === 2 ? 'heads-up' : c.size + '-max'} · ${c.depth}bb`;
   if (r.kind === 'sng') return `Sit & go · ${c.size} players · ${PT.STRUCT[c.struct].label}`;
   return `Tournament · ${c.field} players · ${c.size}-max · ${PT.STRUCT[c.struct].label}`;
@@ -209,6 +210,8 @@ function renderRunbar() {
       info.push(`Pays ${r.payouts.length}`);
     }
     info.push(r.cfg.exam ? 'Exam mode' : `EV lost <b>${r.stats.loss.toFixed(1)}bb</b>`);
+    const pl = PT.POOLS.get(r.cfg.pool);
+    if (pl) info.unshift(`<span class="badge pool" title="${esc(pl.blurb)}">${esc(pl.name)}</span>`);
     info.push(r.cfg.rated ? `<span class="badge rated" title="This table counts toward your Elo. Grades show when each hand ends.">Rated · Elo ${Math.round(ELO.S.r)}</span>` : '<span class="badge" title="Practice: this table does not change your Elo">Unrated</span>');
     btns = live ? `<button class="btn ghost" id="rbPause">Pause</button><button class="btn ghost" id="rbEnd">${endArm ? 'Click again to end' : 'End early'}</button>` : '<button class="btn" id="rbReport">See the report</button>';
   } else {
@@ -254,6 +257,7 @@ function showLobby(kind) {
   let h;
   if (kind === 'cash') {
     h = `<h1>Cash session</h1><p class="lede">Sit at one table for as many hands as you choose. Stacks carry over from hand to hand and top up to the starting stack whenever they drop below it. Every decision is graded, and the session ends with a report.</p>
+    ${poolCards('cash')}
     <div class="form">
       <label class="fld">Hands${selHTML('lHands', c.hands, [[25, '25 hands'], [50, '50 hands'], [100, '100 hands'], [200, '200 hands'], [0, 'Unlimited: end when you like']])}</label>
       <label class="fld">Table${selHTML('lSize', c.size, [[2, 'Heads-up'], [6, '6-max'], [9, '9-max']])}</label>
@@ -269,6 +273,7 @@ function showLobby(kind) {
     const P = PT.payouts(t.type, field, size);
     const pays = P.length <= 3 ? `Pays ${P.length}: ${P.map(pc).join(' / ')}` : `Pays the top ${P.length}: first place gets ${pc(P[0])}, the smallest cash ${(P[P.length - 1] * 100).toFixed(1)}%`;
     h = `<h1>Tournament</h1><p class="lede">Play one tournament from the first hand until you bust or win. Blinds rise on a schedule, antes start at level 3, and ICM takes over from chip EV near the money bubble and at the final table. Progress saves after every hand.</p>
+    ${poolCards('tour')}
     <div class="form">
       <label class="fld">Type${selHTML('lType', t.type, [['sng', 'Sit & go (one table)'], ['mtt', 'Multi-table tournament']])}</label>
       ${sng ? `<label class="fld">Players${selHTML('lSng', t.sng, [[6, '6 players'], [9, '9 players']])}</label>` : `<label class="fld">Field${selHTML('lField', t.field, [[18, '18 players'], [45, '45 players'], [90, '90 players'], [180, '180 players']])}</label><label class="fld">Table size${selHTML('lTsize', t.size, [[6, '6-max'], [9, '9-max']])}</label>`}
@@ -295,7 +300,22 @@ function showLobby(kind) {
     else startRun({ kind: 'mtt', size: t.size, field: t.field, struct: t.struct, opp: t.opp, exam: t.exam, rated: ratedOn(t) });
   };
   $('#lRes').onclick = () => setTab('results', { fresh: true });
+  el.querySelectorAll('[data-pool]').forEach(b => b.onclick = () => { const c = PT.POOLS.runCfg(b.dataset.pool); if (c) startRun(c); });
   wireRunCards(el);
+}
+/* Real-world tables (pools.js): one-click rated runs above the custom form */
+const TYCOL = { reg: '#7fb6ff', station: '#5fd6a0', nit: '#9db0a6', maniac: '#ff6b52' };
+function poolCards(kind) {
+  const ps = PT.POOLS.LIST.filter(p => (p.kind === 'cash') === (kind === 'cash'));
+  if (!ps.length) return '';
+  const card = p => {
+    const mix = Object.entries(p.mix).sort((a, b) => b[1] - a[1]);
+    const bar = mix.map(([t, w]) => `<i style="width:${w * 100}%;background:${TYCOL[t] || '#888'}" title="${esc(PT.TYPES[t].label)} ${pc(w)}"></i>`).join('');
+    const facts = p.kind === 'cash' ? `${p.size}-max · ${p.stakes} · ${p.depth}bb · ${p.hands} hands · ${p.rake ? `${Math.round(p.rake.pct * 100)}% rake, capped at ${p.rake.cap}bb` : 'no rake'}`
+      : `${p.size} players · ${PT.STRUCT[p.struct].label.toLowerCase()} · pays ${PT.payouts(p.kind, p.size, p.size).length}`;
+    return `<article class="poolcard"><h3>${esc(p.name)} <span class="badge rated">Rated</span></h3><p class="muted">${esc(p.blurb)}</p><p class="pf">${esc(facts)}</p><div class="mixbar" aria-hidden="true">${bar}</div><p class="mixl">${mix.map(([t, w]) => `${pc(w)} ${esc(PT.TYPES[t].label.toLowerCase())}s`).join(' · ')}</p><button class="btn pri" data-pool="${p.id}">Play rated</button></article>`;
+  };
+  return `<h2>Real-world tables</h2><div class="pools">${ps.map(card).join('')}</div><h2>${kind === 'cash' ? 'Custom session' : 'Custom tournament'}</h2>`;
 }
 
 /* ---------- Results and run reports ---------- */
@@ -311,6 +331,8 @@ function renderResults() {
   const E = ELO.S, cs = PT.ELO.careerSeries(HIST.list, E);
   if (E.n) h += `<section class="box elocard"><h2>Your Elo</h2><div class="figs"><div class="fig"><b>${Math.round(E.r)}</b><span>Current rating</span></div><div class="fig"><b>${Math.round(E.pk)}</b><span>Peak</span></div><div class="fig"><b>${E.n}</b><span>Rated decisions</span></div></div><p class="muted">Elo scores the quality of your decisions in rated sessions and tournaments, not the cards: a good call that loses still gains. Deleting hands doesn't change it, and drills and replays don't count.</p>${cs.bank.length > 1 ? '<div class="chart"><svg id="crChart" role="img" aria-label="Net big blinds and Elo over your rated hands"></svg></div>' : ''}</section>`;
   else h += '<section class="box elocard"><h2>Your Elo</h2><p class="muted">Play a rated cash session or tournament to get an Elo rating. It scores the quality of your decisions, not the cards.</p></section>';
+  const bp = PT.POOLS.summary(L, HIST.list);
+  if (bp.some(x => x.id !== 'custom')) h += `<section class="box bypool"><h2>By table</h2><table class="stack"><thead><tr><th>Table</th><th class="n">Runs</th><th class="n">Hands</th><th class="n">EV lost / decision</th><th class="n">Net (cash)</th><th class="n">In the money</th><th class="n" title="Exploits of the table you took (!!)">!!</th></tr></thead><tbody>${bp.map(x => `<tr><td>${esc(x.name)}</td><td class="n">${x.runs}</td><td class="n">${x.hands}</td><td class="n">${x.nDec ? x.perDec.toFixed(2) + 'bb' : '–'}</td><td class="n">${x.cash ? f1(x.net) + 'bb' : '–'}</td><td class="n">${x.tour ? `${x.itm} of ${x.tour}` : '–'}</td><td class="n">${x.exploits}</td></tr>`).join('')}</tbody></table></section>`;
   h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from the Cash session or Tournament tab.</div>';
   el.innerHTML = h;
   wireRunCards(el);
@@ -359,7 +381,7 @@ function renderReport(el) {
   if (hands.length) h += `<h2>Hands with decisions</h2><table class="stack"><thead><tr><th>Hand</th><th>Cards</th><th>Situation</th><th class="n">Result</th><th class="n">EV lost</th><th></th></tr></thead><tbody>${hands.slice(-80).reverse().map(r => `<tr data-id="${esc(r.id)}"><td>${r.rh || ''}</td><td><span class="mc">${miniCards(r.cards)}</span></td><td>${esc((r.dec[0] && r.dec[0].ctx) || '')}${r.dec.length > 1 ? ` <span class="muted">+${r.dec.length - 1}</span>` : ''}</td><td class="n"><span class="${r.net >= 0 ? 'pos' : 'neg'}">${f1(+r.net)}</span></td><td class="n"><span class="vchip v-${worstV(r)}">${(+r.loss).toFixed(2)}</span></td><td class="n">${r.hand ? '<button class="mini" data-h="replay">Watch replay</button>' : ''}</td></tr>`).join('')}</tbody></table>`;
   if (run.events && run.events.length && run.kind !== 'cash') h += `<details class="evlog"><summary>Tournament log</summary><ol>${run.events.slice().reverse().map(x => `<li><span class="muted">Hand ${x.h}</span> ${esc(x.e)}</li>`).join('')}</ol></details>`;
   h += reportFoot(run, live);
-  el.innerHTML = run.kind === 'cash' ? ux(h, { unit: S.unit, cash: true, bbc: null }) : h;
+  el.innerHTML = run.kind === 'cash' ? ux(h, { unit: S.unit, cash: true, usd: PT.POOLS.usdOf(run), bbc: null }) : h;
   $('#sumTxt').textContent = run.summary || '';
   wireReportFoot(run);
   if ($('#rvSum')) $('#rvSum').onclick = () => summarizeRun(run, s, ctx, worst, items.length);
@@ -812,6 +834,7 @@ const BK = (() => {
     const size = int(c.size, 2, 9, 6), field = cash || k === 'sng' ? size : int(c.field, size, 1000, 45);
     const cfg = { kind: k, size, field, opp: one(c.opp, OPP.map(o => o[0]), 'mix'), exam: !!c.exam };
     if (c.rated === true) cfg.rated = true; // counts toward Elo; a run saved before Elo existed stays unrated
+    if (PT.POOLS && PT.POOLS.get(c.pool)) cfg.pool = c.pool; // a real-world table (pools.js); unknown ids import as custom
     if (cash) {
       cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0);
       // the same bounds as a saved hand's cfg.rake (cap in big blinds); kept only when valid, so an unraked run stays as it was
@@ -911,8 +934,9 @@ function renderLeaks() {
     const emax = Math.max(...err.map(x => x.loss), 0.01);
     h += `<section><h2>By mistake type</h2>${err.length ? err.map(x => `<div class="row"><span>${esc(x.k)} <span class="muted">· ${x.n}</span></span><b style="text-align:right">${x.loss.toFixed(1)}bb</b><span class="trk"><i style="width:${x.loss / emax * 100}%"></i></span></div>`).join('') : '<p class="muted">No mistakes recorded yet.</p>'}</section></div>`;
   }
-  // chips (S.unit) only when every hand shown is a cash hand: one $1/$2 scale; tournament levels differ hand to hand
-  el.innerHTML = L.length && L.every(r => r.fmt === 'cash') ? ux(h, { unit: S.unit, cash: true, bbc: null }) : h;
+  // chips (S.unit) only when every hand shown is a cash hand at one stake (pools differ); tournament levels differ hand to hand
+  const usds = new Set(L.map(r => PT.POOLS.usdOf(r.run ? RUNS.list.find(q => q.id === r.run) : null)));
+  el.innerHTML = L.length && L.every(r => r.fmt === 'cash') && usds.size === 1 ? ux(h, { unit: S.unit, cash: true, usd: [...usds][0], bbc: null }) : h;
   $('#lvMode').onchange = e => { LV.mode = e.target.value; renderLeaks(); };
   $('#lvDate').onchange = e => { LV.date = e.target.value; renderLeaks(); };
   $('#lvIcm').onchange = e => { LV.icm = e.target.value; renderLeaks(); };
