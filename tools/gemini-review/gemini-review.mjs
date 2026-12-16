@@ -29,6 +29,7 @@ const AGY = process.env.GEMINI_REVIEW_AGY || 'agy';
 const GH = process.env.GEMINI_REVIEW_GH || 'gh';
 const DRY = process.env.GEMINI_REVIEW_DRY === '1';
 const TIMEOUT_MIN = Math.max(1, Number(process.env.GEMINI_REVIEW_TIMEOUT_MIN) || 20);
+const GH_TIMEOUT_MS = 120_000;
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const CONTEXT_DOCS = ['ARCHITECTURE.md', 'DECISIONS.md', 'ROADMAP.md', 'PLAN.md', 'STATUS.md', 'SYNC_NOTES.md'];
 const MAX_DIFF = 600_000;
@@ -46,21 +47,15 @@ const log = (...a) => {
 };
 const isWin = process.platform === 'win32';
 
-// Run a binary without a shell (no quoting/metacharacter issues). Only .cmd/.bat shims need cmd.exe;
-// for those, refuse arguments containing cmd metacharacters rather than trying to escape them.
+// Run a binary directly, never through a shell (no quoting/metacharacter issues). .cmd/.bat shims would
+// need cmd.exe, so they are refused; point GEMINI_REVIEW_AGY / GEMINI_REVIEW_GH at the .exe instead.
 function run(cmd, args, opts = {}) {
   if (/\.m?js$/i.test(cmd)) { args = [cmd, ...args]; cmd = process.execPath; } // Node script (used by test.mjs)
-  const shim = isWin && /\.(cmd|bat)$/i.test(cmd);
-  if (shim) {
-    if (args.some(a => /["%!^&|<>\r\n]/.test(a))) throw new Error(`unsafe argument for ${cmd}; use the .exe instead of a .cmd/.bat shim`);
-    args = args.map(a => (/\s/.test(a) ? `"${a}"` : a));
-    cmd = `"${cmd}"`;
-  }
+  if (/\.(cmd|bat|ps1)$/i.test(cmd)) throw new Error(`${cmd} is a shell shim; set the path to the .exe instead`);
   return spawnSync(cmd, args, {
-    encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true, shell: shim, stdio: ['ignore', 'pipe', 'pipe'], ...opts,
+    encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts,
   });
 }
-
 // ---------- GitHub ----------
 // Uses the GitHub CLI (`gh api`, which handles its own login); falls back to GITHUB_TOKEN if gh is not installed.
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
@@ -70,7 +65,8 @@ async function gh(pathname, { method = 'GET', body, accept = 'application/vnd.gi
   {
     const args = ['api', pathname, '--method', method, '-H', `Accept: ${accept}`];
     if (body) args.push('--input', '-');
-    r = run(GH, args, { stdio: ['pipe', 'pipe', 'pipe'], input: body ? JSON.stringify(body) : undefined });
+    r = run(GH, args, { stdio: ['pipe', 'pipe', 'pipe'], input: body ? JSON.stringify(body) : undefined, timeout: GH_TIMEOUT_MS });
+    if (r.error?.code === 'ETIMEDOUT') throw new Error(`gh api ${method} ${pathname} timed out`);
   }
   if (r.error && r.error.code !== 'ENOENT') throw new Error(`could not run gh: ${r.error.message}`);
   if (!r.error) {
@@ -88,6 +84,7 @@ async function gh(pathname, { method = 'GET', body, accept = 'application/vnd.gi
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(GH_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`GitHub ${method} ${pathname} -> ${res.status} ${(await res.text()).slice(0, 300)}`);
   return json ? res.json() : res.text();
@@ -151,6 +148,9 @@ const ROLE = `You are Gemini, the independent reviewer for the Poker-Practice pr
 Claude is the architect and builder. Your job is to catch what Claude missed. Be concrete and skeptical; do not praise.
 Focus on, in order: correctness bugs (poker rules, EV/solver math, state handling, edge cases), divergence from the plan/architecture/decisions docs, missing or weak tests, performance regressions, and maintainability. Skip pure style nits.`;
 
+// A code fence longer than any backtick run inside the text, so the diff can't close it early.
+const fence = t => '`'.repeat(Math.max(3, ...[...t.matchAll(/`+/g)].map(m => m[0].length + 1)));
+
 function prPrompt(pr, diff, docs) {
   return `${ROLE}
 
@@ -167,9 +167,9 @@ Keep it under 900 words.
 ${pr.body || '(none)'}
 
 ## Diff
-\`\`\`diff
+${fence(diff)}diff
 ${diff}
-\`\`\`
+${fence(diff)}
 
 ## Project docs (plan, architecture, decisions)
 ${docs}
@@ -193,16 +193,20 @@ ${docs}
 // ---------- commands ----------
 class Busy extends Error {}
 class Refused extends Error {}
-async function reviewPR(n, { force = false, allowUntrusted = false } = {}) {
+async function reviewPR(n, { force = false, allowUntrustedSha = '' } = {}) {
   const pr = await gh(`repos/${REPO}/pulls/${n}`);
   const sha = pr.head.sha;
   const tag = `<!-- ${MARKER} sha=${sha} -->`;
   const refuse = msg => { if (force) throw new Refused(`PR #${n}: ${msg}`); log(`PR #${n}: ${msg}`); return false; };
   if ((pr.labels || []).some(l => l.name === 'no-gemini')) return refuse('has no-gemini label, skipped');
   const sameRepo = pr.head.repo?.full_name?.toLowerCase() === REPO.toLowerCase();
-  if (!allowUntrusted && !(sameRepo && TRUSTED.has(pr.author_association))) {
+  const trusted = sameRepo && TRUSTED.has(pr.author_association);
+  if (!trusted && allowUntrustedSha && !sha.startsWith(allowUntrustedSha.toLowerCase())) {
+    return refuse(`head is now ${sha.slice(0, 12)}, not the ${allowUntrustedSha} you approved; read the new commits first`);
+  }
+  if (!trusted && !allowUntrustedSha) {
     return refuse(`from ${pr.user?.login} (${pr.author_association}, ${sameRepo ? 'same repo' : 'fork'}), not reviewed; ` +
-        `untrusted PR text could steer Gemini into quoting local files. Use "pr ${n} --allow-untrusted" only after reading the PR.`);
+        `untrusted PR text could steer Gemini into quoting local files. After reading the PR, run "pr ${n} --allow-untrusted=${sha.slice(0, 12)}".`);
   }
   if (!force) {
     const comments = await ghAll(`repos/${REPO}/issues/${n}/comments`);
@@ -259,13 +263,14 @@ function alive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
-const readPid = f => { try { return Number(fs.readFileSync(f, 'utf8').trim()); } catch { return NaN; } };
+// pid in a lock file: null if the file is gone, NaN if unreadable/corrupt (treated as dead).
+const readPid = f => { try { return Number(fs.readFileSync(f, 'utf8').trim()); } catch (e) { return e.code === 'ENOENT' ? null : NaN; } };
 function withLock(fn) {
   const lock = path.join(STATE_DIR, 'lock');
   const mine = path.join(STATE_DIR, `lock.${process.pid}`);
   fs.writeFileSync(mine, String(process.pid));
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       try {
         fs.linkSync(mine, lock);
         return Promise.resolve().then(fn).finally(() => { try { if (readPid(lock) === process.pid) fs.rmSync(lock, { force: true, maxRetries: 3 }); } catch {} });
@@ -273,16 +278,19 @@ function withLock(fn) {
         if (e.code !== 'EEXIST') throw e;
       }
       const pid = readPid(lock);
+      if (pid === null) continue;
       if (alive(pid)) throw new Busy(`another review (pid ${pid}) is running; try again when it finishes`);
       // Stale lock. Only one process may reclaim at a time (atomic reclaim file); under it, re-check that
       // the lock still holds the same dead pid before removing it, so a live lock is never touched.
       const reclaim = lock + '.reclaim';
       try { fs.linkSync(mine, reclaim); } catch (e) {
         if (e.code !== 'EEXIST') throw e;
-        if (!alive(readPid(reclaim))) { try { fs.unlinkSync(reclaim); } catch {} continue; }
+        const rp = readPid(reclaim);
+        if (rp === null) continue;
+        if (!alive(rp)) { try { fs.unlinkSync(reclaim); } catch {} continue; }
         throw new Busy('another run is reclaiming the lock');
       }
-      try { if (readPid(lock) === pid) fs.unlinkSync(lock); } catch {} finally { try { fs.unlinkSync(reclaim); } catch {} }
+      try { const now = readPid(lock); if (now !== null && !alive(now)) fs.unlinkSync(lock); } catch {} finally { try { fs.unlinkSync(reclaim); } catch {} }
     }
     throw new Busy('could not take the lock');
   } finally {
@@ -290,27 +298,28 @@ function withLock(fn) {
   }
 }
 
-const USAGE = 'usage: gemini-review.mjs prs | pr <number> [--allow-untrusted] | plan <file.md> | check';
+const USAGE = 'usage: gemini-review.mjs prs | pr <number> [--allow-untrusted=<sha>] | plan <file.md> | check';
+const usage = (msg, code = 2) => { console.error((msg ? msg + '\n' : '') + USAGE); process.exit(code); };
 const argv = process.argv.slice(2);
-const flags = new Set(argv.filter(a => a.startsWith('-')));
+const flags = argv.filter(a => a.startsWith('-'));
 const pos = argv.filter(a => !a.startsWith('-'));
 const [cmd, arg] = pos;
-const allowedFlags = cmd === 'pr' ? ['--allow-untrusted'] : [];
-const badFlag = [...flags].find(f => !allowedFlags.includes(f));
-if (!cmd || badFlag || pos.length > (cmd === 'pr' || cmd === 'plan' ? 2 : 1)) {
-  console.error(badFlag && !['-h', '--help'].includes(badFlag) ? `unknown option ${badFlag}\n${USAGE}` : USAGE);
-  process.exit(flags.has('-h') || flags.has('--help') ? 0 : 2);
+if (flags.length && flags.every(f => f === '-h' || f === '--help') && pos.length === 0) usage('', 0);
+let allowUntrustedSha = '';
+for (const f of flags) {
+  const m = cmd === 'pr' && f.match(/^--allow-untrusted=([0-9a-f]{7,40})$/i);
+  if (m) allowUntrustedSha = m[1]; else usage(`unknown option ${f}`);
 }
+const nargs = { prs: 1, check: 1, pr: 2, plan: 2 }[cmd];
+if (!nargs) usage(cmd ? `unknown command "${cmd}"` : '');
+if (pos.length !== nargs) usage();
+if (cmd === 'pr' && !/^[1-9]\d*$/.test(arg)) usage(`bad PR number "${arg}"`);
 const main = {
   prs: () => withLock(reviewOpenPRs),
-  pr: () => {
-    if (!/^[1-9]\d*$/.test(arg || '')) throw new Error('usage: pr <number> [--allow-untrusted]');
-    return withLock(() => reviewPR(Number(arg), { force: true, allowUntrusted: flags.has('--allow-untrusted') }));
-  },
-  plan: () => { if (!arg) throw new Error('usage: plan <file.md>'); return reviewPlan(arg); },
+  pr: () => withLock(() => reviewPR(Number(arg), { force: true, allowUntrustedSha })),
+  plan: () => withLock(() => reviewPlan(arg)),
   check,
 }[cmd];
-if (!main) { console.error(`unknown command "${cmd}"\n${USAGE}`); process.exit(2); }
 Promise.resolve().then(main).catch(e => {
   const [label, code] = e instanceof Busy ? ['BUSY', 3] : e instanceof Refused ? ['REFUSED', 4] : ['ERROR', 1];
   log(label, e.message);

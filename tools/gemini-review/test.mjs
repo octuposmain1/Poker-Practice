@@ -29,7 +29,7 @@ let mm;
 if(m==='POST'&&(mm=p.match(/issues\\/(\\d+)\\/comments/))){const b=JSON.parse(fs.readFileSync(0,'utf8'));(st.comments[mm[1]]??=[]).push({...b,author_association:'OWNER'});st.posts++;save();console.log('{}');}
 else if((mm=p.match(/issues\\/(\\d+)\\/comments/))){st.commentFetches++;save();console.log(JSON.stringify(st.comments[mm[1]]||[]));}
 else if(p.includes('pulls?state=open'))console.log(JSON.stringify(Object.values(st.prs)));
-else if(p.includes('/compare/')){st.compares.push(p);save();console.log('diff --git a/x b/x\\n+hello');}
+else if(p.includes('/compare/')){st.compares.push(p);save();console.log('diff --git a/x b/x\\n+\\x60\\x60\\x60js\\n+hello');}
 else if((mm=p.match(/pulls\\/(\\d+)$/)))console.log(JSON.stringify(st.prs[mm[1]]));
 else if(p==='user')console.log('{"login":"stub"}');
 else if(p.split("/").length===3)console.log('{"full_name":"octuposmain1/Poker-Practice","permissions":{"push":true}}');
@@ -60,7 +60,7 @@ const run = (args, env = {}) => spawnSync(process.execPath, [path.join(here, 'ge
 const st = () => JSON.parse(fs.readFileSync(state, 'utf8'));
 
 // prs: reviews only trusted PR 1, skips fork PR 2 and labelled PR 3 (label checked before fetching comments)
-let st0; let r = run(['prs']);
+let st0, posts0; let r = run(['prs']);
 assert.equal(r.status, 0, r.stderr);
 assert.equal(st().posts, 1); assert.ok(st().comments[1][0].body.includes('gemini-review sha=' + '1'.repeat(40)));
 assert.match(r.stderr, /PR #2: .*fork/); assert.match(r.stderr, /PR #3: has no-gemini/);
@@ -73,19 +73,22 @@ r = run(['prs']); assert.equal(st().posts, 1);
 r = run(['pr', '2']); assert.equal(r.status, 4, r.stderr); assert.equal(st().posts, 1); assert.match(r.stderr, /REFUSED.*allow-untrusted/);
 r = run(['pr', '3']); assert.equal(r.status, 4); assert.match(r.stderr, /no-gemini/);
 // argument validation: no default command, unknown/mistyped flags rejected, --help does nothing
-for (const bad of [[], ['--help'], ['--dry'], ['pr', '1', '--allow-untrustd'], ['prs', '--allow-untrusted'], ['prs', 'extra']]) {
-  r = run(bad); assert.equal(r.status, bad[0] === '--help' ? 0 : 2, bad.join(' ')); assert.match(r.stderr, /usage/);
+for (const bad of [[], ['--help'], ['--dry'], ['pr', '1', '--allow-untrustd'], ['pr', '1', '--allow-untrusted'],
+                   ['prs', '--allow-untrusted=abcdef1'], ['prs', 'extra'], ['prs', '--help', '--bogus'], ['pr'], ['pr', '2abc'], ['plan']]) {
+  r = run(bad); assert.equal(r.status, bad.length === 1 && bad[0] === '--help' ? 0 : 2, bad.join(' ')); assert.match(r.stderr, /usage/);
 }
 assert.equal(st().posts, 1);
-r = run(['pr', '2', '--allow-untrusted']); assert.equal(r.status, 0, r.stderr); assert.equal(st().posts, 2);
+r = run(['pr', '2', '--allow-untrusted=' + 'f'.repeat(12)]); assert.equal(r.status, 4); assert.match(r.stderr, /not the f+ you approved/);
+r = run(['pr', '2', '--allow-untrusted=' + '2'.repeat(12)]); assert.equal(r.status, 0, r.stderr); assert.equal(st().posts, 2);
 // bad PR number
-r = run(['pr', '2abc']); assert.equal(r.status, 1); assert.match(r.stderr, /usage/);
+r = run(['pr', '2abc']); assert.equal(r.status, 2); assert.match(r.stderr, /usage/);
 // a forged marker from an untrusted commenter doesn't suppress the review
 st0 = st(); st0.prs[4] = pr(4, 'OWNER'); st0.comments[4] = [{ author_association: 'NONE', body: '<!-- gemini-review sha=' + '4'.repeat(40) + ' -->' }];
 fs.writeFileSync(state, JSON.stringify(st0));
 r = run(['prs']); assert.equal(r.status, 0, r.stderr); assert.equal(st().posts, 3);
-// diff comes before the docs in the prompt
+// diff comes before the docs in the prompt, and a diff containing ``` gets a longer fence
 const pin = fs.readFileSync(path.join(tmp, 'last_input.md'), 'utf8');
+assert.ok(pin.includes('````diff\n'), 'longer fence');
 assert.ok(pin.indexOf('## Diff') < pin.indexOf('ARCH_DOC_MARKER'));
 // check accepts the short reply
 r = run(['check'], { AGY_MODE: 'short' }); assert.equal(r.status, 0, r.stderr + r.stdout); assert.match(r.stdout, /reviewer ready/);
@@ -105,9 +108,11 @@ fs.writeFileSync(lock, '999999'); r = run(['pr', '1']); assert.equal(r.status, 0
 fs.writeFileSync(lock, String(process.pid)); r = run(['pr', '1']); assert.equal(r.status, 3); assert.match(r.stderr, /BUSY/); assert.equal(st().posts, 4);
 assert.equal(fs.readFileSync(lock, 'utf8'), String(process.pid));
 fs.rmSync(lock);
+// a corrupt lock file is treated as stale
+fs.writeFileSync(lock, 'garbage'); r = run(['pr', '1']); assert.equal(r.status, 0, r.stderr); posts0 = st().posts;
 // a leftover reclaim file from a dead process doesn't block
 fs.writeFileSync(lock, '999999'); fs.writeFileSync(lock + '.reclaim', '999998');
-r = run(['pr', '1']); assert.equal(r.status, 0, r.stderr); assert.equal(st().posts, 5);
+r = run(['pr', '1']); assert.equal(r.status, 0, r.stderr); assert.equal(st().posts, posts0 + 1);
 assert.deepEqual(fs.readdirSync(path.join(home, '.gemini-review')).filter(f => f !== 'review.log'), []);
 
 fs.rmSync(tmp, { recursive: true, force: true });
