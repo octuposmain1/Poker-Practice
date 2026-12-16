@@ -28,4 +28,4 @@ still read files, so instructions hidden in someone else's PR could make Gemini 
 comment. That's why only your own/collaborators' PRs are reviewed unless you pass `--allow-untrusted` after reading
 the PR. Keep agy out of auto-approve modes on this PC. Log: `%USERPROFILE%\.gemini-review\review.log`.
 
-Exit codes: 0 ok, 1 error, 2 bad command, 3 another review is already running. Tests: `node tools/gemini-review/test.mjs`.
+Exit codes: 0 ok, 1 error (incl. any failed PR in `prs`), 2 bad command or option, 3 another review is already running, 4 `pr N` refused (no-gemini label or untrusted PR). Tests: `node tools/gemini-review/test.mjs`.

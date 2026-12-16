@@ -52,7 +52,7 @@ function run(cmd, args, opts = {}) {
   if (/\.m?js$/i.test(cmd)) { args = [cmd, ...args]; cmd = process.execPath; } // Node script (used by test.mjs)
   const shim = isWin && /\.(cmd|bat)$/i.test(cmd);
   if (shim) {
-    if (args.some(a => /["%!^&|<>\r\n]/.test(a))) throw new Error(`unsafe argument for ${cmd}; point GEMINI_REVIEW_AGY at agy.exe`);
+    if (args.some(a => /["%!^&|<>\r\n]/.test(a))) throw new Error(`unsafe argument for ${cmd}; use the .exe instead of a .cmd/.bat shim`);
     args = args.map(a => (/\s/.test(a) ? `"${a}"` : a));
     cmd = `"${cmd}"`;
   }
@@ -127,7 +127,7 @@ function askGemini(promptText, minLen = 40) {
     if (text.length < minLen) throw new Error(`agy returned no usable review: ${JSON.stringify(text)}`);
     return text;
   } finally {
-    fs.rmSync(work, { recursive: true, force: true });
+    try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 }); } catch {}
   }
 }
 
@@ -191,23 +191,26 @@ ${docs}
 }
 
 // ---------- commands ----------
+class Busy extends Error {}
+class Refused extends Error {}
 async function reviewPR(n, { force = false, allowUntrusted = false } = {}) {
   const pr = await gh(`repos/${REPO}/pulls/${n}`);
   const sha = pr.head.sha;
   const tag = `<!-- ${MARKER} sha=${sha} -->`;
-  if ((pr.labels || []).some(l => l.name === 'no-gemini')) { log(`PR #${n}: has no-gemini label, skipped`); return false; }
+  const refuse = msg => { if (force) throw new Refused(`PR #${n}: ${msg}`); log(`PR #${n}: ${msg}`); return false; };
+  if ((pr.labels || []).some(l => l.name === 'no-gemini')) return refuse('has no-gemini label, skipped');
   const sameRepo = pr.head.repo?.full_name?.toLowerCase() === REPO.toLowerCase();
   if (!allowUntrusted && !(sameRepo && TRUSTED.has(pr.author_association))) {
-    log(`PR #${n}: from ${pr.user?.login} (${pr.author_association}, ${sameRepo ? 'same repo' : 'fork'}), not reviewed; ` +
+    return refuse(`from ${pr.user?.login} (${pr.author_association}, ${sameRepo ? 'same repo' : 'fork'}), not reviewed; ` +
         `untrusted PR text could steer Gemini into quoting local files. Use "pr ${n} --allow-untrusted" only after reading the PR.`);
-    return false;
   }
   if (!force) {
     const comments = await ghAll(`repos/${REPO}/issues/${n}/comments`);
     if (comments.some(c => TRUSTED.has(c.author_association) && c.body?.includes(tag))) return false;
   }
   log(`reviewing PR #${n} @ ${sha.slice(0, 7)}`);
-  let diff = await gh(`repos/${REPO}/pulls/${n}`, { accept: 'application/vnd.github.diff' });
+  // Diff pinned to the exact SHAs we tag the comment with (a push mid-run can't mislabel it).
+  let diff = await gh(`repos/${REPO}/compare/${pr.base.sha}...${sha}`, { accept: 'application/vnd.github.diff' });
   if (diff.length > MAX_DIFF) diff = diff.slice(0, MAX_DIFF) + '\n…[diff truncated]';
   let review = askGemini(prPrompt(pr, diff, readDocs()));
   if (review.length > MAX_COMMENT) review = review.slice(0, MAX_COMMENT) + '\n…[truncated]';
@@ -220,12 +223,13 @@ async function reviewPR(n, { force = false, allowUntrusted = false } = {}) {
 
 async function reviewOpenPRs() {
   const prs = await ghAll(`repos/${REPO}/pulls?state=open`);
-  let done = 0;
+  let done = 0, failed = 0;
   for (const pr of prs) {
     try { if (await reviewPR(pr.number)) done++; }
-    catch (e) { log(`PR #${pr.number} failed: ${e.message}`); }
+    catch (e) { failed++; log(`PR #${pr.number} failed: ${e.message}`); }
   }
-  log(`checked ${prs.length} open PR(s), reviewed ${done}`);
+  log(`checked ${prs.length} open PR(s), reviewed ${done}, failed ${failed}`);
+  if (failed) throw new Error(`${failed} PR review(s) failed`);
 }
 
 function reviewPlan(file) {
@@ -251,7 +255,6 @@ async function check() {
 
 // Single-instance lock so runs never overlap. The lock is created atomically with its pid already in it
 // (write temp file, then hard-link it into place), and a lock whose process is gone is reclaimed.
-class Busy extends Error {}
 function alive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -265,29 +268,39 @@ function withLock(fn) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         fs.linkSync(mine, lock);
-        return Promise.resolve().then(fn).finally(() => { if (readPid(lock) === process.pid) fs.rmSync(lock, { force: true }); });
+        return Promise.resolve().then(fn).finally(() => { try { if (readPid(lock) === process.pid) fs.rmSync(lock, { force: true, maxRetries: 3 }); } catch {} });
       } catch (e) {
         if (e.code !== 'EEXIST') throw e;
       }
       const pid = readPid(lock);
       if (alive(pid)) throw new Busy(`another review (pid ${pid}) is running; try again when it finishes`);
-      // Move the stale lock aside atomically; if what we moved turns out to be a live lock that another
-      // process took in the meantime, put it back and give up.
-      const aside = path.join(STATE_DIR, `stale.${process.pid}.${attempt}`);
-      try { fs.renameSync(lock, aside); } catch { continue; }
-      const moved = readPid(aside);
-      if (alive(moved)) { try { fs.linkSync(aside, lock); } catch {} fs.rmSync(aside, { force: true }); throw new Busy(`another review (pid ${moved}) is running`); }
-      fs.rmSync(aside, { force: true });
+      // Stale lock. Only one process may reclaim at a time (atomic reclaim file); under it, re-check that
+      // the lock still holds the same dead pid before removing it, so a live lock is never touched.
+      const reclaim = lock + '.reclaim';
+      try { fs.linkSync(mine, reclaim); } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        if (!alive(readPid(reclaim))) { try { fs.unlinkSync(reclaim); } catch {} continue; }
+        throw new Busy('another run is reclaiming the lock');
+      }
+      try { if (readPid(lock) === pid) fs.unlinkSync(lock); } catch {} finally { try { fs.unlinkSync(reclaim); } catch {} }
     }
     throw new Busy('could not take the lock');
   } finally {
-    fs.rmSync(mine, { force: true });
+    try { fs.rmSync(mine, { force: true, maxRetries: 3 }); } catch {}
   }
 }
 
+const USAGE = 'usage: gemini-review.mjs prs | pr <number> [--allow-untrusted] | plan <file.md> | check';
 const argv = process.argv.slice(2);
-const flags = new Set(argv.filter(a => a.startsWith('--')));
-const [cmd = 'prs', arg] = argv.filter(a => !a.startsWith('--'));
+const flags = new Set(argv.filter(a => a.startsWith('-')));
+const pos = argv.filter(a => !a.startsWith('-'));
+const [cmd, arg] = pos;
+const allowedFlags = cmd === 'pr' ? ['--allow-untrusted'] : [];
+const badFlag = [...flags].find(f => !allowedFlags.includes(f));
+if (!cmd || badFlag || pos.length > (cmd === 'pr' || cmd === 'plan' ? 2 : 1)) {
+  console.error(badFlag && !['-h', '--help'].includes(badFlag) ? `unknown option ${badFlag}\n${USAGE}` : USAGE);
+  process.exit(flags.has('-h') || flags.has('--help') ? 0 : 2);
+}
 const main = {
   prs: () => withLock(reviewOpenPRs),
   pr: () => {
@@ -297,5 +310,9 @@ const main = {
   plan: () => { if (!arg) throw new Error('usage: plan <file.md>'); return reviewPlan(arg); },
   check,
 }[cmd];
-if (!main) { console.error(`unknown command "${cmd}" (use prs | pr N | plan FILE | check)`); process.exit(2); }
-Promise.resolve().then(main).catch(e => { log(e instanceof Busy ? 'BUSY' : 'ERROR', e.message); process.exit(e instanceof Busy ? 3 : 1); });
+if (!main) { console.error(`unknown command "${cmd}"\n${USAGE}`); process.exit(2); }
+Promise.resolve().then(main).catch(e => {
+  const [label, code] = e instanceof Busy ? ['BUSY', 3] : e instanceof Refused ? ['REFUSED', 4] : ['ERROR', 1];
+  log(label, e.message);
+  process.exit(code);
+});
