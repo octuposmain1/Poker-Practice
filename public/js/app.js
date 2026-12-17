@@ -603,7 +603,10 @@ function rangeSnap(h) {
     let mx = 0; for (let c = 0; c < 169; c++) if (g[c] > mx) mx = g[c];
     let s = 0, t = 0;
     for (let c = 0; c < 169; c++) if (g[c] >= 0) { if (mx > 0) g[c] /= mx; s += g[c] * n[c]; t += n[c]; }
-    return { g, width: t ? s / t : 0 };
+    // per combo (postflop ranges only): its weight on the grid's scale, -1 when your cards or the board block it
+    let k1 = null;
+    if (w.length !== 169) { k1 = new Float32Array(PT.NC); for (let k = 0; k < PT.NC; k++) k1[k] = dead[PT.CA[k]] || dead[PT.CB[k]] ? -1 : mx > 0 ? w[k] / mx : 0; }
+    return { g, width: t ? s / t : 0, k: k1 };
   };
   return G.players.filter(q => !q.isHero && !q.folded).map(q => ({ i: q.i, name: q.name, pos: q.pos, type: q.type, base: grid(G.trk.base[q.i]), act: grid(G.trk.act[q.i]) }));
 }
@@ -1055,7 +1058,13 @@ function rangeHTML(d, hideT) {
     const mix = (x, y) => Math.round(x + (y - x) * a);
     cells += `<span class="${on.trim()}" data-c="${c}" style="background:rgb(${mix(18, 76)},${mix(24, 201)},${mix(33, 240)})${a > 0.55 ? ';color:#04131b' : ''}" title="${nm}: ${Math.round(a * 100)}%">${nm}</span>`;
   }
-  const sel = RNG.cell >= 0 ? (R.g[RNG.cell] < 0 ? `<b>${PT.className(RNG.cell)}</b>: not possible with these cards.` : `<b>${PT.className(RNG.cell)}</b>: ${Math.round(R.g[RNG.cell] * 100)}% as likely as their most likely hands.`) : 'Click a square, or use the arrow keys, to see how likely that hand is.';
+  let sel = RNG.cell >= 0 ? (R.g[RNG.cell] < 0 ? `<b>${PT.className(RNG.cell)}</b>: not possible with these cards.` : `<b>${PT.className(RNG.cell)}</b>: ${Math.round(R.g[RNG.cell] * 100)}% as likely as their most likely hands.`) : 'Click a square, or use the arrow keys, to see how likely that hand is.';
+  if (RNG.cell >= 0 && R.k) {
+    // the square's combos by suit
+    const cs = []; for (let k = 0; k < PT.NC; k++) if (PT.CCL[k] === RNG.cell) cs.push(k);
+    const ct = c => PT.RANKS[c >> 2] + SUITCH[c & 3];
+    sel += `<span class="combos">${cs.map(k => `<span class="cb${R.k[k] < 0 ? ' x' : ''}"><b class="s${PT.CA[k] & 3}">${ct(PT.CA[k])}</b><b class="s${PT.CB[k] & 3}">${ct(PT.CB[k])}</b> ${R.k[k] < 0 ? 'blocked' : Math.round(R.k[k] * 100) + '%'}</span>`).join('')}</span>`;
+  }
   return `<h3 class="rvh" style="margin-top:0">${esc(v.name)}'s range (${v.pos})</h3>${who}<p class="muted">${how[0].toUpperCase() + how.slice(1)}, before your move: about ${pc(R.width)} of hands.</p><div class="rgrid" tabindex="0" role="group" aria-describedby="rcell" aria-label="Range grid for ${esc(v.name)}: about ${pc(R.width)} of hands. Arrow keys move between hands">${cells}</div><div class="rlegend"><span>Less likely</span><i></i><span>More likely</span></div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
 }
 function notes(d) {
