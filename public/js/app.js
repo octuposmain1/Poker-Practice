@@ -195,7 +195,7 @@ function paintTopRate() {
 for (const b of $$('.rl[data-go]')) b.addEventListener('click', () => {
   const g = b.dataset.go;
   if (g === 'settings') return;
-  if (!$('#setSheet').hidden) saveSettings();
+  if (!$('#setSheet').hidden) { saveSettings(); if (g === (GRP[tab] || 'play')) return; } // back to what was open underneath
   setTab(g === 'train' ? 'train' : lastIn[g] || (g === 'play' ? 'random' : 'results'));
 });
 function park() {
@@ -995,16 +995,18 @@ function renderGrade() {
     const lossTxt = d.loss < 0.005 ? '0.00bb' : '−' + d.loss.toFixed(2) + 'bb';
     const share = d.potBB > 0 ? d.loss / d.potBB : null;
     const shareTxt = d.loss < 0.005 ? 'nothing given away' : share == null ? '' : (share < 0.01 ? 'under 1%' : Math.round(share * 100) + '%') + ' of the pot';
-    h += `<div class="vhead v-${d.v}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}${shareTxt ? `<small>${shareTxt}</small>` : ''}</span></div>`;
+    h += `<div class="vhead v-${d.v}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${gl.cls === 'exploit' ? 'Exploit' : close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}${shareTxt ? `<small>${shareTxt}</small>` : ''}</span></div>`;
     h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
     const row = (cls, k, o) => `<div class="ybr ${cls}"><span class="k">${k}</span><b>${esc(o.label)}</b><span class="v">${sgn(val(o))}bb<small>${evW}</small></span></div>`;
     h += `<div class="yb">${d.idx === d.best ? row('you top', 'Your choice · best', ch) : row('you', 'Your choice', ch) + row('best', 'Best', best)}</div>`;
     h += evSeg;
+    const mix = solverMix(d);
+    if (mix) h += `<p class="mix"><b>Solver mix</b> with your hand: ${esc(mix)}</p>`;
     const anyF = list.some(x => x.o.freq != null);
     const rows = list.map(({ o, i }) => `<tr class="${i === d.best ? 'isbest' : ''}"><td>${esc(o.label)}${i === d.idx ? '<span class="yt">YOU</span>' : ''}${i === topAct && i !== d.best ? '<span class="tt">TOP VS TABLE</span>' : ''}</td>${anyF ? `<td class="n">${o.freq == null ? '–' : Math.round(o.freq * 100) + '%'}</td>` : ''}<td class="n">${sgn(val(o))}bb</td></tr>`).join('');
     const solved = d.solve && (d.solve.m === 'River CFR' || d.solve.m === 'Exact turn'), pfSolved = d.solve && d.solve.m === 'Push/fold CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
     const exTurn = d.solve && d.solve.m === 'Exact turn', refining = d.solve && d.solve.deep === 'run';
-    const how = view === 'act' ? `${beg ? 'Wins on average' : 'EV'} in big blinds from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.${rakeTxt(d)}` : `${beg ? 'Wins on average' : 'EV'} in big blinds from this point, against balanced opponents. Folding is 0.${rakeTxt(d)} ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes, d.solve.fellBack)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}`;
+    const how = view === 'act' ? `${beg ? 'Wins on average' : 'EV'} ${S.unit === 'chips' ? 'in chips' : 'in big blinds'} from this point, against these opponents as they really play${solved || stSolved ? ' (the solver locks their style into its strategy and finds your best answer)' : ''}. The grade still compares against balanced play. Folding is 0.${rakeTxt(d)}` : `${beg ? 'Wins on average' : 'EV'} ${S.unit === 'chips' ? 'in chips' : 'in big blinds'} from this point, against balanced opponents. Folding is 0.${rakeTxt(d)} ${exTurn ? `Solved exactly for this heads-up turn: the betting on the turn, every river card and the betting on the river${treeSizes(d.solve.sizes, d.solve.fellBack)}.` : solved ? 'Solved exactly for this heads-up river.' : stSolved ? `Solved for this heads-up ${d.street === 1 ? 'flop' : 'turn'} one street deep: the betting on this street is an equilibrium, the later streets are estimated from equity over every runout, adjusted for how well each kind of hand plays on.` : pfSolved ? 'Fold and all-in come from the solved push/fold game; any other option is a one-step lookahead estimate.' : 'Estimated with a one-step lookahead, not a full solver.'}`;
     h += `<details class="allopt" id="optD"${GT.opts ? ' open' : ''}><summary>${GT.opts ? 'Hide the options' : `Show all ${list.length} options`}</summary><div class="in2"><table class="optt"><thead><tr><th>Option</th>${anyF ? '<th class="n">Solver uses</th>' : ''}<th class="n">${beg ? 'Wins on avg' : 'EV'}</th></tr></thead><tbody>${rows}</tbody></table>${anyF ? `<p class="muted">"Solver uses" is how often the balanced strategy picks each option with your exact hand.</p>` : ''}<p class="muted">${how}</p></div></details>`;
     const rareTxt = rareNote(d), rare = !!rareTxt;
     if (refining) h += `<p class="muted refining" role="status">${rareTxt}An exact ${d.street === 2 ? 'turn' : 'river'} solve is running in the background. This grade may still change.</p>`;
@@ -1027,8 +1029,8 @@ function renderGrade() {
     rg.onclick = e => { const c = e.target.closest('[data-c]'); if (!c) return; RNG.cell = +c.dataset.c; renderGrade(); $('#grade .rgrid').focus(); };
     rg.onkeydown = e => {
       const mv = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -13, ArrowDown: 13, Home: -999, End: 999 }[e.key]; if (mv == null) return;
-      e.preventDefault(); const c = RNG.cell < 0 ? 0 : RNG.cell, n = c + mv;
-      RNG.cell = mv === -999 ? c - c % 13 : mv === 999 ? c - c % 13 + 12 : Math.abs(mv) === 1 && Math.floor(n / 13) !== Math.floor(c / 13) ? c : Math.max(0, Math.min(168, n));
+      e.preventDefault(); e.stopPropagation(); const c = RNG.cell < 0 ? 0 : RNG.cell, n = c + mv;
+      RNG.cell = mv === -999 ? c - c % 13 : mv === 999 ? c - c % 13 + 12 : n < 0 || n > 168 || (Math.abs(mv) === 1 && Math.floor(n / 13) !== Math.floor(c / 13)) ? c : n;
       renderGrade(); $('#grade .rgrid').focus();
     };
   }
@@ -1178,10 +1180,10 @@ const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 const ELO = { L: PT.ELO.sanitize(load('pdt-elo', null)), S: null };
 ELO.S = PT.ELO.replay(ELO.L);
 function eloSave() {
-  setTimeout(paintTopRate);
   PT.ELO.compact(ELO.L);
   if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); }
   ELO.S = PT.ELO.replay(ELO.L);
+  paintTopRate();
 }
 function eloPut(rec) { if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
 /* The Mastery Ladder ledger (ladder.js): lesson progress, boss results and the Blunder Queue. Like the Elo ledger it

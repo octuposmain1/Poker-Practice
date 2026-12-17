@@ -343,7 +343,7 @@ function renderResults() {
   const bp = PT.POOLS.summary(L, HIST.list);
   if (bp.some(x => x.id !== 'custom')) h += `<section class="box bypool"><h2>By table</h2><table class="stack"><thead><tr><th>Table</th><th class="n">Runs</th><th class="n">Hands</th><th class="n">EV lost / decision</th><th class="n">Net (cash)</th><th class="n">In the money</th><th class="n" title="Exploits of the table you took (!!)">!!</th></tr></thead><tbody>${bp.map(x => `<tr><td>${esc(x.name)}</td><td class="n">${x.runs}</td><td class="n">${x.hands}</td><td class="n">${x.nDec ? x.perDec.toFixed(2) + 'bb' : '–'}</td><td class="n">${x.cash ? f1(x.net) + 'bb' : '–'}</td><td class="n">${x.tour ? `${x.itm} of ${x.tour}` : '–'}</td><td class="n">${x.exploits}</td></tr>`).join('')}</tbody></table></section>`;
   h += '<h2>Sessions and tournaments</h2>';
-  h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from the Cash session or Tournament tab.</div>';
+  h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from Play: Cash session or Tournament.</div>';
   el.innerHTML = h;
   wireRunCards(el);
   const cr = $('#crChart');
