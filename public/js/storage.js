@@ -187,7 +187,7 @@ function make(env) {
     await settle();
     if (S.mode !== 'idb' || !S.db) return;
     try { const tx = S.db.transaction(['hands', 'runs'], 'readwrite'), done = txDone(tx); tx.objectStore('hands').clear(); tx.objectStore('runs').clear(); await done; }
-    catch (e) { S.error = e; if (typeof console !== 'undefined') console.warn('Could not clear IndexedDB:', e); }
+    catch (e) { S.error = e; throw e; } // the caller keeps its marker and tries again on the next load
   }
   /* Wait for every queued write (tests, and before an export) */
   async function settle() { while (flushP) await flushP; }

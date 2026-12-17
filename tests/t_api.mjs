@@ -196,7 +196,23 @@ async function rawToken(user) {
   // a write that races the account's deletion leaves nothing behind
   const E = await rawToken('uE');
   await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "DELETE FROM users WHERE id = 'uE'"]);
-  ok((await call('POST', '/api/docs', { ops: [{ id: 'e1', data: { id: 'e1' } }] }, E)).s === 401 && (await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: 0 }, E)).s === 401, '2 pushes and ledger writes for an account deleted meanwhile are refused');
+  ok((await call('POST', '/api/docs', { ops: [{ id: 'e1', data: { id: 'e1' } }] }, E)).s === 401 && (await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: 0 }, E)).s === 401, '2 pushes and ledger writes for a deleted account are refused (session check)');
+  // the checks inside the batches themselves (what holds when the deletion lands between the session check and the write)
+  const g1 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT 1, NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = 'uE')"]).then(() => '', e => e.message);
+  const g2 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (SELECT COUNT(*) FROM docs WHERE user = 'uC' AND del = 0) > 599"]).then(() => '', e => e.message);
+  const g3 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (SELECT COUNT(*) FROM docs WHERE user = 'uC' AND del = 0) > 600"]).then(() => '', e => e.message);
+  ok(/guard\.usr/.test(g1) && /guard\.cap/.test(g2) && !g3, '2 the in-batch checks fail a batch for a missing account or a broken cap, and pass otherwise');
+  // an older save sent late (offline) never replaces a newer copy; a delete always lands
+  const F = await rawToken('uF');
+  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 20, note: 'new' } }, { id: 'r1', data: { id: 'r1', typ: 'run', t: 5, hands: 30, status: 'live' } }] }, F);
+  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 15, note: 'old' } }, { id: 'r1', data: { id: 'r1', typ: 'run', t: 5, hands: 12, status: 'live' } }] }, F);
+  let sf = (await call('GET', '/api/docs?after=0', undefined, F)).j.docs;
+  ok(sf.find(d => d.id === 's1').data.note === 'new' && sf.find(d => d.id === 'r1').data.hands === 30, '2 a stale hand or a run with fewer hands does not overwrite the newer copy');
+  await call('POST', '/api/docs', { ops: [{ id: 'r1', data: { id: 'r1', typ: 'run', t: 5, hands: 30, status: 'done' } }, { id: 's1', del: 1 }] }, F);
+  sf = (await call('GET', '/api/docs?after=0', undefined, F)).j.docs;
+  ok(sf.find(d => d.id === 'r1').data.status === 'done' && sf.find(d => d.id === 's1').del, '2 a finished run and a delete do');
+  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 1 } }] }, F);
+  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').data.t === 1, '2 a doc saved again after its delete comes back');
   const orphan = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--json', '--command', "SELECT (SELECT COUNT(*) FROM docs WHERE user = 'uE') + (SELECT COUNT(*) FROM meta WHERE user = 'uE') + (SELECT COUNT(*) FROM counters WHERE user = 'uE') AS n"]);
   ok(/"n":\s*0/.test(orphan), '2 and leave no rows');
   ok((await call('POST', '/api/auth/logout', {}, C)).s === 200 && (await call('GET', '/api/me', undefined, C)).s === 401, '2 sign-out ends the token on the server');

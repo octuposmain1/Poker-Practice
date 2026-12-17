@@ -90,6 +90,7 @@ function make(env) {
       ls.removeItem('pdt-leftdel'); saveOB();
     }
     const owner = read('pdt-owner', null), other = !!owner && owner !== user.id;
+    T.clear(S.timer);
     A = { token: tok, user, after: 0, up: !other }; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0;
     // pdt-wipe outlives a reload: until the page has cleared the other account's history, every load clears it again
     if (other) write('pdt-wipe', owner);
@@ -234,7 +235,7 @@ function make(env) {
               catch (e2) {
                 if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; skip.add(o.id); continue; }
                 if (e2.status !== 413 && e2.status !== 400) throw e2;
-                done.add(o.id); // refused as malformed: dropped
+                done.add(o.id); S.lastErr = 'dropped'; // refused as malformed or too large: dropped, and the page says so
                 if (skip.size) freed = true;
               }
             }

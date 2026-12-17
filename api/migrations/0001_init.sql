@@ -10,7 +10,8 @@ CREATE INDEX sessions_exp ON sessions(exp);
 CREATE INDEX challenges_exp ON challenges(exp);
 CREATE INDEX challenges_user ON challenges(user);
 -- hands and runs; seq orders changes per user so a device pulls only what is new; del marks a delete
-CREATE TABLE docs (user TEXT NOT NULL, id TEXT NOT NULL, typ TEXT, t INTEGER, data TEXT, del INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, PRIMARY KEY (user, id));
+-- stamp: which copy is newer (index.js stampOf); an older save never replaces a newer one
+CREATE TABLE docs (user TEXT NOT NULL, id TEXT NOT NULL, typ TEXT, t INTEGER, data TEXT, del INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, stamp TEXT, PRIMARY KEY (user, id));
 CREATE INDEX docs_seq ON docs(user, seq);
 CREATE TABLE counters (user TEXT PRIMARY KEY, seq INTEGER NOT NULL, pruned INTEGER NOT NULL DEFAULT 0); -- pruned: tombstones up to this seq are gone
 -- the Elo, ladder and Daily Cup ledgers, one versioned value each; clients merge on a version conflict

@@ -29,6 +29,13 @@ async function guarded(env, st, onCap) {
   try { return await env.DB.batch(st); }
   catch (e) { const g = guardHit(e); if (g === 'usr') fail(401, 'auth'); if (g === 'cap') onCap(); throw e; }
 }
+/* Which copy of a doc is newer, as text that sorts: a run by finished, then hands played, then last edit (the app's
+   mergeRun); a hand by its last edit */
+const num = (x, w) => String(Math.max(0, Math.min(Number.isFinite(x) ? Math.floor(x) : 0, 10 ** w - 1))).padStart(w, '0');
+function stampOf(d) {
+  const ed = Math.max(Number.isFinite(d.t) ? d.t : 0, Number.isFinite(d.ed) ? d.ed : 0);
+  return d.typ === 'run' ? `${d.status && d.status !== 'live' ? 1 : 0}:${num(d.hands, 7)}:${num(ed, 15)}` : `0:0000000:${num(ed, 15)}`;
+}
 const tombs = env => Math.max(1, Math.floor(+env.MAX_TOMBS) || 5000); // tombstones kept per account (MAX_TOMBS: tests)
 const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOCS) || LIMITS.docs));
 
@@ -219,7 +226,9 @@ async function googleCallback(req, env) {
   // straight from Google's token endpoint over TLS, so its signature need not be checked (OIDC Core 3.1.3.7)
   const b = jwtBody(tj.id_token), nowS = Date.now() / 1000;
   if (!b || !G_ISS.includes(b.iss) || b.aud !== env.GOOGLE_CLIENT_ID || !(b.exp > nowS) || typeof b.sub !== 'string' || !b.sub) return back(c, 'acct-err=google');
-  const known = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(b.sub).first();
+  // a link left by an account deleted meanwhile counts as none (and is cleared, so the Google account can start over)
+  let known = await env.DB.prepare("SELECT i.user, u.id AS live FROM idents i LEFT JOIN users u ON u.id = i.user WHERE i.provider = 'google' AND i.sub = ?").bind(b.sub).first();
+  if (known && !known.live) { await env.DB.prepare("DELETE FROM idents WHERE provider = 'google' AND sub = ? AND user = ?").bind(b.sub, known.user).run(); known = null; }
   let uid;
   if (c.kind === 'glink') {
     if (known && known.user !== c.user) return back(c, 'acct-err=google_taken');
@@ -254,7 +263,10 @@ async function googleLink(req, env, u) {
   if (c.user !== u.user || !c.nonce || c.nonce !== await sha(b.nonce)) fail(400, 'nonce');
   const known = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(c.name).first();
   if (known && known.user !== u.user) fail(409, 'google_taken');
-  if (!known) await env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(c.name, u.user, Date.now()).run();
+  if (!known) {
+    try { await guarded(env, [userGone(env, u.user), env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(c.name, u.user, Date.now())], () => {}); }
+    catch (e) { if (/UNIQUE constraint/i.test(String(e && e.message))) fail(409, 'google_taken'); throw e; } // linked elsewhere meanwhile
+  }
   return { ok: true };
 }
 async function grant(req, env) {
@@ -295,7 +307,7 @@ async function push(req, env, u) {
     if (!d || typeof d !== 'object' || Array.isArray(d) || d.id !== o.id) fail(400, 'ops');
     const s = JSON.stringify(d);
     if (bytes(s) > LIMITS.doc) fail(413, 'doc_too_large');
-    rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s });
+    rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s, stamp: stampOf(d) });
   }
   const adds = rows.filter(r => !r.del);
   let dels = rows.filter(r => r.del);
@@ -316,10 +328,12 @@ async function push(req, env, u) {
     }
   }
   const st = [userGone(env, u.user), env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
+  // a save older than the account's copy (an offline edit sent late) leaves the newer one; a delete always lands
   rows.forEach((r, i) => st.push(env.DB.prepare(
-    `INSERT INTO docs (user, id, typ, t, data, del, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7)
-     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq`)
-    .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1)));
+    `INSERT INTO docs (user, id, typ, t, data, del, seq, stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7, ?8)
+     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq, stamp = excluded.stamp
+     ${r.del ? '' : 'WHERE docs.del = 1 OR docs.stamp IS NULL OR excluded.stamp >= docs.stamp'}`)
+    .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1, r.del ? null : r.stamp)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
   if (adds.length) st.push(capOver(env, 'SELECT COUNT(*) FROM docs WHERE user = ? AND del = 0', u.user, maxDocs(env))); // another push took the room meanwhile
   await guarded(env, st, () => fail(503, 'busy')); // the device tries again and gets the full answer

@@ -1537,6 +1537,7 @@ async function cloudPass() {
     if (up && !r.more) { // only once everything the account has was seen
       const mine = HIST.list.concat(RUNS.list).filter(x => { if (FOREIGN.has(x.id)) return false; const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
       if (CLD.queueAll(mine.map(x => x.id)) >= 0) { CLD.upDone(uid); CLM.seen = null; } // else storage is full: the next pass tries again
+      if (!CLD.needsUp() && HIST.list.length > HIST_MAX) { HIST.list.length = HIST_MAX; storeHands(); } // the older ones went up: back to the device's cap
     }
     const all = await CLD.metaAll();
     for (const k of Object.keys(LEDGER)) { if (!same()) return null; try { await metaSync(k, all[k] || { v: null, ver: 0 }); } catch (e) { if (!err) err = e; } }
@@ -1556,7 +1557,11 @@ async function cloudPass() {
   return err;
 }
 /* Signed in on this device: pull first, then everything kept here that the account lacks goes up */
-CLD.S.onauth = u => { if (typeof ACC !== 'undefined') ACC.info = null; if (u && HIST.ready) cloudSync(); };
+CLD.S.onauth = u => {
+  if (typeof ACC !== 'undefined') ACC.info = null;
+  if (!u) { for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]); clearTimeout(CLM.retry); CLM.t = {}; CLM.back = {}; CLM.seen = null; } // nothing of the last session carries over
+  if (u && HIST.ready) cloudSync();
+};
 /* Signed in to another account than the one this device's history belongs to: that history and those ledgers are set
    aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
    the ledgers only ever grow and another player's Elo would stay in this account for good */
