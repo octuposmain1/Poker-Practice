@@ -11,7 +11,7 @@
 // Env (all optional):
 //   GEMINI_REVIEW_REPO     owner/name            (default octuposmain1/Poker-Practice)
 //   GEMINI_REVIEW_HANDOFF  handoff docs folder   (default G:/My Drive/Poker-trainer-handoff)
-//   GEMINI_REVIEW_MODEL    agy --model value     (default: agy's own default; list with `agy models`)
+//   GEMINI_REVIEW_MODEL    agy --model value     (default gemini-4-carbon-high, the most capable; "" = agy's own default; list with `agy models`)
 //   GEMINI_REVIEW_AGY      path to agy           (default "agy")
 //   GEMINI_REVIEW_DRY=1    print the review instead of posting it
 //   GEMINI_REVIEW_GH       path to gh            (default "gh")
@@ -24,7 +24,7 @@ import path from 'node:path';
 
 const REPO = process.env.GEMINI_REVIEW_REPO || 'octuposmain1/Poker-Practice';
 const HANDOFF = process.env.GEMINI_REVIEW_HANDOFF || 'G:/My Drive/Poker-trainer-handoff';
-const MODEL = process.env.GEMINI_REVIEW_MODEL || '';
+const MODEL = process.env.GEMINI_REVIEW_MODEL ?? 'gemini-4-carbon-high';
 const AGY = process.env.GEMINI_REVIEW_AGY || 'agy';
 const GH = process.env.GEMINI_REVIEW_GH || 'gh';
 const DRY = process.env.GEMINI_REVIEW_DRY === '1';
@@ -258,6 +258,7 @@ function reviewPlan(file) {
 
 async function check() {
   const v = run(AGY, ['--version']);
+  console.log('model:', MODEL || '(agy default)');
   console.log('agy:', v.status === 0 ? (v.stdout || v.stderr).trim() : `NOT FOUND (${(v.stderr || v.error?.message || '').trim()})`);
   const me = await gh('user');
   console.log('GitHub:', me.login);
