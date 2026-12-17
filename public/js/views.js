@@ -373,7 +373,7 @@ function accCard() {
   if (!A.n) return '<section class="acc"><div><b>–</b><span class="ttl">Accuracy</span></div><p class="muted">Play some hands to get an accuracy score out of 100. It measures how close your decisions are to the solver, not the cards.</p></section>';
   const G4 = [['best', 'Best', 'var(--best)', '✓'], ['inacc', 'Inaccuracy', 'var(--inacc)', '?!'], ['mistake', 'Mistake', 'var(--bad)', '?'], ['blunder', 'Blunder', 'var(--blun)', '??']];
   const sh = k => A.v[k] / A.n;
-  return `<section class="acc" aria-label="Accuracy"><div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:4px"><b>${Math.round(A.acc)}</b><span class="ttl">Accuracy</span><span class="muted" style="margin-left:auto">last 30 days</span></div>
+  return `<section class="acc" aria-label="Accuracy"><div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:4px"><b>${Math.min(A.v.best < A.n ? 99 : 100, Math.round(A.acc))}</b><span class="ttl">Accuracy</span><span class="muted" style="margin-left:auto">last 30 days</span></div>
 <p class="muted">100 means every decision matched the solver. Each mistake costs more the bigger the share of the pot it gives away.</p>
 <div class="gbar" role="img" aria-label="${G4.map(([k, l]) => `${l} ${pc(sh(k))}`).join(', ')}">${G4.map(([k, , c]) => `<i style="width:${100 * sh(k)}%;background:${c}"></i>`).join('')}</div>
 <div class="leg">${G4.map(([k, l, , g]) => `<span><span class="vb gl-${k}" aria-hidden="true" style="width:22px;height:22px;font-size:10px">${g}</span>${l}<em>${pc(sh(k))}</em></span>`).join('')}</div>

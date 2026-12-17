@@ -84,11 +84,11 @@ $('#sDone').onclick = () => saveSettings();
 function saveSettings() { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
   S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr'; S.deep = $('#sDeep').checked;
   S.unit = $('#sUnit').value === 'chips' ? 'chips' : 'bb';
-  const rp = +$('#sRakePct').value, rc = +$('#sRakeCap').value;
+  const rp = +$('#sRakePct').value, rc = $('#sRakeCap').value.trim() === '' ? 3 : +$('#sRakeCap').value;
   S.rakePct = Number.isFinite(rp) ? Math.max(0, Math.min(10, rp)) : 0; S.rakeCap = Number.isFinite(rc) ? Math.max(0, Math.min(50, rc)) : 3;
   COACH.save({ mode: $('#sCoach').value, proxyUrl: $('#sProxy').value, baseUrl: $('#sBase').value, model: $('#sModel').value, keyPersist: $('#sKeyP').checked }, $('#sKey').value);
   coachSync();
-  store('pdt-settings', S); applyLook(); closeSheet('#setSheet'); markTabs(); if (G && pane === 'play') render(); if (H) renderGrade(); if (pane === 'results') renderResults();
+  store('pdt-settings', S); applyLook(); closeSheet('#setSheet'); markTabs(); if (G && pane === 'play') render(); if (H) renderGrade(); if (['results', 'history', 'leaks', 'train'].includes(pane)) renderView(pane);
 }
 /* Show only the fields the chosen coach uses, with what it sends where */
 function syncCoachFields() {
@@ -186,6 +186,7 @@ function markTabs() {
 /* Top bar: the Elo rating and today's change (rated hands only) */
 function paintTopRate() {
   const E = ELO.S, el = $('#topRate'); if (!el) return;
+  if (play && play.kind === 'run' && play.run.status === 'live' && (play.run.cfg.rated || play.run.cfg.exam)) { el.innerHTML = '<span class="muted">Rating shows after the run</span>'; return; }
   if (!E || !E.n) { el.innerHTML = '<span class="muted">Unrated</span>'; return; }
   const t0 = new Date().setHours(0, 0, 0, 0);
   let r0 = E.start; for (const x of E.series || []) { if (x.t >= t0) break; r0 = x.r; }
@@ -988,6 +989,7 @@ function renderGrade() {
   // Beginner reads "wins on average"; the other levels read EV (the same number)
   const beg = S.level === 'beginner', evW = beg ? 'wins on average' : 'EV';
   if (!d.rng && play && play.kind === 'replay' && play.step === d.hi && G && !G.over) d.rng = rangeSnap(G.hero); // replays rebuild it from the replayed hand
+  if (GT.d !== d) { GT.d = d; GT.tab = 'grade'; } // each new decision opens on its grade
   const hasRng = !beg && !!(d.rng && d.rng.length), onRng = hasRng && GT.tab === 'ranges';
   let h = hasRng ? `<div class="gtabs" role="tablist" aria-label="Grade panel"><button role="tab" data-gt="grade" aria-selected="${!onRng}">Grade</button><button role="tab" data-gt="ranges" aria-selected="${onRng}">Ranges</button></div>` : '';
   h += '<div class="gbody">';
@@ -995,10 +997,12 @@ function renderGrade() {
   if (onRng) h += evSeg + rangeHTML(d, hideT);
   else {
     const gl0 = PT.ELO.glyph(d), gl = hideT && gl0 === PT.ELO.GLYPH.exploit ? PT.ELO.GLYPH.best : gl0; // !! would give the styles away
+    const vc = gl.cls === 'exploit' ? 'exploit' : d.v;
     const lossTxt = d.loss < 0.005 ? '0.00bb' : '−' + d.loss.toFixed(2) + 'bb';
     const share = d.potBB > 0 ? d.loss / d.potBB : null;
-    const shareTxt = d.loss < 0.005 ? 'nothing given away' : share == null ? '' : (share < 0.01 ? 'under 1%' : Math.round(share * 100) + '%') + ' of the pot';
-    h += `<div class="vhead v-${d.v}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${gl.cls === 'exploit' ? 'Exploit' : close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}${shareTxt ? `<small>${shareTxt}</small>` : ''}</span></div>`;
+    let shareTxt = d.loss < 0.005 ? 'nothing given away' : share == null ? '' : (share < 0.01 ? 'under 1%' : Math.round(share * 100) + '%') + ' of the pot';
+    if (vc === 'exploit' && d.loss >= 0.005) shareTxt = 'vs balanced play; it gains against this table';
+    h += `<div class="vhead v-${vc}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${gl.cls === 'exploit' ? 'Exploit' : close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}${shareTxt ? `<small>${shareTxt}</small>` : ''}</span></div>`;
     h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
     const row = (cls, k, o) => `<div class="ybr ${cls}"><span class="k">${k}</span><b>${esc(o.label)}</b><span class="v">${sgn(val(o))}bb<small>${evW}</small></span></div>`;
     h += `<div class="yb">${d.idx === d.best ? row('you top', 'Your choice · best', ch) : row('you', 'Your choice', ch) + row('best', 'Best', best)}</div>`;
@@ -1041,7 +1045,7 @@ function renderGrade() {
   if (!onRng) paintCoach(d);
 }
 /* the grade panel's open tab (Grade | Ranges) and whether the full option table is open; both stay across decisions */
-const GT = { tab: 'grade', opts: false };
+const GT = { tab: 'grade', opts: false, d: null };
 const RNG = { sel: -1, cell: -1 };
 /* The Ranges tab: an opponent's range before your move on the 13×13 grid (brighter = more likely); click a square
    for its weight */

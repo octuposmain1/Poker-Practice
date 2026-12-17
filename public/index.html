@@ -87,7 +87,7 @@ input[type=number]{width:110px}
 .act,#aNext{position:relative}
 .kb{display:none;position:absolute;top:3px;left:5px;font:600 10px/1 var(--mono);padding:2px 4px;border-radius:4px;border:1px solid currentColor;opacity:.55;pointer-events:none}
 .kbonly{display:none}
-@media (hover:hover) and (pointer:fine){.kb{display:block}.kbonly{display:block}[aria-keyshortcuts].act,#aNext{padding-left:26px}}
+@media (hover:hover) and (pointer:fine){.kb{display:block}.kbonly{display:block}[aria-keyshortcuts].act,#aNext,.acts.one .act[aria-keyshortcuts]{padding-left:26px}}
 .kbd{font-size:13px;color:var(--mute)}
 .side{display:flex;flex-direction:column;gap:14px}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
@@ -333,7 +333,7 @@ body{padding-left:80px}
 .vb.gl-best,.vb.gl-good{background:var(--best)}.vb.gl-exploit{background:#57d3ff}.vb.gl-inacc{background:var(--inacc)}.vb.gl-mistake{background:var(--bad)}.vb.gl-blunder{background:var(--blun)}
 .vhead .vl{font-size:24px;font-weight:700;line-height:1.1}
 .vhead .loss{margin-left:auto;text-align:right;font:700 22px/1.1 var(--mono);white-space:nowrap}.vhead .loss small{display:block;font:500 12px "IBM Plex Sans",system-ui,sans-serif;color:var(--mute)}
-.v-best .vl,.v-best .loss{color:var(--best)}.v-inacc .vl,.v-inacc .loss{color:var(--inacc)}.v-mistake .vl,.v-mistake .loss{color:var(--bad)}.v-blunder .vl,.v-blunder .loss{color:var(--blun)}
+.v-best .vl,.v-best .loss{color:var(--best)}.v-inacc .vl,.v-inacc .loss{color:var(--inacc)}.v-mistake .vl,.v-mistake .loss{color:var(--bad)}.v-blunder .vl,.v-blunder .loss{color:var(--blun)}.v-exploit .vl,.v-exploit .loss{color:#57d3ff}
 .yb{display:flex;flex-direction:column;gap:8px;margin:12px 0}
 .ybr{display:grid;grid-template-columns:96px minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;background:var(--panel2)}
 .ybr .k{font-size:12px;font-weight:700}.ybr.you .k{color:var(--inacc)}.ybr.best .k{color:var(--best)}.ybr.you.top .k{color:var(--best)}
