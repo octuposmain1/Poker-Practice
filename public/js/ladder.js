@@ -22,7 +22,9 @@ const CASH = { fmt: 'cash', n: 6, depth: 100, stage: 'chip' };
    Run gate, the run's accuracy out of 100 (with at most MAX_BL blunders). Lessons were set by simulating a reg-level
    hero (the reg bot, graded like a player; STATUS.md, W1.3). The accuracy bars (2026-12-17) come from 10 simulated
    runs per boss with the reg bot as hero (it scored 83-98, one 68 at tier 5; passes 42 of 50 with the blunder cap)
-   and 8 with the calling station (63-93; passes 5 of 24): a flat 80 let the station through 15 of 24 times. */
+   and 8 with the calling station (63-93; passes 5 of 24): a flat 80 let the station through 15 of 24 times.
+   boss.post: the flop and turn/river bosses also need that many decisions after the flop, so folding nearly every
+   hand preflop can't pass them (a nit hero scored 92-98 at tiers 3-4 with 2-9 postflop decisions; the reg 4-15). */
 const TIERS = [
   { t: 1, name: 'Preflop foundations', blurb: 'Open, defend your big blind, and answer an open raise.',
     boss: { pool: 'home', hands: 20, acc: 85 },
@@ -31,10 +33,10 @@ const TIERS = [
     boss: { pool: 'casino12', hands: 20, acc: 85 },
     les: [{ name: 'Blind vs blind and squeezes', sits: ['bvb', 'squeeze'] }, { name: 'Facing a 3-bet', sits: ['vs3bet'] }, { name: 'Facing a 4-bet', sits: ['vs4bet'] }] },
   { t: 3, name: 'Flop play', blurb: 'C-bets in and out of position, and defending against them.',
-    boss: { pool: 'nl25', hands: 20, acc: 88 },
+    boss: { pool: 'nl25', hands: 20, acc: 88, post: 6 },
     les: [{ name: 'C-bet in position', sits: ['cbetIP'] }, { name: 'C-bet out of position and 3-bet pots', sits: ['cbetOOP', 'threeBetPot'] }, { name: 'Facing c-bets and check-raises', sits: ['vsCbet', 'vsCheckRaise'] }] },
   { t: 4, name: 'Turn and river', blurb: 'Barrels, big turn decisions, value bets and bluff-catches.',
-    boss: { pool: 'nl25', hands: 30, acc: 88 },
+    boss: { pool: 'nl25', hands: 30, acc: 88, post: 10 },
     les: [{ name: 'Turn barrels and turn bets', sits: ['turnBarrel', 'vsTurnBet'] }, { name: 'River value and bluffs', sits: ['riverValue'] }, { name: 'River bluff-catching', sits: ['riverCatch'] }] },
   { t: 5, name: 'Short stacks and ICM', blurb: 'Push or fold, calling all-ins, and the money bubble.',
     boss: { pool: 'mtt_bubble', hands: 0, acc: 84 },
@@ -81,6 +83,7 @@ function bossCfg(t) {
   const T = tierOf(t); if (!T || !PT.POOLS) return null;
   const c = PT.POOLS.runCfg(T.boss.pool); if (!c) return null;
   if (T.boss.hands && c.kind === 'cash') c.hands = T.boss.hands;
+  if (T.boss.post && c.kind === 'cash') c.postMin = T.boss.post; // the session plays on (up to twice its hands) until this many decisions after the flop
   return Object.assign(c, { exam: true, rated: true, boss: T.t });
 }
 /* The gate, from the run and its graded decisions ([{v, loss}]). Only decision quality counts. */
@@ -90,14 +93,16 @@ function bossEval(run, decs) {
   const ds = (decs || []).filter(d => d && fin(d.loss));
   const nDec = ds.length, loss = ds.reduce((s, d) => s + d.loss, 0), perDec = nDec ? loss / nDec : 0;
   const A = PT.ELO.accuracy([{ dec: ds }], 0), acc = A.acc == null ? 0 : Math.round(A.acc * 10) / 10; // judged as shown, to one decimal
+  const post = ds.filter(d => (fin(d.st) ? d.st : fin(d.street) ? d.street : 0) >= 1).length, postMin = (run.cfg && run.cfg.postMin) || 0;
   const bl = ds.filter(d => d.v === 'blunder').length, minDec = run.kind === 'cash' ? Math.round(0.75 * (run.cfg.hands || 20)) : 15;
   let why = '';
   if (run.status === 'ended') why = 'The run was ended early.';
   else if (run.status !== 'done') why = 'The run is not finished.';
   else if (nDec < minDec) why = `It needs at least ${minDec} graded decisions (you made ${nDec}).`;
+  else if (post < postMin) why = `It needs at least ${postMin} decisions after the flop (you made ${post}). Folding almost every hand before the flop can't pass this boss.`;
   else if (acc < T.boss.acc || bl > MAX_BL) why = [acc < T.boss.acc ? `Your accuracy was ${acc.toFixed(1)}; the bar is ${T.boss.acc}.` : '', bl > MAX_BL ? `${bl} blunders; at most ${MAX_BL} are allowed.` : ''].filter(Boolean).join(' ');
-  const full = run.status === 'done' && nDec >= minDec; // a score worth keeping: a finished run with enough decisions
-  return { t: T.t, pass: !why, why, acc, full, perDec, nDec, bl, bar: T.boss.acc, minDec, maxBl: MAX_BL };
+  const full = run.status === 'done' && nDec >= minDec && post >= postMin; // a score worth keeping: a finished run with enough decisions
+  return { t: T.t, pass: !why, why, acc, full, perDec, nDec, post, postMin, bl, bar: T.boss.acc, minDec, maxBl: MAX_BL };
 }
 /* Record (or re-record after a regrade) a finished boss run. Returns the evaluation. */
 function bossPut(Lg, run, decs, now) {

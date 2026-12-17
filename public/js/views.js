@@ -196,7 +196,8 @@ function renderRunbar() {
   if (play.kind === 'run') {
     const r = play.run, live = r.status === 'live';
     if (r.kind === 'cash') {
-      info.push(`Hand <b>${Math.max(1, r.hands + (G && !G.over ? 1 : 0))}</b>${r.cfg.hands ? ' of ' + r.cfg.hands : ''}`, `Net <b class="${r.heroNet >= 0 ? 'pos' : 'neg'}">${f1(r.heroNet)}bb</b>`);
+      const pm = r.cfg.postMin || 0, on = pm && r.cfg.hands && r.hands >= r.cfg.hands;
+      info.push(`Hand <b>${Math.max(1, r.hands + (G && !G.over ? 1 : 0))}</b>${r.cfg.hands ? ' of ' + r.cfg.hands + (on ? ` + extra, ${r.stats.post || 0} of ${pm} decisions after the flop` : '') : ''}`, `Net <b class="${r.heroNet >= 0 ? 'pos' : 'neg'}">${f1(r.heroNet)}bb</b>`);
     } else {
       const bb = PT.bbOf(r), left = live ? PT.remaining(r) : 0;
       info.push(`Level <b>${r.level + 1}</b> · ${bb / 2}/${bb}${PT.anteOn(r) ? ' + ante' : ''}`);
@@ -883,13 +884,14 @@ const BK = (() => {
     if (Number.isInteger(c.boss) && PT.LADDER && PT.LADDER.tierOf(c.boss)) cfg.boss = c.boss; // a Mastery Ladder boss run (tier 1-5)
     if (cash) {
       cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0);
+      if (Number.isInteger(c.postMin) && c.postMin > 0 && c.postMin <= 1000) cfg.postMin = c.postMin; // a boss run's decisions-after-the-flop minimum
       // the same bounds as a saved hand's cfg.rake (cap in big blinds); kept only when valid, so an unraked run stays as it was
       if (c.rake && typeof c.rake === 'object' && +c.rake.pct > 0) cfg.rake = { pct: Math.min(0.1, +c.rake.pct), cap: Number.isFinite(+c.rake.cap) ? Math.max(0, Math.min(50, +c.rake.cap)) : 3 };
     } else cfg.struct = one(c.struct, Object.keys(PT.STRUCT), 'turbo');
     const r = {
       typ: 'run', id: x.id, kind: k, cfg, t0: num(x.t0, Date.now()), t: num(x.t, Date.now()), status: one(x.status, ['live', 'done', 'ended'], 'ended'),
       hands: int(x.hands, 0, 1e5, 0), level: int(x.level, 0, PT.LEVELS.length - 1, 0), hil: int(x.hil, 0, 99, 0), heroNet: num(x.heroNet), bought: num(x.bought),
-      stats: { nDec: int(x.stats && x.stats.nDec, 0, 1e6, 0), loss: Math.max(0, num(x.stats && x.stats.loss)), good: int(x.stats && x.stats.good, 0, 1e6, 0) },
+      stats: { nDec: int(x.stats && x.stats.nDec, 0, 1e6, 0), loss: Math.max(0, num(x.stats && x.stats.loss)), good: int(x.stats && x.stats.good, 0, 1e6, 0), post: int(x.stats && x.stats.post, 0, 1e6, 0) },
       graph: series(x.graph), events: list(x.events, e => e && typeof e === 'object' ? { h: int(e.h, 0, 1e5, 0), e: str(e.e, 200) } : null, 150),
       payouts: nums(x.payouts, 200).map(v => Math.max(0, Math.min(1, v))), place: x.place == null ? null : int(x.place, 1, 1000, 1), prize: Math.max(0, Math.min(1, num(x.prize))),
       players: list(x.players, p => p && typeof p === 'object' ? { pid: int(p.pid, 0, 999, 0), name: str(p.name, 24) || 'Player', type: one(p.type, TY.concat('hero'), 'reg'), chips: int(p.chips, 0, 1e9, 0), out: int(p.out, 0, 1000, 0), prize: Math.max(0, Math.min(1, num(p.prize))) } : null, 1000),
@@ -990,7 +992,7 @@ function renderTrain() {
     const pool = PT.POOLS.get(T.boss.pool), bl = T.bossPassed ? 'Boss passed' : T.lessonsDone ? 'Boss Run' : T.unlocked ? 'Boss Run (skip the lessons)' : 'Skip ahead: challenge the boss';
     return `<article class="tier${T.unlocked ? '' : ' locked'}"><h3>Tier ${T.t}: ${esc(T.name)} ${st}</h3><p class="muted" style="margin:0">${esc(T.blurb)} A lesson passes when ${pc(PT.LADDER.GOOD_MIN)} of your latest ${PT.LADDER.WINDOW} decisions are on the best line or an inaccuracy, with at most ${PT.LADDER.LES_BL} blunder.</p>
       <div class="lessons">${les}</div>
-      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass with accuracy ${T.boss.acc} or more, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}${T.bestAcc != null ? `, best ${T.bestAcc.toFixed(1)}` : ''}` : ''}</span></div></article>`;
+      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass with accuracy ${T.boss.acc} or more${T.boss.post ? `, at least ${T.boss.post} decisions after the flop` : ''}, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}${T.bestAcc != null ? `, best ${T.bestAcc.toFixed(1)}` : ''}` : ''}</span></div></article>`;
   }).join('') + '</div>';
   el.innerHTML = h;
   if ($('#qGo')) $('#qGo').onclick = () => startReview();

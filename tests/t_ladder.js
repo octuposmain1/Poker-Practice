@@ -74,7 +74,7 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   lad = LD.ladder(L);
   ok(lad[0].bossPassed && lad[0].done && lad[1].unlocked && !lad[2].unlocked, '3 boss 1 passed: tier 2 opens');
   const S = LD.empty(), r3 = Object.assign(PT.createRun(LD.bossCfg(3)), { status: 'done' });
-  LD.bossPut(S, r3, Array.from({ length: 30 }, () => ({ v: 'best', loss: 0 })), 5);
+  LD.bossPut(S, r3, Array.from({ length: 30 }, () => ({ v: 'best', loss: 0, st: 1 })), 5);
   lad = LD.ladder(S);
   ok(lad[0].done && lad[1].done && lad[2].done && lad[3].unlocked && !lad[4].unlocked && lad[0].lessons.every(x => x.done), '3 skip-ahead: passing boss 3 marks tiers 1-3 done and opens tier 4');
 }
@@ -82,7 +82,7 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
 /* ---------- 4. Boss gate: decisions only ---------- */
 {
   const mk = (t, st, o) => Object.assign(PT.createRun(LD.bossCfg(t)), { status: st }, o || {});
-  const ds = (n, loss, bl = 0) => Array.from({ length: n }, (x, i) => ({ v: i < bl ? 'blunder' : 'best', loss: i < bl ? 0 : loss }));
+  const ds = (n, loss, bl = 0) => Array.from({ length: n }, (x, i) => ({ v: i < bl ? 'blunder' : 'best', loss: i < bl ? 0 : loss, st: 1 })); // after the flop, so tiers 3-4's minimum is met
   // pot 0: quality = exp(-loss), so accuracy = 100·exp(-loss)
   let r = LD.bossEval(mk(1, 'done', { heroNet: -60 }), ds(30, 0.1));
   ok(r.pass && Math.abs(r.acc - 100 * Math.exp(-0.1)) < 0.05, `4 pass at accuracy ${r.acc.toFixed(1)} while losing 60bb (luck does not fail a boss)`);
@@ -106,6 +106,25 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
     // a real pot: quality = exp(-loss / (0.1·pot)) for pots over 10bb
     const pot = n => Array.from({ length: n }, () => ({ v: 'inacc', loss: 3, potBB: 100 }));
     ok(Math.abs(LD.bossEval(mk(1, 'done'), pot(30)).acc - Math.round(1000 * Math.exp(-0.3)) / 10) < 1e-9, '4 pot-scaled: losing 3bb of a 100bb pot scores 74.1');
+  }
+  {
+    // postflop minimum (tiers 3 and 4): the decisions' street (st) counts; st >= 1 is after the flop
+    const pf = (n, post) => Array.from({ length: n }, (x, i) => ({ v: 'best', loss: 0, st: i < post ? 2 : 0 }));
+    const r3 = LD.bossEval(mk(3, 'done'), pf(30, 5)), r3b = LD.bossEval(mk(3, 'done'), pf(30, 6));
+    ok(!r3.pass && /after the flop/.test(r3.why) && r3b.pass && !r3.full, '4 tier 3 needs 6 decisions after the flop (5 fails and keeps no score)');
+    ok(!LD.bossEval(mk(4, 'done'), pf(30, 9)).pass && LD.bossEval(mk(4, 'done'), pf(30, 10)).pass && LD.bossEval(mk(1, 'done'), pf(30, 0)).pass, '4 tier 4 needs 10; preflop tiers need none');
+    // the session plays on until the minimum is met, for at most twice its hands
+    const run = PT.createRun(LD.bossCfg(3)), G0 = PT.runSetupHand(run);
+    ok(run.cfg.postMin === 6 && run.cfg.hands === 20, '4 boss 3 session: 20 hands, 6 decisions after the flop');
+    const step = post => { const G = PT.runSetupHand(run); G.results = { net: G.players.map(() => 0) }; PT.runAfterHand(run, G, { n: 1, loss: 0, good: 1, post }); };
+    for (let i = 0; i < 20; i++) step(0);
+    ok(run.status === 'live' && run.hands === 20, '4 after 20 hands with no postflop decisions the session plays on');
+    for (let i = 0; i < 5; i++) step(1);
+    ok(run.status === 'live', '4 still on at 5 of 6');
+    step(1);
+    ok(run.status === 'done' && run.hands === 26, '4 done once the sixth decision after the flop is made');
+    const run2 = PT.createRun(LD.bossCfg(4)); for (let i = 0; i < 60; i++) { const G = PT.runSetupHand(run2); G.results = { net: G.players.map(() => 0) }; PT.runAfterHand(run2, G, { n: 1, loss: 0, good: 1, post: 0 }); if (run2.status !== 'live') break; }
+    ok(run2.status === 'done' && run2.hands === 60, '4 capped at twice the hands (60 for boss 4)');
   }
   ok(!LD.bossEval(mk(3, 'done'), ds(30, 0.14)).pass && LD.bossEval(mk(3, 'done'), ds(30, 0.127)).pass, '4 tier 3 asks for 88');
   const L = LD.empty(), run = mk(2, 'done');

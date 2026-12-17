@@ -132,12 +132,16 @@ function runAfterHand(run, Gm, decs) {
   }
   const hj = Gm.hero;
   run.hands++; run.t = Date.now();
-  if (decs) { run.stats.nDec += decs.n; run.stats.loss += decs.loss; run.stats.good += decs.good; }
+  if (decs) { run.stats.nDec += decs.n; run.stats.loss += decs.loss; run.stats.good += decs.good; run.stats.post = (run.stats.post || 0) + (decs.post || 0); }
   if (run.kind === 'cash') {
     run.heroNet += Gm.results.net[hj] / BB;
     run.graph.push(+run.heroNet.toFixed(2));
     if (run.evGraph) run.evGraph.push(+run.stats.loss.toFixed(2));
-    if (run.cfg.hands && run.hands >= run.cfg.hands) { run.status = 'done'; ev.push('Session complete.'); }
+    if (run.cfg.hands && run.hands >= run.cfg.hands) {
+      const pm = run.cfg.postMin || 0, short = pm && (run.stats.post || 0) < pm && run.hands < 2 * run.cfg.hands;
+      if (!short) { run.status = 'done'; ev.push('Session complete.'); }
+      else if (run.hands === run.cfg.hands) ev.push(`Playing on until you make ${pm} decisions after the flop (${run.stats.post || 0} so far), for at most ${run.cfg.hands} more hands.`);
+    }
     return ev;
   }
   const busted = order.map((pid, j) => ({ pid, start: before[j] })).filter(x => run.players[x.pid].chips <= 0 && !run.players[x.pid].out);

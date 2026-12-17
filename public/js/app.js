@@ -668,7 +668,7 @@ function finishHand() {
   if (H.saved) return;
   H.saved = true;
   const hero = G.players[G.hero], run = play.kind === 'run' ? play.run : null, ds = H.decisions;
-  const decs = { n: ds.length, loss: ds.reduce((s, d) => s + d.loss, 0), good: ds.filter(d => d.v === 'best').length };
+  const decs = { n: ds.length, loss: ds.reduce((s, d) => s + d.loss, 0), good: ds.filter(d => d.v === 'best').length, post: ds.filter(d => d.street >= 1).length };
   if (ds.length) {
     const mode = play.kind === 'spot' ? (tab === 'pick' ? 'pick' : 'random') : play.kind === 'lesson' ? 'pick' : play.kind === 'run' ? run.kind : play.kind === 'daily' ? 'daily' : 'drill';
     let label = G.meta.sitLabel || '';

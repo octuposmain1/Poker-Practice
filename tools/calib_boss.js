@@ -15,7 +15,7 @@ for (let r = 0; r < R; r++) {
   const run = PT.createRun(PT.LADDER.bossCfg(tier));
   const decs = []; let hands = 0;
   while (run.status === 'live' && hands++ < 400) {
-    const G = PT.runSetupHand(run); const h = G.hero; let g = 0;
+    const G = PT.runSetupHand(run); const h = G.hero; let g = 0; const d0 = decs.length;
     while (!G.over && g++ < 500) {
       if (G.toAct === h) {
         if (!G.dealt) PT.dealHoles(G);
@@ -25,7 +25,7 @@ for (let r = 0; r < R; r++) {
         const L = PT.legal(G, h); let k = a.kind;
         if (k === 'check' && L.toCall > 0) k = 'call'; if (k === 'call' && L.toCall === 0) k = 'check';
         const to = k === 'raise' ? Math.max(L.minTo, Math.min(L.maxTo, a.to || L.minTo)) : 0;
-        if (E) { try { const gr = PT.grade(G, h, E, { kind: k, to }); const pot = PT.potOf(G) / 100; decs.push({ v: verdictOf(gr.loss, pot), loss: gr.loss, potBB: pot, opts: E.opts.map((o, i) => ({ label: o.label, kind: o.kind, ev: E.res.base[i].ev, act: E.res.act ? E.res.act[i].ev : null })), idx: gr.idx, best: gr.bestI }); } catch (e) { console.warn("grade failed:", e.message); } }
+        if (E) { try { const gr = PT.grade(G, h, E, { kind: k, to }); const pot = PT.potOf(G) / 100; decs.push({ st: G.street, v: verdictOf(gr.loss, pot), loss: gr.loss, potBB: pot, opts: E.opts.map((o, i) => ({ label: o.label, kind: o.kind, ev: E.res.base[i].ev, act: E.res.act ? E.res.act[i].ev : null })), idx: gr.idx, best: gr.bestI }); } catch (e) { console.warn("grade failed:", e.message); } }
         PT.act(G, h, k, to); continue;
       }
       const s = PT.stepAction(G); if (!s) break;
@@ -33,12 +33,12 @@ for (let r = 0; r < R; r++) {
       if (k === 'check' && L.toCall > 0) k = 'call'; if (k === 'call' && L.toCall === 0) k = 'check';
       PT.act(G, s.i, k, k === 'raise' ? Math.max(L.minTo, Math.min(L.maxTo, s.to || L.minTo)) : 0);
     }
-    PT.runAfterHand(run, G, null);
+    PT.runAfterHand(run, G, { n: 0, loss: 0, good: 0, post: decs.slice(d0).filter(d => d.st >= 1).length });
   }
-  if (run.status === 'live') run.status = 'done';
+  if (run.status === 'live') { console.warn('run hit the 400-hand guard'); run.status = 'done'; }
   const acc = PT.ELO.accuracy([{ t: 1, dec: decs }], 0);
   const ev = PT.LADDER.bossEval(run, decs);
-  out.push({ acc: acc.acc == null ? 0 : +acc.acc.toFixed(1), n: decs.length, perDec: +ev.perDec.toFixed(3), bl: ev.bl, pass: ev.pass });
+  out.push({ post: decs.filter(d => d.st >= 1).length, acc: acc.acc == null ? 0 : +acc.acc.toFixed(1), n: decs.length, perDec: +ev.perDec.toFixed(3), bl: ev.bl, pass: ev.pass });
   console.log(JSON.stringify(out[out.length - 1]));
 }
 const accs = out.map(x => x.acc).sort((a, b) => a - b);
