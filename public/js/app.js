@@ -991,7 +991,7 @@ function renderGrade() {
   // Beginner reads "wins on average"; the other levels read EV (the same number)
   const beg = S.level === 'beginner', evW = beg ? 'wins on average' : 'EV';
   if (!d.rng && play && play.kind === 'replay' && play.step === d.hi && G && !G.over) d.rng = rangeSnap(G.hero); // replays rebuild it from the replayed hand
-  if (GT.d !== d) { GT.d = d; GT.tab = 'grade'; } // each new decision opens on its grade
+  if (GT.d !== d) { GT.d = d; GT.tab = 'grade'; RNG.sel = -1; RNG.cell = -1; } // each new decision opens on its grade, then on Your strategy
   const hasRng = !beg && (!!(d.rng && d.rng.length) || !!d.hs), onRng = hasRng && GT.tab === 'ranges';
   let h = hasRng ? `<div class="gtabs" role="tablist" aria-label="Grade panel"><button role="tab" data-gt="grade" aria-selected="${!onRng}">Grade</button><button role="tab" data-gt="ranges" aria-selected="${onRng}">Ranges</button></div>` : '';
   h += '<div class="gbody">';
@@ -1059,6 +1059,8 @@ function heroHTML(d) {
   const S0 = d.hs, k = S0.k, cols = [];
   let nb = 0; for (let a = 0; a < k; a++) cols.push(HSCOL(S0.kinds[a]) || BETCOL[Math.min(BETCOL.length - 1, nb++)]);
   const hh = G && G.players[G.hero].hand, mine = hh && hh.length === 2 ? PT.classOf(hh[0], hh[1]) : -1;
+  const mineIn = mine >= 0 && S0.ids.indexOf(PT.CIDX[hh[0] * 52 + hh[1]]) >= 0; // your two cards themselves, not just their class
+  const br = c => S0.b ? S0.b[c] : S0.m[c];
   // aggregate mix over the whole range
   const tot = new Float64Array(k); let all = 0;
   for (let c = 0; c < 169; c++) { const m = S0.m[c]; if (!(m > 0)) continue; all += m; for (let a = 0; a < k; a++) tot[a] += m * S0.g[a * 169 + c]; }
@@ -1068,8 +1070,9 @@ function heroHTML(d) {
     const nm = PT.className(c), on = (c === RNG.cell ? ' on' : '') + (c === mine ? ' mine' : '');
     if (!(S0.m[c] > 0)) { cells += `<span class="x${on}" data-c="${c}" title="${nm}: not in your range here">${nm}</span>`; continue; }
     let x = 0; const stops = [];
-    for (let a = 0; a < k; a++) { const f = S0.g[a * 169 + c] * 100; if (f <= 0) continue; stops.push(`${cols[a]} ${x}% ${x + f}%`); x += f; }
-    cells += `<span class="${on.trim()}" data-c="${c}" style="background:linear-gradient(90deg,${stops.join(',')});opacity:${(0.45 + 0.55 * S0.m[c]).toFixed(2)}" title="${nm}: ${S0.labels.map((l, a) => `${esc(ux(l))} ${Math.round(S0.g[a * 169 + c] * 100)}%`).join(', ')}">${nm}</span>`;
+    for (let a = 0; a < k; a++) { const f = S0.g[a * 169 + c] * 100; if (f <= 0) continue; stops.push([cols[a], x, x + f]); x += f; }
+    const bg = stops.length === 1 ? stops[0][0] : `linear-gradient(90deg,${stops.map(t => `${t[0]} ${t[1]}% ${t[2]}%`).join(',')})`; // one action: a plain colour
+    cells += `<span class="${on.trim()}" data-c="${c}" style="background:${bg};opacity:${(0.45 + 0.55 * br(c)).toFixed(2)}" title="${nm}: ${S0.labels.map((l, a) => `${esc(ux(l))} ${Math.round(S0.g[a * 169 + c] * 100)}%`).join(', ')}">${nm}</span>`;
   }
   let sel = 'Click a square, or use the arrow keys, to see how the solver plays that hand.';
   if (RNG.cell >= 0) {
@@ -1083,7 +1086,7 @@ function heroHTML(d) {
       if (rows.length) sel += `<span class="combos">${rows.join('')}</span>`;
     }
   }
-  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.${mine >= 0 && !(S0.m[mine] > 0) ? ` Your ${PT.className(mine)} is outside the range the solver gives you for this line, so its square is empty.` : ''}</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
+  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.${mine >= 0 && !mineIn ? ` Your ${hh.map(cardTxt).join('')} is outside the range the solver gives you for this line${S0.m[mine] > 0 ? `, though other ${PT.className(mine)} combos are in it` : ', so its square is empty'}.` : ''}</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
 }
 /* the grade panel's open tab (Grade | Ranges) and whether the full option table is open; both stay across decisions */
 const GT = { tab: 'grade', opts: false, d: null };

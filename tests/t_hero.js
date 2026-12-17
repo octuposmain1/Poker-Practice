@@ -44,6 +44,10 @@ for (let s = 52000; n < 6 && s < 52000 + 600; s++) {
   if (H.labels.some(l => typeof l !== 'string' || !l || /NaN|undefined/.test(l))) err.push('label ' + H.labels.join('|'));
   if (H.g.length !== 169 * k || H.m.length !== 169) err.push('sizes');
   if (H.cs.length !== H.ids.length * k) err.push('combo mix size');
+  if (!H.b || H.b.length !== 169) err.push('no brightness');
+  else { let bx = 0; for (let c = 0; c < 169; c++) { if ((H.b[c] > 0) !== (H.m[c] > 0)) err.push('brightness vs range'); if (H.b[c] > bx) bx = H.b[c]; } if (Math.abs(bx - 1) > 1e-6) err.push('max brightness ' + bx); }
+  if (new Set(H.ids).size !== H.ids.length || [...H.ids].some(x => x < 0 || x >= 1326)) err.push('combo ids');
+  if ([...H.ids].some(x => !(H.m[PT.CCL[x]] > 0))) err.push('combo outside its class');
   let mx = 0, cls = 0;
   for (let c = 0; c < 169; c++) {
     const m = H.m[c]; if (!(m >= 0 && m <= 1 + 1e-6)) err.push('reach ' + m); if (m > mx) mx = m;
@@ -60,6 +64,36 @@ for (let s = 52000; n < 6 && s < 52000 + 600; s++) {
 }
 ok(n >= 4, `found ${n} River CFR spots`);
 ok(got === n && !bad.length, `hero strategy on every River CFR spot is well formed${bad.length ? ': ' + bad.join(' / ') : ''}`);
+
+// 1b. the exact turn solve (WebAssembly, single-threaded)
+(function () {
+  let st;
+  try { st = require(path.join(ROOT, 'public', 'pkg-st', 'solver_wasm.js')); st.initSync({ module: fs.readFileSync(path.join(ROOT, 'public', 'pkg-st', 'solver_wasm_bg.wasm')) }); }
+  catch (e) { ok(false, 'pkg-st loads: ' + (e && e.message)); return; }
+  PT.wasmUse(st, 'st', 1); PT.wasmWarm();
+  let tried = 0, good = 0; const why = [];
+  try {
+    for (let s = 61000; good < 2 && tried < 4 && s < 61000 + 800; s++) {
+      PT.seed(s);
+      const G = PT.setupSpot({ mode: 'random', villainType: 'mix', format: 'cash', tableSize: 2, depth: 40, stage: 'chip', ante: false });
+      let g = 0;
+      while (!G.over && g++ < 400) {
+        if (G.toAct === G.hero && G.phase !== 'script') { if (G.street === 2) break; const L = PT.legal(G, G.hero); PT.act(G, G.hero, L.toCall ? 'call' : 'check', 0); continue; }
+        if (!botStep(G)) { if (G.toAct === G.hero && G.phase !== 'script') continue; break; }
+      }
+      if (G.over || G.toAct !== G.hero || G.street !== 2 || !G.streetStart || G.players.filter(p => !p.folded).length !== 2) continue;
+      tried++;
+      const R = PT.turnRows(G, G.hero, PT.heroOptions(G, G.hero), { maxMs: 20000, maxIter: 150, target: 0.02, keep: 1 }, ['base']);
+      if (!R || R.fail) { why.push(s + ': ' + (R ? R.fail : 'null')); continue; }
+      const H = R.info && R.info.hero;
+      if (!H) { why.push(s + ': no hero strategy'); continue; }
+      let e = 0; for (let c = 0; c < 169; c++) if (H.m[c] > 0) { let t = 0; for (let a = 0; a < H.k; a++) t += H.g[a * 169 + c]; if (Math.abs(t - 1) > 1e-3) e++; }
+      if (e || H.labels.some(l => /NaN/.test(l))) { why.push(s + ': ' + e + ' bad classes'); continue; }
+      good++; console.log(`  turn seed ${s}: ${H.ids.length} combos, ${H.k} actions (${H.labels.join(', ')})`);
+    }
+  } finally { PT.wasmUse(null); }
+  ok(good >= 1 && good === tried, `exact turn solve gives a well-formed hero strategy (${good}/${tried})${why.length ? ': ' + why.join(' / ') : ''}`);
+})();
 
 // 2. guard cases
 ok(PT.heroStrategy({ sol: null, spec: {}, node: 0, v: { acts: [] } }, [], []) === null, 'no solver: null');
