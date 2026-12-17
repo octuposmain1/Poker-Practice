@@ -11,7 +11,7 @@
 // Env (all optional):
 //   GEMINI_REVIEW_REPO     owner/name            (default octuposmain1/Poker-Practice)
 //   GEMINI_REVIEW_HANDOFF  handoff docs folder   (default G:/My Drive/Poker-trainer-handoff)
-//   GEMINI_REVIEW_MODEL    agy --model value     (default: agy's own default; list with `agy models`)
+//   GEMINI_REVIEW_MODEL    agy --model value     (default gemini-4-carbon-high, the most capable; "default" = agy's own; list with `agy models`)
 //   GEMINI_REVIEW_AGY      path to agy           (default "agy")
 //   GEMINI_REVIEW_DRY=1    print the review instead of posting it
 //   GEMINI_REVIEW_GH       path to gh            (default "gh")
@@ -24,7 +24,9 @@ import path from 'node:path';
 
 const REPO = process.env.GEMINI_REVIEW_REPO || 'octuposmain1/Poker-Practice';
 const HANDOFF = process.env.GEMINI_REVIEW_HANDOFF || 'G:/My Drive/Poker-trainer-handoff';
-const MODEL = process.env.GEMINI_REVIEW_MODEL || '';
+// Windows drops empty env vars, so agy's own default is chosen with the word "default" (or "auto"), not "".
+const MODEL_RAW = (process.env.GEMINI_REVIEW_MODEL || '').trim() || 'gemini-4-carbon-high';
+const MODEL = /^(default|auto)$/i.test(MODEL_RAW) ? '' : MODEL_RAW;
 const AGY = process.env.GEMINI_REVIEW_AGY || 'agy';
 const GH = process.env.GEMINI_REVIEW_GH || 'gh';
 const DRY = process.env.GEMINI_REVIEW_DRY === '1';
@@ -258,13 +260,24 @@ function reviewPlan(file) {
 
 async function check() {
   const v = run(AGY, ['--version']);
+  console.log('model:', MODEL || '(agy default)');
   console.log('agy:', v.status === 0 ? (v.stdout || v.stderr).trim() : `NOT FOUND (${(v.stderr || v.error?.message || '').trim()})`);
+  let modelOk = true;
+  if (v.status === 0 && MODEL) {
+    const m = run(AGY, ['models']);
+    if (m.status !== 0) {
+      modelOk = false; console.log(`model: could not list (${(m.stderr || m.error?.message || '').trim().slice(0, 300)})`);
+    } else if (!(m.stdout || '').split(/\r?\n/).map(l => l.trim().split(/\s+/)[0]).includes(MODEL)) {
+      modelOk = false; console.log(`model: NOT LISTED by \`agy models\` (${MODEL})`);
+    }
+    if (!modelOk) process.exitCode = 1;
+  }
   const me = await gh('user');
   console.log('GitHub:', me.login);
   const repo = await gh(`repos/${REPO}`);
   console.log('Repo:', repo.full_name, '(push access:', !!repo.permissions?.push, ')');
   console.log('Handoff docs:', CONTEXT_DOCS.filter(d => fs.existsSync(path.join(HANDOFF, d))).join(', ') || 'none found at ' + HANDOFF);
-  console.log('Gemini says:', askGemini('Reply with exactly: Gemini reviewer ready.', 1).slice(0, 200));
+  if (modelOk) console.log('Gemini says:', askGemini('Reply with exactly: Gemini reviewer ready.', 1).slice(0, 200));
 }
 
 // Single-instance lock so runs never overlap. The lock is created atomically with its pid already in it
