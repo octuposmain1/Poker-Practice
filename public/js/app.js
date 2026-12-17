@@ -487,8 +487,10 @@ function applyDeep(job) {
     d.solve.deep = job.dropped || job.fail === 'skipped' ? 'skip' : 'fail'; d.solve.deepWhy = Ed ? 'your move is not on the exact tree' : job.fail;
     return deepShown(d, false);
   }
-  const was = { loss: d.loss, v: d.v, best: d.opts[d.best].label };
+  const was = { loss: d.loss, v: d.v, best: d.opts[d.best].label }, hadHs = !!d.hs;
   Object.assign(d, gradeOf(Ed, g, d.solve));
+  // reading an opponent's range when the exact solve brings "Your strategy": stay on that range
+  if (!hadHs && d.hs && GT.d === d && GT.tab === 'ranges' && RNG.sel === -1 && d.rng && d.rng.length) RNG.sel = d.rng[0].i;
   d.solve.deep = 'done';
   const changed = d.v !== was.v || d.opts[d.best].label !== was.best || Math.abs(d.loss - was.loss) >= 0.05;
   // an explanation written for the quick grade quotes its numbers: drop it (and stop one being written)
@@ -1054,7 +1056,7 @@ function renderGrade() {
 /* "Your strategy": the solver's whole-range strategy for you at this decision. Each square splits into its actions'
    shares (classes you never reach here are struck out); your hand is outlined; a square lists its combos by suit. */
 const HSCOL = k => k === 'fold' ? '#5b6678' : k === 'check' || k === 'call' ? '#4a78b5' : null;
-const BETCOL = ['#f2b45b', '#e0703a', '#b03a52', '#7a1f3d'];
+const BETCOL = ['#f7d488', '#f2b45b', '#e8893f', '#d45d3a', '#b03a52', '#7a1f3d', '#4d1430']; // light to dark: smallest bet to all-in (5 sizes, all-in and a custom size)
 function heroHTML(d) {
   const S0 = d.hs, k = S0.k, cols = [];
   let nb = 0; for (let a = 0; a < k; a++) cols.push(HSCOL(S0.kinds[a]) || BETCOL[Math.min(BETCOL.length - 1, nb++)]);
@@ -1082,7 +1084,7 @@ function heroHTML(d) {
       const mixTxt = (j0, get) => S0.labels.map((l, a) => [l, get(a)]).filter(x => x[1] >= 0.01).sort((p, q) => q[1] - p[1]).map(x => `${Math.round(x[1] * 100)}% ${esc(x[0])}`).join(' · ');
       sel = `<b>${PT.className(c)}</b>: ${mixTxt(0, a => S0.g[a * 169 + c])}`;
       const ct = x => PT.RANKS[x >> 2] + SUITCH[x & 3], rows = [];
-      for (let i = 0; i < S0.ids.length; i++) { const id = S0.ids[i]; if (PT.CCL[id] !== c) continue; rows.push(`<span class="cb"><b class="s${PT.CA[id] & 3}">${ct(PT.CA[id])}</b><b class="s${PT.CB[id] & 3}">${ct(PT.CB[id])}</b> ${mixTxt(0, a => S0.cs[i * k + a])}</span>`); }
+      for (let i = 0; i < S0.ids.length; i++) { const id = S0.ids[i]; if (PT.CCL[id] !== c) continue; rows.push(`<span class="cb cbw"><b class="s${PT.CA[id] & 3}">${ct(PT.CA[id])}</b><b class="s${PT.CB[id] & 3}">${ct(PT.CB[id])}</b> ${mixTxt(0, a => S0.cs[i * k + a])}</span>`); }
       if (rows.length) sel += `<span class="combos">${rows.join('')}</span>`;
     }
   }
