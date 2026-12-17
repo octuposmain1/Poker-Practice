@@ -78,12 +78,17 @@ let day;
   ok(DY.packFor(p, K, other) === null && DY.packFor(null, K, day.spots[0]) === null && DY.packFor(p, DY.addDays(K, 1), day.spots[0]) === null, '3b a pack is never used for another spot or day');
   const bad = JSON.parse(JSON.stringify(p)); bad.spots[2].E.res.base.pop();
   ok(!DY.packOk(bad, K), '3b a damaged pack is refused');
-  let allOk = true, nP = 0;
+  let allOk = true, nP = 0, mixOk = true, actFree = true;
   for (const f of fs.readdirSync(path.join(D, 'daily')).filter(f => f.endsWith('.json'))) {
     const k = f.slice(0, 10), q = JSON.parse(fs.readFileSync(path.join(D, 'daily', f), 'utf8')), dd = DY.generate(k); nP++;
     if (!DY.packOk(q, k) || q.iters !== DY.BUDGET.maxIter || !dd.spots.every(sp => q.spots[sp.i].id === DY.spotId(sp))) { allOk = false; console.log('  bad pack', f); }
+    const st = dd.spots.map(s => PT.SIT.find(x => x.id === s.sit).street);
+    if (J(st) !== J([0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3]) || dd.spots.filter(s => s.fmt === 'mtt').length !== 4) { mixOk = false; console.log('  bad mix', k); }
+    if (q.spots.some(x => x.E.res.act)) actFree = false;
   }
   ok(allOk, `3b every shipped pack is whole and solved for its day's spots (${nP} packs)`);
+  ok(mixOk, '3b every packed day keeps the 6/4/3/2 street mix and 4 tournament spots');
+  ok(actFree, '3b Daily Cup opponents are all regulars: GTO is the only grade (no exploit line to trap a player)');
   const dir = fs.readdirSync(path.join(D, 'daily')).filter(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
   ok(dir[0] === DY.EPOCH + '.json' && dir.length >= 60, `3b packs from the first cup on (${dir.length} days, to ${dir[dir.length - 1]})`);
 }
@@ -95,6 +100,9 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(DY.answer(L, K, 0, dec('best'), K, now).p[0][0] === 0, '4 an answer is recorded');
   DY.answer(L, K, 0, dec('blunder', 9), K, now + 1);
   ok(L.days[K].p[0][0] === 0, '4 the first answer to a spot counts');
+  ok(DY.answer(L, K, 1.5, dec('best'), K, now) === null && L.days[K].p.length === 15, '4 a non-integer spot is refused');
+  const L0 = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(L0, K, i, dec('best'), K, 0);
+  ok(L0.days[K].done > 0, '4 a day finished at time 0 still counts as finished');
   ok(DY.answer(L, K, 15, dec('best'), K, now) === null && DY.answer(L, 'nope', 0, dec('best'), K, now) === null && DY.answer(L, K, 1, { v: 'x' }, K, now) === null, '4 bad spot, day or verdict refused');
   ok(DY.nextSpot(L.days[K]) === 1 && DY.nextSpot(undefined) === 0, '4 nextSpot is the first unanswered');
   for (let i = 1; i < 15; i++) DY.answer(L, K, i, dec(i < 10 ? 'best' : 'inacc', 0.1), K, now + i);
@@ -120,7 +128,9 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   const m = DY.month(L, '2026-12');
   ok(m.days === 5 && m.pts === 4 * 45 + 15 && m.crowns === 4 && m.cup === null && m.next[0] === 'bronze', '5 a month sums its counted days');
   const L9 = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(L9, '2026-12-20', i, dec('best'), '2026-12-20', 1e12);
-  ok(DY.streaks(L9, '2026-12-19').cur === 0 && DY.streaks(L9, '2026-12-19').best === 0, '5 a counted day ahead of today (another time zone) is ignored');
+  const T9 = DY.trophies(L9, '2026-12-19');
+  ok(DY.streaks(L9, '2026-12-19').cur === 0 && DY.streaks(L9, '2026-12-19').best === 0 && T9.crowns === 0 && T9.days === 0 && T9.now.pts === 0 && !T9.best, '5 a counted day ahead of today (another time zone) is ignored everywhere');
+  ok(DY.trophies(L9, '2026-12-20').crowns === 1, '5 and counts once its day comes');
   ok(DY.cupOf(250) === 'bronze' && DY.cupOf(500) === 'silver' && DY.cupOf(800) === 'gold' && DY.cupOf(249) === null, '5 Monthly Cup thresholds');
   const T = DY.trophies(L, '2026-12-22');
   ok(T.crowns === 4 && T.days === 5 && T.best.pts === 45 && T.now.ym === '2026-12' && T.months.length === 1, '5 the Trophy Case');
@@ -173,8 +183,17 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(/pdt-daily/.test(app) && /daily: DLY\.L \}\)/.test(views) && /PT\.DAILY\.merge\(DLY\.L, dlyIn\)/.test(views), '8 ledger stored and in backups');
   ok(!/PT\.evaluate\(/.test(app + views), '8 page scripts never call PT.evaluate directly');
   ok(/\n\s+loss: \+decs\.loss\.toFixed\(3\), star: false, note: '',/.test(app), '8 saved hands keep loss, star and note');
-  ok(/replay: !!\(e && e\.p\[nx\]\)/.test(app) && /if \(play\.replay\) return;/.test(app), '8 an answered spot opens again as practice and its first answer stands');
+  ok(/replay: !!\(e && e\.p\[nx\]\)/.test(app) && /if \(play\.replay\) \{ H\.saved = true; return; \}/.test(app), '8 an answered spot opens again as practice and its first answer stands');
   ok(/net: G\.over && play\.kind !== 'daily'/.test(app), '8 a Daily Cup hand stores no chip result');
+  ok(/if \(play\.replay\) \{ H\.saved = true; return; \}[^\n]*\n\s*finishHand\(\);/.test(app), '8 a replayed spot is not saved to history again');
+  ok(/if \(t === 'daily' && !o\.keepDay\) DV\.key = null;/.test(app) && /keepDay: true/.test(views), "8 the tab opens on today's cup; a link keeps its day");
+  // gemini-review: generated packs are cut to one sample
+  const gr = fs.readFileSync(path.join(__dirname, '..', 'tools', 'gemini-review', 'gemini-review.mjs'), 'utf8');
+  const slim = new Function(gr.slice(gr.indexOf('const GENERATED'), gr.indexOf('\n}\n', gr.indexOf('function slimDiff')) + 3) + ';return slimDiff')();
+  const fd = f => `diff --git a/${f} b/${f}\n+x\n`, code = fd('public/js/daily.js');
+  ok(slim(code) === code && slim(code + fd('public/daily/2026-12-16.json')) === code + fd('public/daily/2026-12-16.json'), 'gemini-review slimDiff: 0 or 1 pack left as is');
+  const many = slim(fd('public/daily/2026-12-16.json') + code + fd('public/daily/2026-12-17.json') + fd('public/daily/2026-12-18.json'));
+  ok(many.startsWith(code) && (many.match(/diff --git/g) || []).length === 2 && /2 more generated files/.test(many), 'gemini-review slimDiff: code first, one sample pack, the rest listed');
   ok(/dailyPack\(pk\)\.then/.test(app) && /PT\.DAILY\.packFor\(p, pk, sp\)/.test(app), '8 a daily spot is graded from its pack when there is one');
   // backups: BK (extracted as t_sanity does) keeps a Daily Cup hand
   const grab = (src, re) => (src.match(re) || [''])[0], end = 'return { hand, run };\n})();', i0 = views.indexOf('const BK = (() => {'), i1 = views.indexOf(end);

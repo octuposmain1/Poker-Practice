@@ -209,6 +209,7 @@ function park() {
 function setTab(t, o = {}) {
   park();
   tab = t; markTabs();
+  if (t === 'daily' && !o.keepDay) DV.key = null; // the Daily Cup opens on today's card
   const sl = o.fresh || t === 'train' || t === 'daily' ? null : SLOTS[t]; // Train always opens on the ladder, the Daily Cup on today's card
   if (sl) return restore(sl);
   G = null; H = null; play = null;
@@ -1282,8 +1283,8 @@ function startDaily(k, i) {
 /* After the answer: save the hand (history, Blunder Queue) and the day's ledger */
 function dailyDone(d) {
   H.dailyDone = true;
+  if (play.replay) { H.saved = true; return; } // an answered spot played again: practice, not saved again; the first answer stands
   finishHand();
-  if (play.replay) return; // an answered spot played again: practice, the first answer stands
   const today = dailyToday(), k = play.key, was = !!(DLY.L.days[k] && DLY.L.days[k].done);
   const e = PT.DAILY.answer(DLY.L, k, play.i, { v: d.v, loss: d.loss, ch: d.opts[d.idx].label, best: d.opts[d.best].label }, today, Date.now());
   dlySave();

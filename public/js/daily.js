@@ -25,6 +25,8 @@ const POOL = {
 };
 const PLAN = ['pre', 'pre', 'pre', 'pre', 'short', 'short', 'flop', 'flop', 'flop', 'flop', 'turn', 'turn', 'turn', 'river', 'river'];
 const STAGES = ['chip', 'bubble', 'final'];
+/* A slot whose situation can't be dealt falls back to a dependable one of the same street */
+const FALLBACK = { pre: 'rfi', short: 'pushfold', flop: 'cbetIP', turn: 'turnBarrel', river: 'riverValue' };
 
 /* ---------- Dates ---------- */
 const KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -56,7 +58,7 @@ function slots(k) {
   while (mtt.size < 4) mtt.add(others[Math.floor(r() * others.length)]);
   return PLAN.map((g, i) => {
     const fmt = mtt.has(i) ? 'mtt' : 'cash';
-    return { i, sit: draw(g), fmt, stage: fmt === 'mtt' ? (g === 'short' ? pick(['chip', 'bubble']) : pick(STAGES)) : 'chip' };
+    return { i, g, sit: draw(g), fmt, stage: fmt === 'mtt' ? (g === 'short' ? pick(['chip', 'bubble']) : pick(STAGES)) : 'chip' };
   });
 }
 /* Play scripted and bot actions until the hero is to act (or the hand ends) */
@@ -74,7 +76,7 @@ function makeSpot(k, s) {
     PT.seed(hash32(`spot|${k}|${s.i}|${a}`));
     let G;
     try {
-      G = PT.setupSpot({ mode: 'pick', sit: s.sit, format: s.fmt, tableSize: s.fmt === 'mtt' ? 9 : 6, depth: 100, stage: s.stage, villainType: 'mix', ante: s.fmt === 'mtt', rake: null, heroPos: 'any' });
+      G = PT.setupSpot({ mode: 'pick', sit: s.sit, format: s.fmt, tableSize: s.fmt === 'mtt' ? 9 : 6, depth: 100, stage: s.stage, villainType: 'reg', ante: s.fmt === 'mtt', rake: null, heroPos: 'any' });
     } catch (e) { continue; }
     if (!G || G.meta.sit !== s.sit || !toHero(G)) continue;
     PT.dealHoles(G);
@@ -97,7 +99,7 @@ function generate(k) {
     for (const s of slots(k)) {
       let sp = makeSpot(k, s);
       // a situation that can't be dealt at this table falls back to an open-first-in spot of the same format
-      if (!sp) sp = makeSpot(k, Object.assign({}, s, { sit: s.fmt === 'mtt' ? 'pushfold' : 'rfi', stage: s.fmt === 'mtt' ? 'chip' : s.stage }));
+      if (!sp) sp = makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], stage: s.g === 'short' ? 'chip' : s.stage }));
       spots.push(sp);
     }
     return { v: 1, key: k, no: cupNo(k), spots };
@@ -136,12 +138,12 @@ function packFor(p, k, sp) {
 function empty() { return { v: 1, days: {} }; }
 /* The first answer to a spot counts; a finished day is locked. Returns the day entry. */
 function answer(L, k, i, d, today, now) {
-  if (!keyValid(k) || !(i >= 0 && i < N) || !d || !(d.v in VR)) return null;
+  if (!keyValid(k) || !Number.isInteger(i) || i < 0 || i >= N || !d || !(d.v in VR)) return null;
   const e = L.days[k] || (L.days[k] = { t: now, on: k === today ? 1 : 0, done: 0, p: Array(N).fill(null) });
   if (e.done || e.p[i]) return e;
   if (k !== today) e.on = 0; // a cup counts only when every answer comes on its own day
   e.p[i] = [VR[d.v], Math.max(0, +(+d.loss || 0).toFixed(3)), String(d.ch || '').slice(0, 60), String(d.best || '').slice(0, 60)];
-  if (e.p.every(Boolean)) e.done = now;
+  if (e.p.every(Boolean)) e.done = now || 1;
   return e;
 }
 const nextSpot = e => e ? e.p.findIndex(x => !x) : 0;
@@ -162,17 +164,17 @@ function streaks(L, today) {
   return { cur, best };
 }
 function cupOf(pts) { for (const [c, min] of CUPS) if (pts >= min) return c; return null; }
-function month(L, ym) {
+function month(L, ym, today) {
   let pts = 0, days = 0, crowns = 0;
-  for (const k of Object.keys(L.days)) if (k.slice(0, 7) === ym && counts(L.days[k])) { const r = result(L.days[k]); pts += r.pts; days++; if (r.crown) crowns++; }
+  for (const k of Object.keys(L.days)) if (k.slice(0, 7) === ym && (!today || k <= today) && counts(L.days[k])) { const r = result(L.days[k]); pts += r.pts; days++; if (r.crown) crowns++; }
   return { ym, pts, days, crowns, cup: cupOf(pts), next: CUPS.slice().reverse().find(([, min]) => pts < min) || null };
 }
 function trophies(L, today) {
-  const ks = Object.keys(L.days).filter(k => counts(L.days[k]));
+  const ks = Object.keys(L.days).filter(k => k <= today && counts(L.days[k])); // a day ahead of today (another time zone) counts once it comes
   const rs = ks.map(k => Object.assign({ k }, result(L.days[k])));
-  const months = [...new Set(ks.map(k => k.slice(0, 7)))].sort().reverse().map(ym => month(L, ym));
+  const months = [...new Set(ks.map(k => k.slice(0, 7)))].sort().reverse().map(ym => month(L, ym, today));
   const best = rs.reduce((b, r) => !b || r.pts > b.pts || (r.pts === b.pts && r.loss < b.loss) ? r : b, null);
-  return { crowns: rs.filter(r => r.crown).length, days: rs.length, streak: streaks(L, today), months, best, now: month(L, today.slice(0, 7)) };
+  return { crowns: rs.filter(r => r.crown).length, days: rs.length, streak: streaks(L, today), months, best, now: month(L, today.slice(0, 7), today) };
 }
 
 /* ---------- Sharing ---------- */

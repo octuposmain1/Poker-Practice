@@ -1003,7 +1003,7 @@ const dayName = k => new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10
 function dailyGrid(r) {
   return `<div class="dgrid" role="img" aria-label="${r.grid.map((v, i) => `spot ${i + 1}: ${v < 0 ? 'not played' : VLABEL[Object.keys(VRANK)[v]]}`).join(', ')}">${r.grid.map(v => `<i class="dg v${v}"></i>`).join('')}</div>`;
 }
-function dailyLink(k) { return location.origin + location.pathname + '#daily=' + k; }
+function dailyLink(k) { return location.href.split('#')[0] + '#daily=' + k; }
 async function shareDaily(k) {
   const e = DLY.L.days[k], txt = PT.DAILY.shareText(e, k, dailyLink(k));
   if (!txt) return;
@@ -1110,7 +1110,7 @@ function openDailyLink() {
   if (!l) return false;
   history.replaceState(null, '', location.pathname + location.search);
   DV.key = dailyOpen(l.key) ? l.key : null;
-  setTab('daily', { fresh: true });
+  setTab('daily', { fresh: true, keepDay: true });
   if (l.s != null && DV.key) startDaily(DV.key, l.s);
   return true;
 }

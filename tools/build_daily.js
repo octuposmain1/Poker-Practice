@@ -1,6 +1,6 @@
 /* Daily Cup grade packs (W2.1, ADR-014): solve every spot of each day once, with the spot's fixed seed and the
    iteration-only budget, and write public/daily/YYYY-MM-DD.json, so every device shows the same grades.
-   node tools/build_daily.js [--from YYYY-MM-DD] [--days N]      (defaults: from the first cup, 62 days)
+   node tools/build_daily.js [--from YYYY-MM-DD] [--days N]      (defaults: from the first cup, 92 days)
    A day already packed for the same spots is kept as it is. */
 'use strict';
 const path = require('path'), fs = require('fs');
@@ -9,7 +9,7 @@ const D = path.join(__dirname, '..', 'public'), OUT = path.join(D, 'daily');
 const PT = globalThis.PT; PT.initStrategy();
 const DY = PT.DAILY;
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-const from = arg('--from', DY.EPOCH), days = Math.max(1, Math.min(400, +arg('--days', 62) || 62));
+const from = arg('--from', DY.EPOCH), days = Math.max(1, Math.min(400, +arg('--days', 92) || 92));
 if (!DY.keyValid(from)) { console.error('bad --from date'); process.exit(2); }
 fs.mkdirSync(OUT, { recursive: true });
 let made = 0, kept = 0, bytes = 0;
