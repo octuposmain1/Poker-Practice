@@ -964,9 +964,12 @@ async function importBackup(file) {
 const lessonFor = sit => { if (!sit) return null; for (const T of PT.LADDER.TIERS) { const i = T.les.findIndex(x => x.sits.includes(sit)); if (i >= 0) return PT.LADDER.lid(T.t, i + 1); } return null; };
 function bossBanner(run, items) {
   const r = PT.LADDER.bossEval(run, items.map(x => x.d)); if (!r) return '';
+  // a run judged by the old rule (bb lost per decision; its record has no accuracy) keeps the verdict it got then
+  const old = LAD.L.boss[r.t] && LAD.L.boss[r.t].runs[run.id];
+  if (old && old.length === 6) { r.pass = old[0] === 1; r.why = r.pass ? '' : r.why || `It was judged by the earlier rule: ${old[1].toFixed(2)}bb lost per decision.`; if (r.pass) r.oldTxt = `Passed under the earlier rule, at ${old[1].toFixed(2)}bb lost per decision.`; }
   const worst = items.filter(x => x.d.loss > 0.05).sort((a, b) => b.d.loss - a.d.loss).slice(0, 3);
   let h = `<div class="bossban ${r.pass ? 'pass' : 'fail'}"><h2>${r.pass ? `Boss Run ${r.t} passed` : `Boss Run ${r.t} not passed yet`}</h2>`;
-  h += `<p>${r.pass ? `Your accuracy was ${r.acc.toFixed(1)} over ${r.nDec} decisions (the bar is ${r.bar}) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
+  h += `<p>${r.pass && r.oldTxt ? esc(r.oldTxt) : r.pass ? `Your accuracy was ${r.acc.toFixed(1)} over ${r.nDec} decisions (the bar is ${r.bar}) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
   if (worst.length) h += `<p class="muted">Your costliest decisions:</p><div class="acts">${worst.map(x => `<button class="mini" data-bretry="${x.r.id}:${x.k}">Retry: ${STREET[x.d.st]}, ${esc(String(x.d.ch).toLowerCase())} (−${x.d.loss.toFixed(2)}bb)</button>`).join('')}</div>`;
   return h + `<div class="acts"><button class="btn" data-boss="${r.t}">${r.pass ? 'Play it again' : 'Try again'}</button><button class="btn ghost" data-goto="train">Back to Train</button></div></div>`;
 }
