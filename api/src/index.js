@@ -19,6 +19,7 @@ export const LIMITS = {
 export const META_KEYS = ['elo', 'ladder', 'daily'];
 const CHALLENGE_MS = 5 * 60 * 1000, SESSION_MS = 180 * 24 * 3600 * 1000;
 const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/, RET_RE = /^\/[A-Za-z0-9_./-]{0,200}$/, NONCE_RE = /^[A-Za-z0-9_-]{43}$/;
+const tombs = env => Math.max(1, Math.floor(+env.MAX_TOMBS) || 5000); // tombstones kept per account (MAX_TOMBS: tests)
 const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOCS) || LIMITS.docs));
 
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -188,7 +189,8 @@ async function googleCallback(req, env) {
   const q = new URL(req.url).searchParams, state = q.get('state') || '';
   if (!ID_RE.test(state)) fail(400, 'challenge');
   const c = await env.DB.prepare('DELETE FROM challenges WHERE id = ? RETURNING *').bind(state).first();
-  if (!c || (c.kind !== 'google' && c.kind !== 'glink') || c.exp < Date.now()) fail(400, 'challenge');
+  if (!c || (c.kind !== 'google' && c.kind !== 'glink')) fail(400, 'challenge');
+  if (c.exp < Date.now()) return back(c, 'acct-err=challenge'); // too long on Google's screens: back to the page
   if (!q.get('code')) return back(c, 'acct-err=cancelled');
   // GOOGLE_TOKEN_URL is for tests only
   let tj = null;
@@ -252,6 +254,10 @@ async function grant(req, env) {
 /* ---------- sync ---------- */
 async function pull(req, env, u) {
   const q = new URL(req.url).searchParams, after = Math.max(0, Math.floor(+q.get('after') || 0));
+  // a device that last pulled before tombstones it never saw were pruned starts again from 0 (live docs only)
+  const c = after ? await env.DB.prepare('SELECT pruned FROM counters WHERE user = ?').bind(u.user).first() : null;
+  if (c && after < c.pruned) fail(410, 'resync');
+  // tombstones come from 0 too: a device signing in may hold its own copies of hands deleted elsewhere
   const rows = (await env.DB.prepare('SELECT id, typ, t, data, del, seq FROM docs WHERE user = ? AND seq > ? ORDER BY seq LIMIT ?').bind(u.user, after, LIMITS.pull + 1).all()).results;
   const more = rows.length > LIMITS.pull; if (more) rows.length = LIMITS.pull;
   return { docs: rows.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: JSON.parse(r.data) }), next: rows.length ? rows[rows.length - 1].seq : after, more };
@@ -297,6 +303,13 @@ async function push(req, env, u) {
     .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
   await env.DB.batch(st);
+  if (dels.length) { // keep the newest TOMBSTONES deletes; older ones go, and devices that missed them resync
+    const old = await env.DB.prepare('SELECT seq FROM docs WHERE user = ? AND del = 1 ORDER BY seq DESC LIMIT 1 OFFSET ?').bind(u.user, tombs(env)).first();
+    if (old) await env.DB.batch([
+      env.DB.prepare('DELETE FROM docs WHERE user = ? AND del = 1 AND seq <= ?').bind(u.user, old.seq),
+      env.DB.prepare('UPDATE counters SET pruned = MAX(pruned, ?) WHERE user = ?').bind(old.seq, u.user),
+    ]);
+  }
   return { ok: true, n: rows.length };
 }
 async function metaGet(req, env, u) {

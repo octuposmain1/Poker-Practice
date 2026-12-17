@@ -33,6 +33,7 @@ function server(cap = 1e9) {
     if (p === '/api/docs' && o.method === 'GET') {
       const after = +u.searchParams.get('after'), rows = S.feed.filter(r => r.seq > after), last = new Map();
       for (const r of rows) last.set(r.id, r);
+      if (S.pruned && after && after < S.pruned) return res(410, { error: 'resync' });
       const page = [...last.values()].sort((a, b) => a.seq - b.seq).slice(0, 3); // tiny pages: pagination is exercised
       const more = [...last.values()].length > 3;
       return res(200, { docs: page.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: r.data }), next: page.length ? page[page.length - 1].seq : after, more });
@@ -325,6 +326,52 @@ function dev(S, docs, ls = mem()) {
     c2.S.getDoc = id => docs.get(id) || null;
     await k2.run();
     ok(S.docs.has('a') && c2.status().pending === 0, '23 a reload with a waiting queue sends it on its own');
+  }
+  /* 24 signing in to another account than the one this device's data belongs to: set aside, never uploaded */
+  {
+    const S = server(), ls = mem(), k2 = clock(), ss2 = mem();
+    ls.setItem('pdt-owner', JSON.stringify('u0')); ss2.setItem('pdt-gnonce', 'n'.repeat(43));
+    const c3 = C.make({ fetch: S.fetch, ls, ss: ss2, base: 'https://api.test', setTimeout: k2.set, clearTimeout: k2.clear });
+    let sw3 = null; c3.S.onswitch = (from, to) => { sw3 = [from, to.id]; };
+    await c3.fromHash('#acct=abcdef'); // signs in as u2
+    ok(sw3 && sw3[0] === 'u0' && sw3[1] === 'u2' && !c3.needsUp() && JSON.parse(ls.getItem('pdt-owner')) === 'u2', '24 another account: the page is told to set the data aside, and nothing is offered for upload');
+    await c3.signOut(); ss2.setItem('pdt-gnonce', 'n'.repeat(43)); sw3 = null;
+    await c3.fromHash('#acct=abcdef');
+    ok(!sw3 && c3.needsUp(), '24 the same account again: nothing set aside, its own history is offered');
+  }
+  /* 25 state after an account change: no stale error, no inherited backoff */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a' }]]), { c } = dev(S, docs);
+    S.off = true; c.queue('a', 'set'); await c.flush(); await c.flush();
+    ok(c.S.wait === 4000, '25 backoff built up');
+    S.off = false; await c.signOut();
+    ok(c.S.wait === 0 && !c.status().error, '25 signing out clears the backoff and the error');
+  }
+  /* 26 a delete for a doc the full account had no room for still goes in the same pass */
+  {
+    const S = server(0), docs = new Map([['a', { id: 'a' }]]), { c } = dev(S, docs);
+    c.queue('a', 'set');
+    S.hook = async () => { docs.delete('a'); c.queue('a', 'del'); };
+    await c.flush();
+    ok(c.status().pending === 0, '26 the delete was not held back with the refused save');
+  }
+  /* 27 batches stay under the request size limit */
+  {
+    const S = server(), big = 'x'.repeat(30000), docs = new Map(Array.from({ length: 50 }, (_, i) => ['b' + i, { id: 'b' + i, big }])), { c } = dev(S, docs);
+    for (const id of docs.keys()) c.queue(id, 'set');
+    await c.flush();
+    const sizes = S.log.filter(l => l.startsWith('POST /api/docs')).map(l => l.split(',').length);
+    ok(sizes.length >= 2 && Math.max(...sizes) <= 27 && S.docs.size === 50, `27 50 docs of 30 KB go in batches under 800 KB (${sizes.join(' + ')})`);
+  }
+  /* 28 pruned tombstones: a device that missed them starts over */
+  {
+    const S = server(), { c } = dev(S, new Map());
+    S.feed.push({ seq: ++S.seq, id: 'a', del: 0, data: { id: 'a' } }, { seq: ++S.seq, id: 'b', del: 0, data: { id: 'b' } });
+    (await c.pull()).commit();
+    S.feed.push({ seq: ++S.seq, id: 'x', del: 1 }, { seq: ++S.seq, id: 'c', del: 0, data: { id: 'c' } });
+    S.pruned = 3;
+    const r = await c.pull();
+    ok(r.docs.map(d => d.id).sort().join() === 'a,b,c' && r.dels.join() === 'x', '28 after a resync: everything the account still has, from the start');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);

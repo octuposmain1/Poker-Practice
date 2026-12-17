@@ -1460,6 +1460,7 @@ const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /* Merge one ledger with the account's copy (cur: already read) and write it back. A failure is retried in half a
    minute and reported; a ledger that changed meanwhile is merged and sent again. */
 async function metaSync(k, cur) {
+  clearTimeout(CLM.t[k]); // this sync covers what a waiting one would send
   const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before), uid = CLD.user && CLD.user.id;
   let v;
   try { v = await CLD.syncMeta(k, before, L.merge, sameJ, cur); }
@@ -1513,7 +1514,8 @@ async function cloudPass() {
       if (!same()) return null;
     }
     r.commit(); // stored: the next pull starts after these
-    if (up) {
+    if (r.more) CLM.again = true; // more than one pull holds: another pass follows
+    if (up && !r.more) { // only once everything the account has was seen
       const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
       CLD.queueAll(mine.map(x => x.id));
       CLD.upDone(uid);
@@ -1536,6 +1538,18 @@ async function cloudPass() {
 }
 /* Signed in on this device: pull first, then everything kept here that the account lacks goes up */
 CLD.S.onauth = u => { if (typeof ACC !== 'undefined') ACC.info = null; if (u && HIST.ready) cloudSync(); };
+/* Signed in to another account than the one this device's history belongs to: that history and those ledgers are set
+   aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
+   the ledgers only ever grow and another player's Elo would stay in this account for good */
+function wipeLocal() {
+  HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]); storeHands(); storeRuns();
+  ELO.L = PT.ELO.sanitize(null); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate();
+  LAD.L = PT.LADDER.sanitize(null); store('pdt-ladder', LAD.L);
+  DLY.L = PT.DAILY.sanitize(null); store('pdt-daily', DLY.L);
+  for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]);
+  if (typeof refreshView === 'function') refreshView();
+}
+CLD.S.onswitch = () => { if (HIST.ready) wipeLocal(); else CLM.wipe = true; };
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });
@@ -1599,6 +1613,7 @@ async function loadLocal() {
     }
   } catch (e) { console.warn('History stays in this browser:', e); }
   clearTimeout(timer);
+  if (CLM.wipe) { CLM.wipe = false; wipeLocal(); } // signed in to another account while this loaded
   HIST.ready = true;
   for (const x of PENDING.values()) if (!PDEL.has(x.id)) dbSet(x);
   PENDING.clear();

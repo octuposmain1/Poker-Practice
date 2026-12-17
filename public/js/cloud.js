@@ -6,10 +6,11 @@
      on read and on a version conflict, so progress from two devices adds up and nothing is lost.
    Off until an API address is set: <meta name="pt-api" content="https://…"> or localStorage "pdt-api".
    Stored in localStorage: "pdt-acct" { token, user, after (last pulled seq), up (history not yet offered) } and
-   "pdt-outbox" { id: 'set'|'del' }. */
+   "pdt-outbox" { id: 'set'|'del' }, and "pdt-owner" (the account this device's history and ledgers belong to: signing in
+   to another account replaces them with that account's, through S.onswitch, and never uploads them there). */
 (function (root) {
 'use strict';
-const PT = root.PT;
+const PT = root.PT || (root.PT = {});
 const BATCH = 50, META = ['elo', 'ladder', 'daily'];
 
 const b64u = buf => { let s = ''; for (const c of new Uint8Array(buf)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -54,7 +55,7 @@ function make(env) {
   const GEN = new Map(), bump = id => GEN.set(id, (GEN.get(id) || 0) + 1);
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
-  const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
+  const S = { onswitch: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
   const auth = u => { if (S.onauth) try { S.onauth(u); } catch (e) { console.warn('onauth:', e); } };
   const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
   const saveOB = () => write('pdt-outbox', OB);
@@ -74,7 +75,7 @@ function make(env) {
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
-  function drop() { A = null; OB = bare({}); S.full = false; S.lastErr = null; S.metaErr = {}; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
+  function drop() { A = null; OB = bare({}); S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
     return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr || Object.values(S.metaErr)[0] || null, metaError: Object.values(S.metaErr)[0] || null };
@@ -83,31 +84,36 @@ function make(env) {
      be offered to the account (cleared by upDone once that pass has pulled and queued) */
   function start(tok, user, prev = A) {
     if (!prev || !prev.user || prev.user.id !== user.id) { OB = bare({}); saveOB(); }
-    A = { token: tok, user, after: 0, up: true }; S.full = false; S.lastErr = null; S.metaErr = {};
-    saveA(); auth(user); changed();
+    const owner = read('pdt-owner', null), other = !!owner && owner !== user.id;
+    A = { token: tok, user, after: 0, up: !other }; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0;
+    write('pdt-owner', user.id); saveA();
+    if (other && S.onswitch) try { S.onswitch(owner, user); } catch (e) { console.warn('onswitch:', e); } // another account's data: set aside, never uploaded
+    auth(user); changed();
     return user;
   }
+  const noCred = c => { if (!c) throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }); return c; }; // a prompt closed without a passkey
   const needsUp = () => !!(A && A.up);
   function upDone(uid) { if (A && A.user.id === uid && A.up) { A.up = false; saveA(); } }
   async function signUp(name) {
     const o = await api('POST', '/api/auth/register/options', { name }, false);
-    const c = await env.credentials.create({ publicKey: createOpts(o.options) });
+    const c = noCred(await env.credentials.create({ publicKey: createOpts(o.options) }));
     const r = await api('POST', '/api/auth/register/verify', { cid: o.cid, response: credJSON(c) }, false);
     return start(r.token, r.user);
   }
   async function signIn() {
     const o = await api('POST', '/api/auth/login/options', {}, false);
-    const c = await env.credentials.get({ publicKey: getOpts(o.options), mediation: 'optional' });
+    const c = noCred(await env.credentials.get({ publicKey: getOpts(o.options), mediation: 'optional' }));
     const r = await api('POST', '/api/auth/login/verify', { cid: o.cid, response: credJSON(c) }, false);
     return start(r.token, r.user);
   }
   async function addPasskey() {
     const o = await api('POST', '/api/auth/passkey/options', {});
-    const c = await env.credentials.create({ publicKey: createOpts(o.options) });
+    const c = noCred(await env.credentials.create({ publicKey: createOpts(o.options) }));
     return api('POST', '/api/auth/passkey/verify', { cid: o.cid, response: credJSON(c) });
   }
   /* Signing out keeps this device's history and drops what was still waiting to go up */
   async function signOut() {
+    if (A && Object.keys(OB).length) await flush().catch(() => {}); // what waits here goes up first, if it can
     try { if (A) await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
     if (A) drop();
   }
@@ -121,7 +127,7 @@ function make(env) {
     const ret = env.loc && /^\/[A-Za-z0-9_./-]{0,200}$/.test(env.loc.pathname) ? env.loc.pathname : '/';
     const nonce = b64u(env.crypto.getRandomValues(new Uint8Array(32)));
     const nh = b64u(await env.crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce)));
-    env.ss.setItem('pdt-gnonce', nonce);
+    try { env.ss.setItem('pdt-gnonce', nonce); } catch (e) { throw new ApiError(0, 'nonce'); } // no tab storage: the grant could not be redeemed
     return (await api('POST', '/api/auth/google/start', { nh, ret }, !!link)).url;
   }
   /* The hash Google's round trip left: { kind: 'in'|'linked'|'error', user?, code? } or null when there is none */
@@ -152,9 +158,27 @@ function make(env) {
      A call while a pass is running gets that pass (it sends whatever is queued by the time it ends). */
   function flush() {
     if (!A) return Promise.resolve();
-    if (S.fp) return S.fp;
-    S.fp = (async () => { await null; try { await flushRun(); } finally { S.fp = null; } })(); // S.fp is set before the pass starts
+    if (S.fp) return S.fpA === A ? S.fp : S.fp.then(flush); // another account's pass: this one follows it
+    const me = A;
+    S.fpA = me;
+    S.fp = (async () => {
+      await null; // S.fp is set before the pass starts
+      try { await flushRun(); } finally {
+        S.fp = null; S.fpA = null;
+        if (A && A !== me && Object.keys(OB).length) kick(0); // the account changed meanwhile: its queue goes next
+      }
+    })();
     return S.fp;
+  }
+  /* A batch stays under the API's 1 MB request limit: ids up to about 800 KB of docs (at least one) */
+  function cap(ids) {
+    let n = 0, i = 0;
+    for (; i < ids.length; i++) {
+      const d = OB[ids[i]] === 'del' || !S.getDoc ? null : S.getDoc(ids[i]);
+      n += d ? new TextEncoder().encode(JSON.stringify(d)).length + 40 : 40;
+      if (n > 800000 && i > 0) break;
+    }
+    return ids.slice(0, i);
   }
   async function flushRun() {
     if (!A || S.busy) return;
@@ -165,8 +189,8 @@ function make(env) {
     try {
       for (;;) {
         if (A !== me) break; // signed out or into another account: this pass is over
-        const all = Object.keys(OB).filter(id => !skip.has(id)), dels = all.filter(id => OB[id] === 'del');
-        const ids = (dels.length ? dels : all).slice(0, BATCH);
+        const all = Object.keys(OB).filter(id => OB[id] === 'del' || !skip.has(id)), dels = all.filter(id => OB[id] === 'del');
+        const ids = cap((dels.length ? dels : all).slice(0, BATCH));
         if (!ids.length) break;
         const ops = [], sent = new Map(), done = new Set(); // done: ids the account took (or that need nothing sent)
         for (const id of ids) {
@@ -208,7 +232,7 @@ function make(env) {
         saveOB(); changed();
       }
     } catch (e) {
-      if (e.code !== 'switched') S.lastErr = e.code || 'error';
+      if (A === me && e.code !== 'switched') S.lastErr = e.code || 'error';
       if (A === me && e.status !== 401 && e.code !== 'switched') { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
     } finally { S.busy = false; changed(); }
   }
@@ -217,14 +241,16 @@ function make(env) {
   async function pull() {
     if (!A) return null;
     const me = A, last = new Map(); // id → its latest change across all pages
-    let after = A.after || 0, drop = false;
+    let after = A.after || 0, drop = false, more = false;
     try {
       for (let i = 0; i < 400; i++) {
-        const r = await api('GET', '/api/docs?after=' + after);
+        let r;
+        try { r = await api('GET', '/api/docs?after=' + after); }
+        catch (e) { if (e.code !== 'resync' || !after) throw e; after = 0; last.clear(); continue; } // missed deletes were pruned: start over
         if (A !== me) return null; // signed out or into another account meanwhile
         for (const d of r.docs) { last.delete(d.id); last.set(d.id, d); }
-        after = r.next;
-        if (!r.more) break;
+        after = r.next; more = !!r.more;
+        if (!more) break;
       }
     } catch (e) { if (A === me) { S.lastErr = e.code || 'error'; changed(); } throw e; }
     const docs = [], dels = [];
@@ -237,7 +263,8 @@ function make(env) {
     }
     if (drop) saveOB();
     // commit(): the page has stored these; only then does the cursor move past them
-    return { docs, dels, commit: () => { if (A === me) { A.after = after; saveA(); } } };
+    // more: the account has changes past this pull's page limit; pull again
+    return { docs, dels, more, commit: () => { if (A === me) { A.after = after; saveA(); } } };
   }
 
   /* ---------- ledgers ---------- */

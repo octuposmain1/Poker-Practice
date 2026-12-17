@@ -39,7 +39,7 @@ const gsrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c)
   const body = code === 'bad' || !ok2 ? { error: 'invalid_grant' } : { id_token: jwt({ iss: 'https://accounts.google.com', aud: code === 'aud' ? 'other' : GCID, sub: 'g-' + code, given_name: 'Gina', exp: Date.now() / 1000 + 600 }) };
   r.writeHead(body.error ? 400 : 200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(body)); }); }).listen(GPORT);
 process.on('exit', () => gsrv.close());
-const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: true });
+const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', 'MAX_TOMBS:3', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: true });
 procs.push(wd); let wlog = ''; wd.stdout.on('data', d => wlog += d); wd.stderr.on('data', d => wlog += d);
 if (!await waitUrl(BASE + '/api/health')) { console.log(wlog); console.log('FAIL the local Worker did not start'); process.exit(1); }
 
@@ -178,6 +178,15 @@ async function rawToken(user) {
   const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9 } }, { id: 'c998', data: { id: 'c998' } }] }, C);
   ok(mix.s === 413 && JSON.stringify(mix.j.live) === '["c3"]' && mix.j.room === 0, '2 a refused batch names its edits (live) and the room left');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c2', del: 1 }, { id: 'c999', data: { id: 'c999' } }] }, C)).s === 200, '2 and a delete makes room in the same batch');
+  // past MAX_TOMBS (3 here) the oldest go, and a device that missed them starts over
+  const D = await rawToken('uD');
+  await call('POST', '/api/docs', { ops: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(id => ({ id, data: { id } })) }, D);
+  const seen = (await call('GET', '/api/docs?after=0', undefined, D)).j.next;
+  for (const id of ['d1', 'd2', 'd3', 'd4']) await call('POST', '/api/docs', { ops: [{ id, del: 1 }] }, D);
+  const fresh = (await call('GET', '/api/docs?after=0', undefined, D)).j;
+  ok(fresh.docs.filter(d => !d.del).length === 2 && fresh.docs.filter(d => d.del).length === 3, '2 only the newest 3 tombstones are kept');
+  const old = await call('GET', '/api/docs?after=' + seen, undefined, D);
+  ok(old.s === 410 && old.j.error === 'resync', '2 tombstones past the cap are pruned; a device behind them is told to resync');
   ok((await call('POST', '/api/auth/logout', {}, C)).s === 200 && (await call('GET', '/api/me', undefined, C)).s === 401, '2 sign-out ends the token on the server');
   // delete the account
   ok((await call('DELETE', '/api/me', undefined, A)).s === 200, '2 delete the account');
@@ -317,6 +326,10 @@ if (only !== 'http') {
     await A.p.goto(gcb.headers.get('location'));
     await A.p.waitForFunction(() => CLD.signedIn, null, { timeout: 10000 }).catch(() => {});
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Gina' && !/acct/.test(location.hash)), '3 back from Google: signed in, hash cleared');
+    await A.p.waitForFunction(() => !CLM.busy && CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 15000 }).catch(() => {});
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre2') && !DLY.L.days['2026-12-16']), '3 another account on this device: the first account\'s hands and Daily Cups are set aside here');
+    const gme = await A.p.evaluate(async () => { const r = await CLD.metaAll(); return { me: await CLD.me(), daily: r.daily && r.daily.v }; });
+    ok(gme.me.docs === 0 && !(gme.daily && gme.daily.days && gme.daily.days['2026-12-16']), '3 and nothing of the first account reached the second one');
     await A.p.evaluate(() => CLD.signOut());
     // a grant link made by someone else signs nobody in (login CSRF)
     const evil = await google('mallory');
