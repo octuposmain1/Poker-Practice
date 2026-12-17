@@ -308,7 +308,7 @@ $('.picked').addEventListener('click', e => { const b = e.target.closest('[data-
 $('#tgHero').onclick = () => { PICK.target = 'hero'; renderDeck(); };
 $('#tgBoard').onclick = () => { PICK.target = 'board'; renderDeck(); };
 $('#pClear').onclick = () => { PICK.hero = []; PICK.board = []; PICK.target = 'hero'; renderDeck(); };
-$('#pCancel').onclick = () => closeSheet('#pickSheet');
+$('#pCancel').onclick = $('#pX').onclick = () => closeSheet('#pickSheet');
 $('#pGo').onclick = () => {
   for (const id of ['#pHeroTx', '#pBoardTx']) if ($(id).getAttribute('aria-invalid') === 'true') { $(id).focus(); return; } // fix the typed cards first
   PICK.sit = $('#pSit').value; PICK.pos = $('#pPos').value; PICK.stack = $('#pStack').value; PICK.ante = $('#pAnte').checked;
