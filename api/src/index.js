@@ -9,7 +9,7 @@ export const LIMITS = {
   // docs can be lowered with the MAX_DOCS variable (tests)
   body: 1 << 20,          // bytes per request
   doc: 48 * 1024,         // bytes per hand or run
-  batch: 50,              // docs per PUT
+  batch: 50,              // docs per POST /api/docs
   docs: 20000,            // live docs per account
   pull: 500,              // docs per pull page
   pullBytes: 4 << 20,     // and bytes per pull page (at least one doc)
@@ -329,11 +329,11 @@ async function push(req, env, u) {
   }
   const st = [userGone(env, u.user), env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
   // a save older than the account's copy (an offline edit sent late) leaves the newer one; a delete always lands and
-  // keeps the stamp of what it deleted, so only a copy at least that new (an undo, a re-import) brings it back
+  // keeps the stamp of what it deleted, so only a newer copy brings it back (a retried save of the deleted one does not)
   rows.forEach((r, i) => st.push(env.DB.prepare(
     `INSERT INTO docs (user, id, typ, t, data, del, seq, stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7, ?8)
      ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq, stamp = ${r.del ? 'docs.stamp' : 'excluded.stamp'}
-     ${r.del ? '' : 'WHERE docs.stamp IS NULL OR excluded.stamp >= docs.stamp'}`)
+     ${r.del ? '' : 'WHERE docs.stamp IS NULL OR excluded.stamp > docs.stamp OR (docs.del = 0 AND excluded.stamp = docs.stamp)'}`)
     .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1, r.del ? null : r.stamp)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
   if (adds.length) st.push(capOver(env, 'SELECT COUNT(*) FROM docs WHERE user = ? AND del = 0', u.user, maxDocs(env))); // another push took the room meanwhile

@@ -1272,6 +1272,7 @@ const CLD = PT.CLOUD.make({ fetch: (...a) => fetch(...a), ls: localStorage, base
 if (localStorage.getItem('pdt-wipe')) for (const k of ['pdt-history', 'pdt-runs', 'pdt-elo', 'pdt-ladder', 'pdt-daily']) try { localStorage.removeItem(k); } catch (e) { /* none */ }
 /* Sessions that were live when another account signed in here: they finish on this device and never go up */
 const FOREIGN = new Set(load('pdt-foreign', []));
+const isForeign = x => !!x && (FOREIGN.has(x.id) || (!!x.run && FOREIGN.has(x.run)));
 const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), col: null, where: 'browser', ready: false };
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
@@ -1287,13 +1288,14 @@ function eloSave() {
   paintTopRate();
   cloudMeta('elo');
 }
-function eloPut(rec) { if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
+function eloPut(rec) { if (isForeign(rec)) return; if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
 /* The Mastery Ladder ledger (ladder.js): lesson progress, boss results and the Blunder Queue. Like the Elo ledger it
    never comes from hand history, so deletes and the history cap never remove progress. */
 const LAD = { L: PT.LADDER.sanitize(load('pdt-ladder', null)) };
 const ladSave = () => { store('pdt-ladder', LAD.L); cloudMeta('ladder'); };
 /* A saved hand: lesson progress, a queue review's result, and new queue items (not from drills) */
 function ladHand(rec, ds) {
+  if (isForeign(rec)) return; // a session of the other account: its progress is not this account's
   const now = Date.now();
   if (rec.les && PT.LADDER.lessonPut(LAD.L, rec.les, rec, now)) { const L = PT.LADDER.lessonOf(rec.les); setTimeout(() => toast(`Lesson passed: ${L.name}.`), 400); }
   if (play.kind === 'drill' && play.review && ds.length) { play.result = PT.LADDER.qReview(LAD.L, play.review, PT.LADDER.passOf(ds[0].v), now); play.result.v = ds[0].v; }
@@ -1376,7 +1378,7 @@ const storePdel = () => store('pdt-pending-del', [...PDEL]);
 async function dbSet(x) {
   PDS.put(x);
   if (!HIST.ready) { PENDING.set(x.id, x); return; } // replayed through here once the lists are loaded
-  if (CLD.signedIn && !FOREIGN.has(x.id) && !(x.run && FOREIGN.has(x.run))) CLD.queue(x.id, 'set'); // a session of the other account stays here
+  if (CLD.signedIn && !isForeign(x)) CLD.queue(x.id, 'set'); // a session of the other account stays here
   if (!HIST.col) return;
   try { await HIST.col.doc(x.id).set(x); } catch (e) { console.warn('Could not save to account:', e); }
 }
@@ -1419,7 +1421,7 @@ async function flushDeletes(only) {
   }
 }
 function saveHand(rec) {
-  HIST.list.unshift(rec); if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX; storeHands(); dbSet(rec);
+  HIST.list.unshift(rec); trimHist(); storeHands(); dbSet(rec);
   // the 300-hand limit is localStorage's; IndexedDB keeps HIST_MAX
   if (HIST.ready && HIST.where === 'browser' && !idbOn() && HIST.list.length >= 250 && !HIST.warned) { HIST.warned = true; toast(`${HIST.list.length} hands saved in this browser, which keeps the newest 300. Export a backup from History to keep older ones.`); }
 }
@@ -1450,7 +1452,8 @@ function docAhead(x, y) {
   const hx = x.hands || 0, hy = y.hands || 0, lx = x.status === 'live', ly = y.status === 'live';
   if (hx !== hy) return hx > hy; // played further
   if (lx !== ly) return !lx;     // finished
-  return !!x.summary && (!y.summary || (x.ed || 0) > (y.ed || 0)); // same progress: a (newer) summary
+  if (!!x.summary !== !!y.summary) return !!x.summary; // same progress: a summary, then the newer edit (as the server)
+  return stampOf(x) > stampOf(y);
 }
 /* A pulled copy replaces this device's queued change only when it is ahead; never for a run being played here, or a
    doc this device no longer has (its delete is on the way) */
@@ -1548,7 +1551,7 @@ async function cloudPass() {
     r.commit(stored); // stored: the next pull starts after these
     if (r.more) CLM.again = true; // more than one pull holds: another pass follows
     if (up && !r.more) { // only once everything the account has was seen
-      const mine = HIST.list.concat(RUNS.list).filter(x => { if (FOREIGN.has(x.id)) return false; const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
+      const mine = HIST.list.concat(RUNS.list).filter(x => { if (isForeign(x)) return false; const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
       if (CLD.queueAll(mine.map(x => x.id)) >= 0) { CLD.upDone(uid); CLM.seen = null; } // else storage is full: the next pass tries again
     }
     const all = await CLD.metaAll();

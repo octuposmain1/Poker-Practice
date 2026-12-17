@@ -943,7 +943,7 @@ async function importBackup(file) {
     else same++;
   }
   HIST.list = [...hById.values()].sort((a, b) => b.t - a.t);
-  if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
+  trimHist();
   let rAdd = 0, rUpd = 0;
   const rById = new Map(RUNS.list.map(x => [x.id, x]));
   for (const x of runsIn) {
@@ -1111,7 +1111,7 @@ syncBar(); fillPick();
 PT.initStrategy();
 /* ---------- Account (Settings): passkeys and Google, ADR-015 ---------- */
 const ACC = { cfg: null, cfgP: null, sure: false, busy: false, info: null };
-const ACCERR = { storage: 'This browser could not clear the other account\'s history. Reload the page to try again.', dropped: 'A hand or session was too large for the account and stays on this device only.', network: 'Could not reach the account server. Check your connection and try again.', origin: 'This site is not allowed to use the account server.',
+const ACCERR = { busy: 'The account server is busy. It will retry.', storage: 'This browser could not clear the other account\'s history. Reload the page to try again.', dropped: 'A hand or session was too large for the account and stays on this device only.', network: 'Could not reach the account server. Check your connection and try again.', origin: 'This site is not allowed to use the account server.',
   name: 'Enter a name first.', passkey: 'The passkey could not be checked. Try again.', unknown_passkey: 'That passkey does not belong to an account here. Create an account instead.',
   passkey_exists: 'That passkey is already on an account.', too_many_passkeys: 'This account already has 10 passkeys.', cancelled: 'Google sign-in was cancelled.',
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',

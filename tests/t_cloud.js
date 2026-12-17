@@ -410,6 +410,23 @@ function dev(S, docs, ls = mem()) {
     ok(!c.signedIn && JSON.parse(ls.getItem('pdt-leftdel')).ids.join() === 'gone', '32 kept on sign-out');
     await c.fromHash('#acct=abcdef'); ok(c.user.id === 'u2' && c.queued('gone') && !ls.getItem('pdt-leftdel'), '32 queued again on the same account');
   }
+  /* 33 an expired session keeps its waiting deletes for the next sign-in */
+  {
+    const S = server(), ls = mem(), ss = mem(); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    ls.setItem('pdt-acct', JSON.stringify({ token: 'tok2', user: { id: 'u2', name: 'B' }, after: 0, ver: {} }));
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    c.queue('gone', 'del'); S.status401 = true; await c.flush(); S.status401 = false;
+    ok(!c.signedIn && JSON.parse(ls.getItem('pdt-leftdel')).ids.join() === 'gone', '33 a 401 keeps the waiting deletes');
+    await c.fromHash('#acct=abcdef'); ok(c.queued('gone'), '33 and they go with the next sign-in to that account');
+  }
+  /* 34 a ledger error clears, and the page hears it, once a retry succeeds */
+  {
+    const S = server(), { c } = dev(S, new Map()); let n = 0; c.S.onchange = () => n++;
+    S.off = true; await c.syncMeta('elo', { a: 1 }, (a, b) => a, null).catch(() => {}); S.off = false;
+    const bad = !!c.status().metaError; n = 0;
+    await c.syncMeta('elo', { a: 1 }, (a, b) => a, null);
+    ok(bad && !c.status().metaError && n > 0, '34 the error goes and the page repaints');
+  }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);
 })();

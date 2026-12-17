@@ -71,11 +71,14 @@ function make(env) {
     try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit' }); }
     catch (e) { throw new ApiError(0, 'network'); }
     let j = null; try { j = await r.json(); } catch (e) { /* empty */ }
-    if (r.status === 401 && sent && A && A.token === sent) drop();
+    if (r.status === 401 && sent && A && A.token === sent) drop(true);
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
-  function drop() { A = null; OB = bare({}); S.dropped = 0; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
+  /* expired: the session ended on its own (401), so deletes still waiting are kept for this account's next sign-in */
+  function drop(expired) {
+    if (expired && A) { const dels = Object.keys(OB).filter(id => OB[id] === 'del'); if (dels.length) write('pdt-leftdel', { uid: A.user.id, ids: dels.slice(0, 5000) }); }
+    A = null; OB = bare({}); S.dropped = 0; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
     return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, dropped: S.dropped, busy: S.busy, full: S.full, error: S.lastErr || Object.values(S.metaErr)[0] || null, metaError: Object.values(S.metaErr)[0] || null };
@@ -158,7 +161,7 @@ function make(env) {
     } catch (e) { return { kind: 'error', code: e.code || 'grant' }; }
   }
   /* The account is gone; this device's history stays, and belongs to whoever signs in next */
-  async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); drop(); } }
+  async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); ls.removeItem('pdt-leftdel'); drop(); } }
   const me = () => api('GET', '/api/me');
 
   /* ---------- hands and runs ---------- */
@@ -216,6 +219,8 @@ function make(env) {
           if (d) ops.push({ id, data: d }); else done.add(id); // gone from this device since: nothing to send
         }
         let list = ops, freed = false;
+        // what the account took (or that was dropped) leaves the queue, also when a later send fails
+        const drain = () => { if (A !== me) return; for (const id of done) { const [op, g] = sent.get(id); if (OB[id] === op && (GEN.get(id) || 0) === g) delete OB[id]; } saveOB(); }; // queued again while sending: send again
         for (let k = 0; list.length && k < 3; k++) {
           try { await send(list); for (const o of list) done.add(o.id); S.wait = 0; if (!skip.size) { S.full = false; S.lastErr = null; } break; }
           catch (e) {
@@ -234,7 +239,7 @@ function make(env) {
               try { await send([o]); done.add(o.id); }
               catch (e2) {
                 if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; skip.add(o.id); continue; }
-                if (e2.status !== 413 && e2.status !== 400) throw e2;
+                if (e2.status !== 413 && e2.status !== 400) { drain(); throw e2; }
                 done.add(o.id); S.dropped++; // refused as malformed or too large: dropped, and the page says so
                 if (skip.size) freed = true;
               }
@@ -244,8 +249,7 @@ function make(env) {
         }
         if (A !== me) break;
         if ((dels.length && S.full) || freed) { if (!freed) { S.full = false; S.lastErr = null; } skip.clear(); } // room was made
-        for (const id of done) { const [op, g] = sent.get(id); if (OB[id] === op && (GEN.get(id) || 0) === g) delete OB[id]; } // queued again while sending: send again
-        saveOB(); changed();
+        drain(); changed();
       }
     } catch (e) {
       if (A === me && e.code !== 'switched') S.lastErr = e.code || 'error';
@@ -301,6 +305,7 @@ function make(env) {
   /* Merge the server's copy into local (merge(local, remote) → merged), then write the result back unless it matches.
      cur: the copy from metaAll() when the caller already has it. A version conflict re-reads and merges again (five
      tries). Returns the merged ledger; throws when it could not be written (offline, refused, another account now). */
+  const ok = k => { if (S.metaErr[k]) { delete S.metaErr[k]; changed(); } };
   async function syncMeta(k, local, merge, same, cur) {
     if (!A || !META.includes(k)) return local;
     const me = A, gone = () => { if (A !== me) throw new ApiError(0, 'switched'); };
@@ -309,8 +314,8 @@ function make(env) {
       let mine = local;
       for (let i = 0; i < 5; i++) {
         mine = cur.v ? merge(mine, cur.v) : mine;
-        if (cur.v && same && same(mine, cur.v)) { delete S.metaErr[k]; return mine; }
-        try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); gone(); delete S.metaErr[k]; return mine; }
+        if (cur.v && same && same(mine, cur.v)) { ok(k); return mine; }
+        try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); gone(); ok(k); return mine; }
         catch (e) { gone(); if (e.status === 409 && e.body && e.body.cur) { cur = e.body.cur; continue; } throw e; }
       }
       throw new ApiError(409, 'conflict');

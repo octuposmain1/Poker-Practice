@@ -214,7 +214,9 @@ async function rawToken(user) {
   await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 15, note: 'old' } }] }, F);
   ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').del, '2 a stale save sent late does not bring a deleted doc back');
   await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 20, note: 'new' } }] }, F);
-  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').data.note === 'new', '2 the same copy saved again (an undo) does');
+  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').del, '2 nor does a retried save of the very copy that was deleted');
+  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 30, note: 'again' } }] }, F);
+  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').data.note === 'again', '2 a newer copy does');
   // runs in the app's order: more hands played wins over finished earlier (docAhead)
   await call('POST', '/api/docs', { ops: [{ id: 'r2', data: { id: 'r2', typ: 'run', t: 5, hands: 10, status: 'done' } }] }, F);
   await call('POST', '/api/docs', { ops: [{ id: 'r2', data: { id: 'r2', typ: 'run', t: 5, hands: 15, status: 'live' } }] }, F);

@@ -183,6 +183,8 @@ function make(env) {
   }
   /* Empty both stores, including records this tab never loaded (another account's history set aside, ADR-015) */
   async function clear() {
+    if (S.mode === 'opening') throw new Error('IndexedDB is still opening'); // the caller keeps its marker and tries again
+    await settle();
     queue.put.clear(); queue.del.clear(); S.known.hands.clear(); S.known.runs.clear();
     await settle();
     if (S.mode !== 'idb' || !S.db) return;
