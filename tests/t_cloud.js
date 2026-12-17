@@ -25,7 +25,7 @@ function server(cap = 1e9) {
     S.log.push(o.method + ' ' + p + (b && b.ops ? ' ' + b.ops.map(x => (x.del ? '-' : '+') + x.id).join(',') : ''));
     if (p === '/api/docs' && o.method === 'POST') {
       const adds = b.ops.filter(x => !x.del && !S.docs.has(x.id)).length, dels = b.ops.filter(x => x.del && S.docs.has(x.id)).length;
-      if (S.docs.size + adds - dels > S.cap) return res(413, { error: 'account_full' });
+      if (S.docs.size + adds - dels > S.cap) return res(413, { error: 'account_full', live: b.ops.filter(x => !x.del && S.docs.has(x.id)).map(x => x.id), room: Math.max(0, S.cap - S.docs.size + dels) });
       if (b.ops.some(x => x.data && x.data.bad)) return res(413, { error: 'doc_too_large' });
       for (const x of b.ops) { if (x.del) S.docs.delete(x.id); else S.docs.set(x.id, x.data); S.feed.push({ seq: ++S.seq, id: x.id, del: x.del ? 1 : 0, data: x.data }); }
       return res(200, { ok: true });
@@ -42,6 +42,7 @@ function server(cap = 1e9) {
       const k = p.split('/').pop(), cur = S.meta[k] || { v: null, ver: 0 };
       if (S.metaRace === 'always') return res(409, { error: 'conflict', cur: { v: { n: ['x' + S.seq++] }, ver: cur.ver + S.seq } });
       if (S.metaRace) { S.metaRace--; S.meta[k] = { v: { n: [...(cur.v ? cur.v.n : []), 'other'] }, ver: cur.ver + 1 }; return res(409, { error: 'conflict', cur: S.meta[k] }); }
+      if (S.metaFail === k) return res(500, { error: 'server' });
       if (b.ver !== cur.ver) return res(409, { error: 'conflict', cur });
       S.meta[k] = { v: b.v, ver: cur.ver + 1 }; return res(200, { ok: true, ver: cur.ver + 1 });
     }
@@ -81,7 +82,9 @@ function dev(S, docs, ls = mem()) {
     let st = c.status();
     ok(st.full && st.pending === 1 && S.docs.size === 2, '2 over the cap: filled to the cap, account full, the rest stays queued');
     const n = S.log.length; await c.flush();
-    ok(S.log.length === n, '2 while full, saves are not sent again');
+    ok(S.log.length === n + 1 && S.log[n] === 'POST /api/docs +c' && c.status().pending === 1, '2 while full, one try per pass: refused, still queued');
+    docs.set('b', { id: 'b', t: 5, note: 'edit' }); c.queue('b', 'set'); await c.flush();
+    ok(S.docs.get('b').note === 'edit' && c.status().pending === 1 && c.status().full, '2 while full, an edit of a doc the account holds still goes up');
     docs.delete('a'); c.queue('a', 'del'); // the player deletes a hand
     await c.flush();
     st = c.status();
@@ -252,6 +255,37 @@ function dev(S, docs, ls = mem()) {
     const r = await c.pull();
     ok(r.docs.some(d => d.id === 'k') && !r.dels.includes('k'), '16 a delete then a re-save across pages ends saved');
     ok(r.docs.some(d => d.id === 'q' && d.t === 9) && c.status().pending === 0, '16 the newer remote edit wins over the queued older one');
+  }
+  /* 17 a hand deleted here before its delete is sent (offline, or inside the upload wait) stays deleted, even when
+     the account answers with its live copy and the page would take a newer one */
+  {
+    const S = server(), docs = new Map([['h', { id: 'h', t: 1 }]]), { c } = dev(S, docs);
+    c.queue('h', 'set'); await c.flush();
+    docs.delete('h'); c.queue('h', 'del');
+    c.S.keepRemote = () => true;
+    const r = await c.pull();
+    ok(!r.docs.some(d => d.id === 'h') && c.status().pending === 1, '17 the pull does not bring it back; the delete stays queued');
+    await c.flush();
+    ok(!S.docs.has('h') && c.status().pending === 0, '17 the delete then lands');
+  }
+  /* 18 a flush asked for while one runs gets that one, which also sends what was queued meanwhile */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a' }], ['b', { id: 'b' }]]), { c } = dev(S, docs);
+    c.queue('a', 'set');
+    let p2;
+    S.hook = async () => { c.queue('b', 'set'); p2 = c.flush(); };
+    const p1 = c.flush(); await p1;
+    ok(p2 === p1 && S.docs.has('b') && c.status().pending === 0, '18 the second caller waits for the running pass, which sent both');
+  }
+  /* 19 ledger errors are kept per ledger, and cleared on sign-out */
+  {
+    const S = server(), { c } = dev(S, new Map()), merge = (a, b) => ({ n: [...new Set([...a.n, ...b.n])] });
+    S.metaFail = 'elo';
+    try { await c.syncMeta('elo', { n: ['a'] }, merge, null); } catch (e) { /* reported */ }
+    await c.syncMeta('ladder', { n: ['b'] }, merge, null);
+    ok(c.status().metaError === 'server' && c.status().pending === 0, '19 one ledger landing does not hide another one failing');
+    await c.signOut();
+    ok(!c.status().error && !c.status().metaError, '19 signing out clears it');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);

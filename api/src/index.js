@@ -190,9 +190,12 @@ async function googleCallback(req, env) {
   if (!c || (c.kind !== 'google' && c.kind !== 'glink') || c.exp < Date.now()) fail(400, 'challenge');
   if (!q.get('code')) return back(c, 'acct-err=cancelled');
   // GOOGLE_TOKEN_URL is for tests only
-  const r = await fetch(env.GOOGLE_TOKEN_URL || G_TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ code: q.get('code'), client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: cbUrl(req), grant_type: 'authorization_code', code_verifier: c.challenge }) });
-  const tj = r.ok ? await r.json() : null;
+  let tj = null;
+  try { // Google unreachable or answering garbage: back to the page with an error, never a bare error page here
+    const r = await fetch(env.GOOGLE_TOKEN_URL || G_TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code: q.get('code'), client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: cbUrl(req), grant_type: 'authorization_code', code_verifier: c.challenge }) });
+    tj = r.ok ? await r.json() : null;
+  } catch (e) { tj = null; }
   if (!tj || !tj.id_token) return back(c, 'acct-err=google');
   // straight from Google's token endpoint over TLS, so its signature need not be checked (OIDC Core 3.1.3.7)
   const b = jwtBody(tj.id_token), nowS = Date.now() / 1000;
@@ -277,10 +280,14 @@ async function push(req, env, u) {
     if (!rows.length) return { ok: true, n: 0 };
   }
   if (adds.length) {
-    const live = async list => list.length ? (await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0 AND id IN (${list.map(() => '?').join(',')})`).bind(u.user, ...list.map(r => r.id)).first()).n : 0;
+    const live = async list => list.length ? (await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND del = 0 AND id IN (${list.map(() => '?').join(',')})`).bind(u.user, ...list.map(r => r.id)).all()).results.map(r => r.id) : [];
     const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first()).n;
-    // edits of live docs take no room; deletes in the same batch make room
-    if (n + adds.length > maxDocs(env) && n + adds.length - await live(adds) - await live(dels) > maxDocs(env)) fail(413, 'account_full');
+    // edits of live docs take no room; deletes in the same batch make room. When full, say which of these are edits
+    // (live: always accepted) and how many new ones fit (room), so the page can send just those.
+    if (n + adds.length > maxDocs(env)) {
+      const la = await live(adds), ld = await live(dels);
+      if (n + adds.length - la.length - ld.length > maxDocs(env)) return json({ error: 'account_full', live: la, room: Math.max(0, maxDocs(env) - n + ld.length) }, 413);
+    }
   }
   const st = [env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
   rows.forEach((r, i) => st.push(env.DB.prepare(

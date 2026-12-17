@@ -1437,10 +1437,14 @@ const stampOf = x => Math.max(x.t || 0, x.ed || 0);
 /* ---------- Account sync (cloud.js, ADR-015): off inside claude.ai, which syncs through its own account ---------- */
 CLD.S.getDoc = id => HIST.list.find(x => x.id === id) || RUNS.list.find(x => x.id === id) || null;
 CLD.S.ready = () => HIST.ready;
-CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !l || stampOf(d) > stampOf(l); };
-const CLM = { t: {}, busy: false, last: 0 };
+/* Is copy x ahead of copy y? A run by its progress (as mergeRun takes it), a hand by its edit stamp */
+const docAhead = (x, y) => x.typ === 'run' ? (x.hands || 0) > (y.hands || 0) || (x.status !== 'live' && y.status === 'live') || (!!x.summary && (!y.summary || (x.ed || 0) > (y.ed || 0))) : stampOf(x) > stampOf(y);
+/* A pulled copy replaces this device's queued change only when it is ahead; never for a run being played here, or a
+   doc this device no longer has (its delete is on the way) */
+CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !!l && !LIVE[d.id] && docAhead(d, l); };
+const CLM = { t: {}, busy: false, last: 0, wait: [] };
 const LEDGER = {
-  elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => PT.ELO.merge(a, PT.ELO.sanitize(b)) },
+  elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => { const m = PT.ELO.merge(a, PT.ELO.sanitize(b)); PT.ELO.compact(m); if (JSON.stringify(m).length > 480000) PT.ELO.compact(m, 2000); return m; } }, // compacted before it is sent (512 KB cap)
   ladder: { get: () => LAD.L, set: v => { LAD.L = v; store('pdt-ladder', LAD.L); }, merge: (a, b) => PT.LADDER.merge(a, PT.LADDER.sanitize(b)) },
   daily: { get: () => DLY.L, set: v => { DLY.L = v; store('pdt-daily', DLY.L); }, merge: (a, b) => PT.DAILY.merge(a, PT.DAILY.sanitize(b)) },
 };
@@ -1463,9 +1467,12 @@ function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t
    sign-in (CLD.needsUp, kept until done so a failed first pass is retried): afterwards, queue what this device has that
    the account lacks or holds an older copy of. Every step checks that the account is still the one it started with.
    Returns the error that stopped it, if any. */
-async function cloudSync() {
-  if (!CLD.signedIn || !HIST.ready) return null;
-  if (CLM.busy) { CLM.again = true; return null; }
+function cloudSync() {
+  if (!CLD.signedIn || !HIST.ready) return Promise.resolve(null);
+  if (CLM.busy) { CLM.again = true; return new Promise(r => CLM.wait.push(r)); } // answered by the pass that follows this one
+  return cloudPass();
+}
+async function cloudPass() {
   CLM.busy = true; CLM.last = Date.now();
   const uid = CLD.user.id, same = () => CLD.signedIn && CLD.user.id === uid;
   let err = null;
@@ -1495,8 +1502,7 @@ async function cloudSync() {
       if (gone.size) { PDS.del('hands', [...gone]); PDS.del('runs', [...gone]); }
     }
     if (up) {
-      const ahead = (x, y) => x.typ === 'run' ? (x.hands || 0) > (y.hands || 0) || (x.status !== 'live' && y.status === 'live') || (!!x.summary && (!y.summary || (x.ed || 0) > (y.ed || 0))) : stampOf(x) > stampOf(y);
-      const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || ahead(x, y); }); // what mergeRun would take
+      const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
       CLD.queueAll(mine.map(x => x.id));
       CLD.upDone(uid);
     }
@@ -1509,7 +1515,8 @@ async function cloudSync() {
   finally {
     CLM.busy = false;
     if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct();
-    if (CLM.again) { CLM.again = false; setTimeout(cloudSync, 0); } // asked for while this one ran (or another account)
+    if (CLM.again) { CLM.again = false; const w = CLM.wait.splice(0); setTimeout(() => cloudSync().then(e => w.forEach(f => f(e))), 0); } // asked for while this one ran
+    else if (CLM.wait.length) CLM.wait.splice(0).forEach(f => f(err));
   }
   return err;
 }

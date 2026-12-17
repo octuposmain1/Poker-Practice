@@ -33,6 +33,8 @@ const GPORT = 8794, GCID = 'test-client.apps.googleusercontent.com';
 const jwt = b => ['{"alg":"none"}', JSON.stringify(b), 'sig'].map(x => Buffer.from(x).toString('base64url')).join('.');
 const gsrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c); q.on('end', () => {
   const f = new URLSearchParams(d), code = f.get('code') || '';
+  if (code === 'down') { q.socket.destroy(); return; }
+  if (code === 'junk') { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end('<html>'); return; }
   const ok2 = f.get('client_secret') === 'sec' && f.get('code_verifier') && f.get('grant_type') === 'authorization_code';
   const body = code === 'bad' || !ok2 ? { error: 'invalid_grant' } : { id_token: jwt({ iss: 'https://accounts.google.com', aud: code === 'aud' ? 'other' : GCID, sub: 'g-' + code, given_name: 'Gina', exp: Date.now() / 1000 + 600 }) };
   r.writeHead(body.error ? 400 : 200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(body)); }); }).listen(GPORT);
@@ -97,6 +99,7 @@ const grantOf = (g, nonce) => call('POST', '/api/auth/grant', { cid: g.gid, nonc
   ok(gr2.j.user.id === gr.j.user.id, '1g the same Google account signs in to the same account');
   ok((await google('bad')).loc.endsWith('#acct-err=google'), '1g a refused code returns an error hash');
   ok((await google('aud')).loc.endsWith('#acct-err=google'), '1g a token for another client is refused');
+  ok((await google('down')).loc.endsWith('#acct-err=google') && (await google('junk')).loc.endsWith('#acct-err=google'), '1g Google unreachable or answering garbage: back to the page with an error');
   const cancel = await call('POST', '/api/auth/google/start', { nh: nonceNew().nh });
   const cl = await fetch(BASE + `/api/auth/google/callback?state=${new URL(cancel.j.url).searchParams.get('state')}&error=access_denied`, { redirect: 'manual' });
   ok((cl.headers.get('location') || '').endsWith('#acct-err=cancelled'), '1g cancelling on Google returns #acct-err=cancelled');
@@ -171,6 +174,8 @@ async function rawToken(user) {
   const full = await call('POST', '/api/docs', { ops: [{ id: 'c999', data: { id: 'c999' } }] }, C);
   ok(full.s === 413 && full.j.error === 'account_full', '2 a full account refuses a new doc');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c1', data: { id: 'c1', t: 9 } }] }, C)).s === 200, '2 but still takes an edit');
+  const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9 } }, { id: 'c998', data: { id: 'c998' } }] }, C);
+  ok(mix.s === 413 && JSON.stringify(mix.j.live) === '["c3"]' && mix.j.room === 0, '2 a refused batch names its edits (live) and the room left');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c2', del: 1 }, { id: 'c999', data: { id: 'c999' } }] }, C)).s === 200, '2 and a delete makes room in the same batch');
   ok((await call('POST', '/api/auth/logout', {}, C)).s === 200 && (await call('GET', '/api/me', undefined, C)).s === 401, '2 sign-out ends the token on the server');
   // delete the account
@@ -271,6 +276,17 @@ if (only !== 'http') {
     await B.p.evaluate(() => cloudSync());
     await B.p.waitForFunction(() => HIST.list.some(x => x.id === 'off1'), null, { timeout: 10000 }).catch(() => {});
     ok(await B.p.evaluate(() => HIST.list.some(x => x.id === 'off1')), '3 and reaches B');
+    // a delete made offline survives the next sync (the account still has the hand and answers with it)
+    await A.ctx.setOffline(true);
+    await A.p.evaluate(() => { const id = 'off1'; HIST.list = HIST.list.filter(x => x.id !== id); storeHands(); dbDel(id); });
+    await A.p.waitForFunction(() => !PDEL.size && CLD.status().pending === 1, null, { timeout: 30000 }).catch(() => {});
+    await A.ctx.setOffline(false);
+    await A.p.evaluate(() => cloudSync());
+    await A.p.waitForFunction(() => CLD.status().pending === 0 && !CLD.status().busy && !CLM.busy, null, { timeout: 15000 }).catch(() => {});
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'off1')), '3 a hand deleted offline does not come back when the sync pulls');
+    await B.p.evaluate(() => cloudSync());
+    await B.p.waitForFunction(() => !HIST.list.some(x => x.id === 'off1'), null, { timeout: 10000 }).catch(() => {});
+    ok(await B.p.evaluate(() => !HIST.list.some(x => x.id === 'off1')), '3 and the delete reaches B');
     await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 });
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Tester'), '3 still signed in after a reload');
     await openAcct(A.p);
@@ -294,7 +310,7 @@ if (only !== 'http') {
     await openAcct(A.p);
     await A.p.click('#aOut');
     await A.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
-    ok(await A.p.evaluate(() => HIST.list.some(x => x.id === 'off1') && !localStorage.getItem('pdt-acct')), '3 sign out keeps the device history and drops the token');
+    ok(await A.p.evaluate(() => HIST.list.some(x => x.id === 'pre2') && !localStorage.getItem('pdt-acct')), '3 sign out keeps the device history and drops the token');
     // Google, started from the page (its nonce in sessionStorage), back with a grant: signed in as the Google account
     const gurl = new URL(await A.p.evaluate(() => CLD.googleUrl(false)));
     const gcb = await fetch(BASE + `/api/auth/google/callback?state=${gurl.searchParams.get('state')}&code=dave`, { redirect: 'manual' });

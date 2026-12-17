@@ -50,7 +50,7 @@ function make(env) {
   let OB = read('pdt-outbox', {}); if (!OB || typeof OB !== 'object' || Array.isArray(OB)) OB = {};
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
-  const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: null, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
+  const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
   const auth = u => { if (S.onauth) try { S.onauth(u); } catch (e) { console.warn('onauth:', e); } };
   const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
   const saveOB = () => write('pdt-outbox', OB);
@@ -70,16 +70,16 @@ function make(env) {
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
-  function drop() { A = null; OB = {}; S.full = false; S.lastErr = null; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
+  function drop() { A = null; OB = {}; S.full = false; S.lastErr = null; S.metaErr = {}; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
-    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr || S.metaErr };
+    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr || Object.values(S.metaErr)[0] || null, metaError: Object.values(S.metaErr)[0] || null };
   }
   /* A new session. Its queue starts empty unless it is the same account; up: this device's own history still has to
      be offered to the account (cleared by upDone once that pass has pulled and queued) */
   function start(tok, user, prev = A) {
     if (!prev || !prev.user || prev.user.id !== user.id) { OB = {}; saveOB(); }
-    A = { token: tok, user, after: 0, up: true }; S.full = false; S.lastErr = null;
+    A = { token: tok, user, after: 0, up: true }; S.full = false; S.lastErr = null; S.metaErr = {};
     saveA(); auth(user); changed();
     return user;
   }
@@ -144,17 +144,25 @@ function make(env) {
   function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; n++; } saveOB(); kick(500); return n; }
   function kick(ms) { if (!A || S.busy) return; T.clear(S.timer); S.timer = T.set(flush, Math.max(ms, S.wait)); }
   /* Send the outbox, deletes first (they make room in a full account). Stops on a network error (backoff up to a
-     minute); a full account keeps sending deletes only, and saves resume once a delete lands. */
-  async function flush() {
+     minute). A full account still takes edits of what it holds and as many new docs as fit; the rest wait for room.
+     A call while a pass is running gets that pass (it sends whatever is queued by the time it ends). */
+  function flush() {
+    if (!A) return Promise.resolve();
+    if (S.fp) return S.fp;
+    S.fp = (async () => { await null; try { await flushRun(); } finally { S.fp = null; } })(); // S.fp is set before the pass starts
+    return S.fp;
+  }
+  async function flushRun() {
     if (!A || S.busy) return;
     if (!S.ready()) { kick(1000); return; }
-    const me = A;
+    const me = A, skip = new Set(); // new docs a full account had no room for, this pass
     S.busy = true; changed();
+    const send = async list => { await api('POST', '/api/docs', { ops: list }); if (A !== me) throw new ApiError(0, 'switched'); };
     try {
       for (;;) {
         if (A !== me) break; // signed out or into another account: this pass is over
-        const all = Object.keys(OB), dels = all.filter(id => OB[id] === 'del');
-        const ids = (dels.length ? dels : S.full ? [] : all).slice(0, BATCH);
+        const all = Object.keys(OB).filter(id => !skip.has(id)), dels = all.filter(id => OB[id] === 'del');
+        const ids = (dels.length ? dels : all).slice(0, BATCH);
         if (!ids.length) break;
         const ops = [], sent = {}, done = new Set(ids);
         for (const id of ids) {
@@ -163,31 +171,40 @@ function make(env) {
           const d = S.getDoc ? S.getDoc(id) : null;
           if (d) ops.push({ id, data: d }); // gone from this device since: nothing to send
         }
-        if (ops.length) {
-          try { await api('POST', '/api/docs', { ops }); if (A !== me) break; S.wait = 0; S.lastErr = null; }
+        let list = ops, freed = false;
+        for (let k = 0; list.length && k < 3; k++) {
+          try { await send(list); S.wait = 0; if (!skip.size) { S.full = false; S.lastErr = null; } break; }
           catch (e) {
+            if (e.code === 'account_full' && e.body) {
+              // edits always fit; new docs up to the room left; the rest stay queued for a later pass
+              S.full = true; S.lastErr = 'full';
+              const live = new Set(Array.isArray(e.body.live) ? e.body.live : []), room = Math.max(0, e.body.room | 0);
+              let n = 0; const next = [];
+              for (const o of list) { if (o.del || live.has(o.id) || n++ < room) next.push(o); else { skip.add(o.id); done.delete(o.id); } }
+              if (next.length === list.length) { for (const o of list) { skip.add(o.id); done.delete(o.id); } break; } // no progress: stop
+              list = next; continue;
+            }
             if (e.status !== 413 && e.status !== 400) throw e;
-            if (ops.length === 1 && e.code === 'account_full') { S.full = true; S.lastErr = 'full'; continue; }
-            // one at a time: a malformed doc is dropped, and a full account fills up to its cap; the rest stays queued
-            for (const o of ops) {
-              if (S.full && !o.del) { done.delete(o.id); continue; }
-              if (A !== me) break;
-              try { await api('POST', '/api/docs', { ops: [o] }); }
+            // a malformed or oversized doc: one at a time, and only that one is dropped (the room it was given is free again)
+            for (const o of list) {
+              try { await send([o]); }
               catch (e2) {
-                if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; done.delete(o.id); continue; }
+                if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; skip.add(o.id); done.delete(o.id); continue; }
                 if (e2.status !== 413 && e2.status !== 400) throw e2;
+                if (skip.size) freed = true;
               }
             }
+            break;
           }
         }
         if (A !== me) break;
-        if (dels.length && S.full) { S.full = false; S.lastErr = null; } // room was made
+        if ((dels.length && S.full) || freed) { if (!freed) { S.full = false; S.lastErr = null; } skip.clear(); } // room was made
         for (const id of ids) if (done.has(id) && OB[id] === sent[id]) delete OB[id]; // changed again while sending: send again
         saveOB(); changed();
       }
     } catch (e) {
-      S.lastErr = e.code || 'error';
-      if (A === me && e.status !== 401) { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
+      if (e.code !== 'switched') S.lastErr = e.code || 'error';
+      if (A === me && e.status !== 401 && e.code !== 'switched') { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
     } finally { S.busy = false; changed(); }
   }
   /* What other devices changed since the last pull: { docs: [data], dels: [id] }. Docs still waiting in the outbox
@@ -205,8 +222,8 @@ function make(env) {
     }
     const docs = [], dels = [];
     for (const d of last.values()) {
-      if (OB[d.id]) { // a change of this device is waiting: it wins, unless the pulled copy is newer
-        if (d.del || !S.keepRemote || !d.data || !S.keepRemote(d.data)) continue;
+      if (OB[d.id]) { // a change of this device is waiting: it wins (a delete always), unless the pulled copy is newer
+        if (OB[d.id] === 'del' || d.del || !S.keepRemote || !d.data || !S.keepRemote(d.data)) continue;
         delete OB[d.id]; drop = true;
       }
       if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data);
@@ -230,12 +247,12 @@ function make(env) {
       let mine = local;
       for (let i = 0; i < 5; i++) {
         mine = cur.v ? merge(mine, cur.v) : mine;
-        if (cur.v && same && same(mine, cur.v)) { S.metaErr = null; return mine; }
-        try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); gone(); S.metaErr = null; return mine; }
+        if (cur.v && same && same(mine, cur.v)) { delete S.metaErr[k]; return mine; }
+        try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); gone(); delete S.metaErr[k]; return mine; }
         catch (e) { gone(); if (e.status === 409 && e.body && e.body.cur) { cur = e.body.cur; continue; } throw e; }
       }
       throw new ApiError(409, 'conflict');
-    } catch (e) { if (A === me) { S.metaErr = e.code || 'error'; changed(); } throw e; }
+    } catch (e) { if (A === me) { S.metaErr[k] = e.code || 'error'; changed(); } throw e; }
   }
 
   return { status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,

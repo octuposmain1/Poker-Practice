@@ -1112,7 +1112,7 @@ const ACCERR = { network: 'Could not reach the account server. Check your connec
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
   switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
-  full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Sign in first, then link Google.', 'http_500': 'The account server had a problem. Try again later.',
+  full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Your session has ended. Sign in again.', 'http_500': 'The account server had a problem. Try again later.',
   nonce: 'That sign-in link was started in another tab or browser. Start again here.' };
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {
@@ -1121,7 +1121,7 @@ function paintAcct(fresh) {
   box.hidden = !CLD.enabled;
   if (!CLD.enabled) return;
   if (!ACC.cfgP && !ACC.cfg) ACC.cfgP = CLD.config().then(c => { ACC.cfgP = null; if (c) { ACC.cfg = c; paintAcct(); } }); // offline: asked again next time
-  if (fresh) { ACC.sure = false; if (CLD.signedIn) CLD.me().then(r => { ACC.info = r; paintAcct(); }).catch(() => {}); }
+  if (fresh) { ACC.sure = false; const uid = CLD.user && CLD.user.id; if (uid) CLD.me().then(r => { if (CLD.user && CLD.user.id === uid) { ACC.info = r; paintAcct(); } }).catch(() => {}); }
   if (ACC.busy) return; // a sign-in is under way: its buttons stay disabled until it ends
   const st = CLD.status(), g = ACC.cfg && ACC.cfg.google, pk = !!(window.PublicKeyCredential && navigator.credentials);
   let h;
@@ -1131,7 +1131,9 @@ function paintAcct(fresh) {
       ${pk ? `<p class="muted" style="margin-bottom:4px">New here? Make an account with a passkey (Face ID, fingerprint, Windows Hello or a security key).</p>
       <div class="acts"><label class="fld">Your name<input type="text" id="aName" maxlength="40" autocomplete="nickname" placeholder="Shown only to you"></label><button class="btn" id="aUp" style="align-self:end">Create account</button></div>` : '<p class="muted">This browser has no passkey support.</p>'}`;
   } else {
-    const i = ACC.info, sync = st.full ? 'Your account is full (20,000 hands and sessions). Delete old hands to sync new ones.' : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${st.error === 'network' ? ' (offline, will retry)' : ''}.` : 'Everything is synced.';
+    const i = ACC.info, why = st.error === 'network' ? ' (offline, will retry)' : st.error && ACCERR[st.error] ? ` (${ACCERR[st.error].replace(/\.$/, '')})` : '';
+    const sync = st.full ? 'Your account is full (20,000 hands and sessions). Delete old hands to sync new ones.' : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${why}.`
+      : st.metaError ? `Your Elo, ladder or Daily Cup progress did not sync${why}. It will retry.` : 'Everything is synced.';
     h = `<p>Signed in as <b>${esc(st.user.name)}</b>.${i ? ` ${i.docs.toLocaleString()} hands and sessions in your account · ${i.passkeys} passkey${i.passkeys === 1 ? '' : 's'}${i.google ? ' · Google linked' : ''}.` : ''}</p>
       <p class="muted">${sync}</p>
       <div class="acts"><button class="btn" id="aSync">Sync now</button>${pk ? '<button class="btn ghost" id="aAdd">Add a passkey</button>' : ''}${g && !(i && i.google) ? '<button class="btn ghost" id="aLink">Link Google</button>' : ''}<button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost danger" id="aDel">${ACC.sure ? 'Click again to delete the account' : 'Delete account'}</button></div>
