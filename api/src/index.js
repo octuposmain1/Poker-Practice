@@ -29,12 +29,12 @@ async function guarded(env, st, onCap) {
   try { return await env.DB.batch(st); }
   catch (e) { const g = guardHit(e); if (g === 'usr') fail(401, 'auth'); if (g === 'cap') onCap(); throw e; }
 }
-/* Which copy of a doc is newer, as text that sorts: a run by finished, then hands played, then last edit (the app's
-   mergeRun); a hand by its last edit */
+/* Which copy of a doc is newer, as text that sorts, in the app's order (docAhead): a run by hands played, then
+   finished (no status counts as finished), then a summary, then last edit; a hand by its last edit */
 const num = (x, w) => String(Math.max(0, Math.min(Number.isFinite(x) ? Math.floor(x) : 0, 10 ** w - 1))).padStart(w, '0');
 function stampOf(d) {
   const ed = Math.max(Number.isFinite(d.t) ? d.t : 0, Number.isFinite(d.ed) ? d.ed : 0);
-  return d.typ === 'run' ? `${d.status && d.status !== 'live' ? 1 : 0}:${num(d.hands, 7)}:${num(ed, 15)}` : `0:0000000:${num(ed, 15)}`;
+  return d.typ === 'run' ? `${num(d.hands, 7)}:${d.status === 'live' ? 0 : 1}:${d.summary ? 1 : 0}:${num(ed, 15)}` : `0000000:1:0:${num(ed, 15)}`;
 }
 const tombs = env => Math.max(1, Math.floor(+env.MAX_TOMBS) || 5000); // tombstones kept per account (MAX_TOMBS: tests)
 const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOCS) || LIMITS.docs));
@@ -328,11 +328,12 @@ async function push(req, env, u) {
     }
   }
   const st = [userGone(env, u.user), env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
-  // a save older than the account's copy (an offline edit sent late) leaves the newer one; a delete always lands
+  // a save older than the account's copy (an offline edit sent late) leaves the newer one; a delete always lands and
+  // keeps the stamp of what it deleted, so only a copy at least that new (an undo, a re-import) brings it back
   rows.forEach((r, i) => st.push(env.DB.prepare(
     `INSERT INTO docs (user, id, typ, t, data, del, seq, stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7, ?8)
-     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq, stamp = excluded.stamp
-     ${r.del ? '' : 'WHERE docs.del = 1 OR docs.stamp IS NULL OR excluded.stamp >= docs.stamp'}`)
+     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq, stamp = ${r.del ? 'docs.stamp' : 'excluded.stamp'}
+     ${r.del ? '' : 'WHERE docs.stamp IS NULL OR excluded.stamp >= docs.stamp'}`)
     .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1, r.del ? null : r.stamp)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
   if (adds.length) st.push(capOver(env, 'SELECT COUNT(*) FROM docs WHERE user = ? AND del = 0', u.user, maxDocs(env))); // another push took the room meanwhile

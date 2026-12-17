@@ -55,7 +55,7 @@ function make(env) {
   const GEN = new Map(), bump = id => GEN.set(id, (GEN.get(id) || 0) + 1);
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
-  const S = { onswitch: null, beforeOut: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
+  const S = { dropped: 0, onswitch: null, beforeOut: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
   const auth = u => { if (S.onauth) try { S.onauth(u); } catch (e) { console.warn('onauth:', e); } };
   const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
   const saveOB = () => write('pdt-outbox', OB);
@@ -75,10 +75,10 @@ function make(env) {
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
-  function drop() { A = null; OB = bare({}); S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
+  function drop() { A = null; OB = bare({}); S.dropped = 0; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
-    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr || Object.values(S.metaErr)[0] || null, metaError: Object.values(S.metaErr)[0] || null };
+    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, dropped: S.dropped, busy: S.busy, full: S.full, error: S.lastErr || Object.values(S.metaErr)[0] || null, metaError: Object.values(S.metaErr)[0] || null };
   }
   /* A new session. Its queue starts empty unless it is the same account; up: this device's own history still has to
      be offered to the account (cleared by upDone once that pass has pulled and queued) */
@@ -91,7 +91,7 @@ function make(env) {
     }
     const owner = read('pdt-owner', null), other = !!owner && owner !== user.id;
     T.clear(S.timer);
-    A = { token: tok, user, after: 0, up: !other }; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0;
+    A = { token: tok, user, after: 0, up: !other }; S.dropped = 0; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0;
     // pdt-wipe outlives a reload: until the page has cleared the other account's history, every load clears it again
     if (other) write('pdt-wipe', owner);
     write('pdt-owner', user.id); saveA();
@@ -235,7 +235,7 @@ function make(env) {
               catch (e2) {
                 if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; skip.add(o.id); continue; }
                 if (e2.status !== 413 && e2.status !== 400) throw e2;
-                done.add(o.id); S.lastErr = 'dropped'; // refused as malformed or too large: dropped, and the page says so
+                done.add(o.id); S.dropped++; // refused as malformed or too large: dropped, and the page says so
                 if (skip.size) freed = true;
               }
             }
@@ -268,6 +268,7 @@ function make(env) {
         after = r.next; more = !!r.more;
         if (!more) break;
       }
+      if (A === me && S.lastErr && S.lastErr !== 'full') { S.lastErr = null; changed(); } // reached the account again
     } catch (e) { if (A === me) { S.lastErr = e.code || 'error'; changed(); } throw e; }
     const docs = [], dels = [], drop = new Map(); // queued saves the pulled copy replaces: id → its queue generation
     for (const d of last.values()) {

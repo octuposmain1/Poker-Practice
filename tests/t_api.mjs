@@ -211,8 +211,14 @@ async function rawToken(user) {
   await call('POST', '/api/docs', { ops: [{ id: 'r1', data: { id: 'r1', typ: 'run', t: 5, hands: 30, status: 'done' } }, { id: 's1', del: 1 }] }, F);
   sf = (await call('GET', '/api/docs?after=0', undefined, F)).j.docs;
   ok(sf.find(d => d.id === 'r1').data.status === 'done' && sf.find(d => d.id === 's1').del, '2 a finished run and a delete do');
-  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 1 } }] }, F);
-  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').data.t === 1, '2 a doc saved again after its delete comes back');
+  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 15, note: 'old' } }] }, F);
+  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').del, '2 a stale save sent late does not bring a deleted doc back');
+  await call('POST', '/api/docs', { ops: [{ id: 's1', data: { id: 's1', t: 10, ed: 20, note: 'new' } }] }, F);
+  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 's1').data.note === 'new', '2 the same copy saved again (an undo) does');
+  // runs in the app's order: more hands played wins over finished earlier (docAhead)
+  await call('POST', '/api/docs', { ops: [{ id: 'r2', data: { id: 'r2', typ: 'run', t: 5, hands: 10, status: 'done' } }] }, F);
+  await call('POST', '/api/docs', { ops: [{ id: 'r2', data: { id: 'r2', typ: 'run', t: 5, hands: 15, status: 'live' } }] }, F);
+  ok((await call('GET', '/api/docs?after=0', undefined, F)).j.docs.find(d => d.id === 'r2').data.hands === 15, '2 a run played further wins, as on the devices');
   const orphan = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--json', '--command', "SELECT (SELECT COUNT(*) FROM docs WHERE user = 'uE') + (SELECT COUNT(*) FROM meta WHERE user = 'uE') + (SELECT COUNT(*) FROM counters WHERE user = 'uE') AS n"]);
   ok(/"n":\s*0/.test(orphan), '2 and leave no rows');
   ok((await call('POST', '/api/auth/logout', {}, C)).s === 200 && (await call('GET', '/api/me', undefined, C)).s === 401, '2 sign-out ends the token on the server');
