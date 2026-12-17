@@ -83,9 +83,16 @@ function make(env) {
   /* A new session. Its queue starts empty unless it is the same account; up: this device's own history still has to
      be offered to the account (cleared by upDone once that pass has pulled and queued) */
   function start(tok, user, prev = A) {
-    if (!prev || !prev.user || prev.user.id !== user.id) { OB = bare({}); saveOB(); }
+    if (!prev || !prev.user || prev.user.id !== user.id) {
+      OB = bare({});
+      const left = read('pdt-leftdel', null); // deletes this account's last sign-out could not send
+      if (left && left.uid === user.id && Array.isArray(left.ids)) for (const id of left.ids) if (typeof id === 'string') { OB[id] = 'del'; bump(id); }
+      ls.removeItem('pdt-leftdel'); saveOB();
+    }
     const owner = read('pdt-owner', null), other = !!owner && owner !== user.id;
     A = { token: tok, user, after: 0, up: !other }; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0;
+    // pdt-wipe outlives a reload: until the page has cleared the other account's history, every load clears it again
+    if (other) write('pdt-wipe', owner);
     write('pdt-owner', user.id); saveA();
     if (other && S.onswitch) try { S.onswitch(owner, user); } catch (e) { console.warn('onswitch:', e); } // another account's data: set aside, never uploaded
     auth(user); changed();
@@ -114,10 +121,14 @@ function make(env) {
   }
   /* Signing out keeps this device's history and drops what was still waiting to go up */
   async function signOut() {
-    if (A && S.beforeOut) try { await S.beforeOut(); } catch (e) { /* best effort */ } // the page's waiting deletes and ledgers
-    if (A && Object.keys(OB).length) await flush().catch(() => {}); // what waits here goes up first, if it can
-    try { if (A) await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
-    if (A) drop();
+    const me = A; if (!me) return;
+    if (S.beforeOut) try { await S.beforeOut(); } catch (e) { /* best effort */ } // the page's waiting deletes and ledgers
+    if (A === me && Object.keys(OB).length) await flush().catch(() => {}); // what waits here goes up first, if it can
+    if (A !== me) return; // another account signed in meanwhile: it stays
+    const dels = Object.keys(OB).filter(id => OB[id] === 'del'); // offline: kept for this account's next sign-in here
+    if (dels.length) write('pdt-leftdel', { uid: me.user.id, ids: dels.slice(0, 5000) });
+    try { await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
+    if (A === me) drop();
   }
   /* Google: the API sends back a Google URL; the page goes there and comes back with #acct=<grant> (sign-in),
      #acct-link=<grant> (link to the signed-in account) or #acct-err=<code>. Both are bound to this tab: a nonce kept
@@ -145,7 +156,8 @@ function make(env) {
       return { kind: 'in', user: start(r.token, r.user) };
     } catch (e) { return { kind: 'error', code: e.code || 'grant' }; }
   }
-  async function erase() { await api('DELETE', '/api/me'); if (A) drop(); }
+  /* The account is gone; this device's history stays, and belongs to whoever signs in next */
+  async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); drop(); } }
   const me = () => api('GET', '/api/me');
 
   /* ---------- hands and runs ---------- */
@@ -153,7 +165,8 @@ function make(env) {
     if (!A || typeof id !== 'string') return;
     OB[id] = op; bump(id); saveOB(); kick(1500);
   }
-  function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; bump(id); n++; } saveOB(); kick(500); return n; }
+  /* Returns how many were queued, or -1 when the queue could not be saved (storage full): the caller tries again later */
+  function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; bump(id); n++; } const ok = saveOB(); kick(500); return ok ? n : -1; }
   function kick(ms) { if (!A || S.busy) return; T.clear(S.timer); S.timer = T.set(flush, Math.max(ms, S.wait)); }
   /* Send the outbox, deletes first (they make room in a full account). Stops on a network error (backoff up to a
      minute). A full account still takes edits of what it holds and as many new docs as fit; the rest wait for room.
@@ -243,7 +256,7 @@ function make(env) {
   async function pull() {
     if (!A) return null;
     const me = A, last = new Map(); // id → its latest change across all pages
-    let after = A.after || 0, drop = false, more = false, resync = false;
+    let after = A.after || 0, more = false, resync = false;
     try {
       for (let i = 0; i < 400; i++) {
         let r;
@@ -255,21 +268,29 @@ function make(env) {
         if (!more) break;
       }
     } catch (e) { if (A === me) { S.lastErr = e.code || 'error'; changed(); } throw e; }
-    const docs = [], dels = [];
+    const docs = [], dels = [], drop = new Map(); // queued saves the pulled copy replaces: id → its queue generation
     for (const d of last.values()) {
       if (OB[d.id]) { // a change of this device is waiting: it wins (a delete always), unless the pulled copy is newer
         if (OB[d.id] === 'del' || d.del || !S.keepRemote || !d.data || !S.keepRemote(d.data)) continue;
-        delete OB[d.id]; drop = true;
+        drop.set(d.id, GEN.get(d.id) || 0);
       }
       if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data);
     }
-    if (drop) saveOB();
     // commit(): the page has stored these; only then does the cursor move past them
     // more: the account has changes past this pull's page limit; pull again
     // resync: the whole account was pulled again (deletes this device missed are gone from the feed), and live lists
     // every id the account still has, so the page can drop the rest
     const live = resync && !more ? new Set([...last.values()].filter(d => !d.del).map(d => d.id)) : null;
-    return { docs, dels, more, live, commit: () => { if (A === me) { A.after = after; saveA(); } } };
+    // commit(kept): kept = the ids the page stored (all when left out); a queued save of this device that one of them
+    // replaced is dropped only then, and only if it was not queued again meanwhile
+    const commit = kept => {
+      if (A !== me) return;
+      let ch = false;
+      for (const [id, g] of drop) if ((!kept || kept.has(id)) && OB[id] === 'set' && (GEN.get(id) || 0) === g) { delete OB[id]; ch = true; }
+      if (ch) saveOB();
+      A.after = after; saveA();
+    };
+    return { docs, dels, more, live, commit };
   }
 
   /* ---------- ledgers ---------- */

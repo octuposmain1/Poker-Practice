@@ -11,11 +11,16 @@ names the API's address.
   player can add more passkeys and link Google.
 - **Sessions**: a random 32-byte bearer token, kept as a SHA-256 hash, 180 days. No cookies, so no CSRF.
 - **Sync**: hands and runs as documents with a per-account change counter (`seq`); a device pulls what changed after
-  its last `seq` and pushes its outbox in batches of 50. Deletes travel as tombstones.
+  its last `seq` and pushes its outbox in batches of 50. Deletes travel as tombstones; the newest 5,000 per account
+  are kept, and a device that last pulled before older ones were pruned gets `410 resync` and pulls the account again.
 - **Ledgers** (Elo, ladder, Daily Cup): one versioned copy each; a stale write gets 409 with the current copy and the
   app merges with each module's own `merge()`.
 - **Limits**: 20,000 hands and sessions per account, 48 KB per document, 512 KB per ledger, 1 MB per request.
 - **Delete account**: removes every row for the account.
+- **Abuse limits**: caps are checked inside each write batch, so parallel requests cannot pass them. Sign-in
+  steps need no token, so add a Cloudflare rate-limiting rule for `/api/auth/*` (for example 30 requests a minute
+  per IP) in the dashboard once the API is public. The ladder and Daily Cup ledgers grow slowly (a few KB a month);
+  unlike Elo they are not compacted, which would only matter near the 512 KB cap.
 
 ## Decision (ADR-015)
 D1 instead of the roadmap's Postgres: it runs inside the Cloudflare account the site already uses, costs nothing at

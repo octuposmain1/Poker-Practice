@@ -1267,6 +1267,11 @@ const UNDO_MS = 8000, HIST_MAX = 3000;
 /* Account sync (cloud.js); wired up below with the history loader */
 const CLD = PT.CLOUD.make({ fetch: (...a) => fetch(...a), ls: localStorage, base: window.claude && window.claude.use ? '' : PT.CLOUD.apiBase(),
   credentials: navigator.credentials, ss: (() => { try { return sessionStorage; } catch (e) { return null; } })(), crypto: window.crypto, loc: location });
+/* Signed in to another account and not yet cleared (cloud.js sets pdt-wipe): nothing of the old one is shown while
+   the rest is cleared after loading */
+if (localStorage.getItem('pdt-wipe')) for (const k of ['pdt-history', 'pdt-runs', 'pdt-elo', 'pdt-ladder', 'pdt-daily']) try { localStorage.removeItem(k); } catch (e) { /* none */ }
+/* Sessions that were live when another account signed in here: they finish on this device and never go up */
+const FOREIGN = new Set(load('pdt-foreign', []));
 const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), col: null, where: 'browser', ready: false };
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
@@ -1371,7 +1376,7 @@ const storePdel = () => store('pdt-pending-del', [...PDEL]);
 async function dbSet(x) {
   PDS.put(x);
   if (!HIST.ready) { PENDING.set(x.id, x); return; } // replayed through here once the lists are loaded
-  if (CLD.signedIn) CLD.queue(x.id, 'set');
+  if (CLD.signedIn && !FOREIGN.has(x.id)) CLD.queue(x.id, 'set');
   if (!HIST.col) return;
   try { await HIST.col.doc(x.id).set(x); } catch (e) { console.warn('Could not save to account:', e); }
 }
@@ -1488,12 +1493,17 @@ function cloudSync() {
 }
 async function cloudPass() {
   CLM.busy = true; CLM.last = Date.now();
-  if (CLM.wipeP) await CLM.wipeP; // another account's history is still being cleared
-  const uid = CLD.user.id, same = () => CLD.signedIn && CLD.user.id === uid;
-  let err = null;
+  let err = null, uid = null;
+  const same = () => CLD.signedIn && CLD.user.id === uid;
   try {
-    const up = CLD.needsUp(), r = await CLD.pull(), remote = new Map();
+    if (CLM.wipeP) await CLM.wipeP; // another account's history is still being cleared
+    if (!CLD.signedIn) return null; // signed out meanwhile
+    uid = CLD.user.id;
+    const up = CLD.needsUp(), r = await CLD.pull();
     if (!r || !same()) return null;
+    // the first pass can take several pulls (r.more): what each saw is kept until the account has this device's copies
+    if (!up || !CLM.seen || CLM.seen.uid !== uid) CLM.seen = up ? { uid, m: new Map() } : null;
+    const remote = CLM.seen ? CLM.seen.m : new Map();
     // after a resync, what the account no longer has is gone here too (its delete was pruned before this device saw it)
     const lost = r.live ? HIST.list.concat(RUNS.list).map(x => x.id).filter(id => !r.live.has(id) && !LIVE[id] && !PDEL.has(id) && !CLD.queued(id)) : [];
     if (r.docs.length || r.dels.length || lost.length) {
@@ -1519,14 +1529,14 @@ async function cloudPass() {
       for (const x of chg) if (kept.has(x.id)) w.push(PDS.put(x)); // new and changed ones reach IndexedDB too (past the history cap: not kept)
       if (gone.size) w.push(PDS.del('hands', [...gone]), PDS.del('runs', [...gone]));
       await Promise.all(w);
+      await PDS.settle(); // written, not just queued: a reload now still finds them
       if (!same()) return null;
     }
-    r.commit(); // stored: the next pull starts after these
+    r.commit(new Set(remote.keys())); // stored: the next pull starts after these
     if (r.more) CLM.again = true; // more than one pull holds: another pass follows
     if (up && !r.more) { // only once everything the account has was seen
-      const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
-      CLD.queueAll(mine.map(x => x.id));
-      CLD.upDone(uid);
+      const mine = HIST.list.concat(RUNS.list).filter(x => { if (FOREIGN.has(x.id)) return false; const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
+      if (CLD.queueAll(mine.map(x => x.id)) >= 0) { CLD.upDone(uid); CLM.seen = null; } // else storage is full: the next pass tries again
     }
     const all = await CLD.metaAll();
     for (const k of Object.keys(LEDGER)) { if (!same()) return null; try { await metaSync(k, all[k] || { v: null, ver: 0 }); } catch (e) { if (!err) err = e; } }
@@ -1552,14 +1562,18 @@ CLD.S.onauth = u => { if (typeof ACC !== 'undefined') ACC.info = null; if (u && 
    the ledgers only ever grow and another player's Elo would stay in this account for good */
 function wipeLocal() {
   HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]);
+  for (const x of RUNS.list) FOREIGN.add(x.id); store('pdt-foreign', [...FOREIGN]);
+  CLM.seen = null;
   PENDING.clear(); PDEL.clear(); storePdel(); clearTimeout(pdelT);
   store('pdt-history', []); store('pdt-runs', RUNS.list);
   // IndexedDB too, including records this tab never loaded; the sync waits for it (CLM.wipeP)
-  CLM.wipeP = PDS.clear().then(() => { for (const x of RUNS.list) PDS.put(x); }).finally(() => { CLM.wipeP = null; });
+  const p = CLM.wipeP = PDS.clear().then(async () => { for (const x of RUNS.list) PDS.put(x); await PDS.settle(); try { localStorage.removeItem('pdt-wipe'); } catch (e) { /* none */ } })
+    .catch(e => console.warn('Could not clear the other account\'s history:', e)).finally(() => { if (CLM.wipeP === p) CLM.wipeP = null; });
   ELO.L = PT.ELO.sanitize(null); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate();
   LAD.L = PT.LADDER.sanitize(null); store('pdt-ladder', LAD.L);
   DLY.L = PT.DAILY.sanitize(null); store('pdt-daily', DLY.L);
   for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]);
+  CLM.t = {}; CLM.back = {};
   if (typeof refreshView === 'function') refreshView();
 }
 CLD.S.beforeOut = async () => {
@@ -1594,6 +1608,7 @@ async function loadLocal() {
 (async () => {
   let timer;
   try { await loadLocal(); } catch (e) { console.warn('Could not load the local history:', e); }
+  if (localStorage.getItem('pdt-wipe')) { CLM.wipe = false; wipeLocal(); } // a switch the last visit did not finish clearing
   if (typeof refreshView === 'function') refreshView();
   try {
     if (window.claude && window.claude.use) {

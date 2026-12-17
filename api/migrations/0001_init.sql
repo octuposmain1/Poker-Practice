@@ -18,3 +18,5 @@ CREATE TABLE meta (user TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, ver INT
 -- outside sign-ins (Google): provider + its stable subject id; no email or profile is kept
 CREATE TABLE idents (provider TEXT NOT NULL, sub TEXT NOT NULL, user TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (provider, sub));
 CREATE INDEX idents_user ON idents(user);
+-- never holds a row: a write batch inserts NULL here to fail itself when a check inside it breaks (index.js guarded)
+CREATE TABLE guard (cap INTEGER NOT NULL, usr INTEGER NOT NULL);

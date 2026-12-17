@@ -12,6 +12,7 @@ export const LIMITS = {
   batch: 50,              // docs per PUT
   docs: 20000,            // live docs per account
   pull: 500,              // docs per pull page
+  pullBytes: 4 << 20,     // and bytes per pull page (at least one doc)
   meta: 512 * 1024,       // bytes per ledger
   name: 40,               // display name characters
   creds: 10,              // passkeys per account
@@ -19,6 +20,15 @@ export const LIMITS = {
 export const META_KEYS = ['elo', 'ladder', 'daily'];
 const CHALLENGE_MS = 5 * 60 * 1000, SESSION_MS = 180 * 24 * 3600 * 1000;
 const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/, RET_RE = /^\/[A-Za-z0-9_./-]{0,200}$/, NONCE_RE = /^[A-Za-z0-9_-]{43}$/;
+/* Checks that run inside a write batch, so they hold however requests interleave: each inserts a NULL into guard when
+   its condition is broken, which fails the batch (it rolls back as a whole). userGone first, capOver last. */
+const userGone = (env, uid) => env.DB.prepare('INSERT INTO guard (cap, usr) SELECT 1, NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ?)').bind(uid);
+const capOver = (env, sql, uid, max) => env.DB.prepare(`INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (${sql}) > ?`).bind(uid, max);
+const guardHit = e => { const m = String(e && e.message); return /guard\.usr/.test(m) ? 'usr' : /guard\.cap/.test(m) ? 'cap' : null; };
+async function guarded(env, st, onCap) {
+  try { return await env.DB.batch(st); }
+  catch (e) { const g = guardHit(e); if (g === 'usr') fail(401, 'auth'); if (g === 'cap') onCap(); throw e; }
+}
 const tombs = env => Math.max(1, Math.floor(+env.MAX_TOMBS) || 5000); // tombstones kept per account (MAX_TOMBS: tests)
 const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOCS) || LIMITS.docs));
 
@@ -128,9 +138,11 @@ async function registerVerify(req, env, user) {
   if (user && (await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user = ?').bind(user.user).first()).n >= LIMITS.creds) fail(400, 'too_many_passkeys');
   const st = [];
   if (!user) st.push(env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(c.user, c.name, now));
+  else st.push(userGone(env, c.user)); // the account was deleted meanwhile
   st.push(env.DB.prepare('INSERT INTO creds (id, user, pubkey, counter, transports, rp, created) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(cr.id, c.user, b64u(cr.publicKey), cr.counter || 0, cr.transports ? JSON.stringify(cr.transports) : null, s.rp, now));
-  await env.DB.batch(st);
+  if (user) st.push(capOver(env, 'SELECT COUNT(*) FROM creds WHERE user = ?', c.user, LIMITS.creds)); // two adds at once
+  await guarded(env, st, () => fail(400, 'too_many_passkeys'));
   if (user) return { ok: true };
   return { token: await newSession(env, c.user), user: { id: c.user, name: c.name, plan: 'free' } };
 }
@@ -219,7 +231,7 @@ async function googleCallback(req, env) {
   if (known) uid = known.user;
   else {
     uid = rand(16);
-    const name = String(b.given_name || b.name || 'Player').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, LIMITS.name) || 'Player';
+    const name = String(b.given_name || 'Player').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, LIMITS.name) || 'Player';
     try {
       await env.DB.batch([
         env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(uid, name, Date.now()),
@@ -257,13 +269,16 @@ async function grant(req, env) {
 
 /* ---------- sync ---------- */
 async function pull(req, env, u) {
-  const q = new URL(req.url).searchParams, after = Math.max(0, Math.floor(+q.get('after') || 0));
+  const q = new URL(req.url).searchParams, a = +q.get('after'), after = Number.isFinite(a) && a > 0 ? Math.floor(a) : 0;
   // a device that last pulled before tombstones it never saw were pruned starts again from 0 (live docs only)
   const c = after ? await env.DB.prepare('SELECT pruned FROM counters WHERE user = ?').bind(u.user).first() : null;
   if (c && after < c.pruned) fail(410, 'resync');
   // tombstones come from 0 too: a device signing in may hold its own copies of hands deleted elsewhere
   const rows = (await env.DB.prepare('SELECT id, typ, t, data, del, seq FROM docs WHERE user = ? AND seq > ? ORDER BY seq LIMIT ?').bind(u.user, after, LIMITS.pull + 1).all()).results;
-  const more = rows.length > LIMITS.pull; if (more) rows.length = LIMITS.pull;
+  let more = rows.length > LIMITS.pull; if (more) rows.length = LIMITS.pull;
+  let n = 0, i = 0; // and under pullBytes: the rest comes with the next page
+  for (; i < rows.length; i++) { n += rows[i].data ? rows[i].data.length : 0; if (n > LIMITS.pullBytes && i > 0) break; }
+  if (i < rows.length) { rows.length = i; more = true; }
   return { docs: rows.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: JSON.parse(r.data) }), next: rows.length ? rows[rows.length - 1].seq : after, more };
 }
 /* ops: [{ id, data }] to save, [{ id, del: 1 }] to delete. One atomic batch; seq goes up by one per op. */
@@ -300,13 +315,14 @@ async function push(req, env, u) {
       if (n + adds.length - la.length - ld.length > maxDocs(env)) return json({ error: 'account_full', live: la, room: Math.max(0, maxDocs(env) - n + ld.length) }, 413);
     }
   }
-  const st = [env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
+  const st = [userGone(env, u.user), env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
   rows.forEach((r, i) => st.push(env.DB.prepare(
     `INSERT INTO docs (user, id, typ, t, data, del, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7)
      ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq`)
     .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
-  await env.DB.batch(st);
+  if (adds.length) st.push(capOver(env, 'SELECT COUNT(*) FROM docs WHERE user = ? AND del = 0', u.user, maxDocs(env))); // another push took the room meanwhile
+  await guarded(env, st, () => fail(503, 'busy')); // the device tries again and gets the full answer
   if (dels.length) { // keep the newest TOMBSTONES deletes; older ones go, and devices that missed them resync
     const old = await env.DB.prepare('SELECT seq FROM docs WHERE user = ? AND del = 1 ORDER BY seq DESC LIMIT 1 OFFSET ?').bind(u.user, tombs(env)).first();
     if (old) await env.DB.batch([
@@ -328,9 +344,10 @@ async function metaPut(req, env, u, k) {
   if (!Number.isInteger(ver) || ver < 0 || !b.v || typeof b.v !== 'object' || Array.isArray(b.v)) fail(400, 'meta');
   const s = JSON.stringify(b.v);
   if (bytes(s) > LIMITS.meta) fail(413, 'too_large');
-  const r = ver === 0
-    ? await env.DB.prepare('INSERT INTO meta (user, k, v, ver) VALUES (?, ?, ?, 1) ON CONFLICT (user, k) DO NOTHING').bind(u.user, k, s).run()
-    : await env.DB.prepare('UPDATE meta SET v = ?, ver = ver + 1 WHERE user = ? AND k = ? AND ver = ?').bind(s, u.user, k, ver).run();
+  const w = ver === 0
+    ? env.DB.prepare('INSERT INTO meta (user, k, v, ver) VALUES (?, ?, ?, 1) ON CONFLICT (user, k) DO NOTHING').bind(u.user, k, s)
+    : env.DB.prepare('UPDATE meta SET v = ?, ver = ver + 1 WHERE user = ? AND k = ? AND ver = ?').bind(s, u.user, k, ver);
+  const r = (await guarded(env, [userGone(env, u.user), w], () => {}))[1];
   if (!r.meta.changes) {
     const cur = await env.DB.prepare('SELECT v, ver FROM meta WHERE user = ? AND k = ?').bind(u.user, k).first();
     return json({ error: 'conflict', cur: cur ? { v: JSON.parse(cur.v), ver: cur.ver } : { v: null, ver: 0 } }, 409);

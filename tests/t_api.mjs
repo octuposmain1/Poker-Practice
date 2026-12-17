@@ -188,6 +188,17 @@ async function rawToken(user) {
   ok(fresh.docs.filter(d => !d.del).length === 2 && fresh.docs.filter(d => d.del).length === 3, '2 only the newest 3 tombstones are kept');
   const old = await call('GET', '/api/docs?after=' + seen, undefined, D);
   ok(old.s === 410 && old.j.error === 'resync', '2 tombstones past the cap are pruned; a device behind them is told to resync');
+  // the cap holds for pushes at the same time: whatever their order, the account ends at 600
+  await call('POST', '/api/docs', { ops: [{ id: 'c5', del: 1 }, { id: 'c6', del: 1 }] }, C);
+  const race = await Promise.all([0, 1].map(k => call('POST', '/api/docs', { ops: [{ id: 'r' + k + 'a', data: { id: 'r' + k + 'a' } }, { id: 'r' + k + 'b', data: { id: 'r' + k + 'b' } }] }, C)));
+  ok((await call('GET', '/api/me', undefined, C)).j.docs === 600 && race.filter(r => r.s === 200).length === 1 && race.some(r => r.s === 413 || r.s === 503), '2 two pushes into the last room: one lands, the account stays at its cap');
+  ok((await call('GET', '/api/docs?after=Infinity', undefined, C)).j.next >= 0, '2 a nonsense cursor reads as 0');
+  // a write that races the account's deletion leaves nothing behind
+  const E = await rawToken('uE');
+  await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "DELETE FROM users WHERE id = 'uE'"]);
+  ok((await call('POST', '/api/docs', { ops: [{ id: 'e1', data: { id: 'e1' } }] }, E)).s === 401 && (await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: 0 }, E)).s === 401, '2 pushes and ledger writes for an account deleted meanwhile are refused');
+  const orphan = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--json', '--command', "SELECT (SELECT COUNT(*) FROM docs WHERE user = 'uE') + (SELECT COUNT(*) FROM meta WHERE user = 'uE') + (SELECT COUNT(*) FROM counters WHERE user = 'uE') AS n"]);
+  ok(/"n":\s*0/.test(orphan), '2 and leave no rows');
   ok((await call('POST', '/api/auth/logout', {}, C)).s === 200 && (await call('GET', '/api/me', undefined, C)).s === 401, '2 sign-out ends the token on the server');
   // delete the account
   ok((await call('DELETE', '/api/me', undefined, A)).s === 200, '2 delete the account');
@@ -341,6 +352,12 @@ if (only !== 'http') {
     ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre2') && !RUNS.list.length && PDS.mode === 'idb'), '3 and it stays set aside after a reload (cleared from IndexedDB too)');
     ok((await A.p.evaluate(async () => (await CLD.me()).docs)) === 0, '3 still nothing uploaded to the second account after the reload');
     await A.p.evaluate(() => CLD.signOut());
+    // the tab closed before another account's history was cleared: the next load clears it
+    await A.p.evaluate(async () => { PDS.put({ id: 'stray', t: Date.now(), dec: [{ v: 'best' }] }); await PDS.settle(); localStorage.setItem('pdt-wipe', '"u0"'); });
+    await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 }); await A.p.waitForTimeout(800);
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'stray') && !localStorage.getItem('pdt-wipe')), '3 a switch the last visit did not finish clearing is cleared on the next load');
+    await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 });
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'stray')), '3 and stays cleared');
     // a grant link made by someone else signs nobody in (login CSRF)
     const evil = await google('mallory');
     await Cd.p.evaluate(() => CLD.signOut());
@@ -354,7 +371,9 @@ if (only !== 'http') {
     await Cd.p.waitForSelector('#aDel', { timeout: 10000 });
     await Cd.p.click('#aDel');
     ok(/Click again/.test(await Cd.p.textContent('#aDel')) && await Cd.p.evaluate(() => CLD.signedIn), '3 the first click on Delete account only asks again');
+    const nCd = await Cd.p.evaluate(() => HIST.list.length);
     await Cd.p.click('#aDel'); await Cd.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
+    ok(await Cd.p.evaluate(n => HIST.list.length === n && !localStorage.getItem('pdt-owner'), nCd), '3 after deleting the account its hands stay on the device, which is free for the next account');
     await openAcct(B.p); await B.p.evaluate(() => CLD.me().catch(e => e.status));
     ok(await B.p.evaluate(() => !CLD.signedIn), '3 the second deletes it: other devices are signed out');
     await openAcct(B.p); await B.p.click('#aIn'); await B.p.waitForTimeout(2500);

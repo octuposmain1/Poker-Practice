@@ -257,7 +257,8 @@ function dev(S, docs, ls = mem()) {
     c.S.keepRemote = d => d.t > (docs.get(d.id) || { t: 0 }).t;
     const r = await c.pull();
     ok(r.docs.some(d => d.id === 'k') && !r.dels.includes('k'), '16 a delete then a re-save across pages ends saved');
-    ok(r.docs.some(d => d.id === 'q' && d.t === 9) && c.status().pending === 0, '16 the newer remote edit wins over the queued older one');
+    ok(r.docs.some(d => d.id === 'q' && d.t === 9) && c.status().pending === 1, '16 the newer remote edit wins over the queued older one');
+    r.commit(new Set(['q'])); ok(c.status().pending === 0, '16 and the queued save goes once the page has stored it');
   }
   /* 17 a hand deleted here before its delete is sent (offline, or inside the upload wait) stays deleted, even when
      the account answers with its live copy and the page would take a newer one */
@@ -383,6 +384,31 @@ function dev(S, docs, ls = mem()) {
     S.log = []; await c.signOut();
     const i = S.log.indexOf('POST /api/docs -z'), j = S.log.indexOf('POST /api/auth/logout');
     ok(order[0] === 'page' && i >= 0 && i < j && !S.docs.has('z'), '29 the page\'s waiting delete goes before the logout');
+  }
+  /* 30 commit(kept): a pulled copy the page could not store leaves the queued save */
+  {
+    const S = server(), docs = new Map([['q', { id: 'q', t: 1 }]]), { c } = dev(S, docs);
+    S.feed.push({ seq: ++S.seq, id: 'q', del: 0, data: { id: 'q', t: 9 } });
+    c.queue('q', 'set'); c.S.keepRemote = () => true;
+    (await c.pull()).commit(new Set()); ok(c.status().pending === 1, '30 not stored: the queued save stays');
+  }
+  /* 31 switching accounts marks the wipe before the owner changes; deleting the account frees the device */
+  {
+    const S = server(), ls = mem(), ss = mem(); ls.setItem('pdt-owner', JSON.stringify('u0')); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    let sw = 0; c.S.onswitch = () => { sw++; seen = ls.getItem('pdt-wipe'); }; let seen = null;
+    await c.fromHash('#acct=abcdef');
+    ok(c.user.id === 'u2' && JSON.parse(seen) === 'u0' && sw === 1 && !c.needsUp(), '31 another account: the wipe is marked before the page is told');
+    await c.erase(); ok(!ls.getItem('pdt-owner') && !c.signedIn, '31 a deleted account leaves the device to whoever signs in next');
+  }
+  /* 32 signing out offline keeps the waiting deletes for that account's next sign-in */
+  {
+    const S = server(), ls = mem(), ss = mem(); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    ls.setItem('pdt-acct', JSON.stringify({ token: 'tok2', user: { id: 'u2', name: 'B' }, after: 0, ver: {} }));
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    c.queue('gone', 'del'); S.off = true; await c.signOut(); S.off = false;
+    ok(!c.signedIn && JSON.parse(ls.getItem('pdt-leftdel')).ids.join() === 'gone', '32 kept on sign-out');
+    await c.fromHash('#acct=abcdef'); ok(c.user.id === 'u2' && c.queued('gone') && !ls.getItem('pdt-leftdel'), '32 queued again on the same account');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);
