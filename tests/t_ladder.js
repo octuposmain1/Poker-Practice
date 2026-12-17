@@ -103,8 +103,11 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
     // an earlier-rule record (6 fields) survives backups and keeps its verdict through a late regrade
     const o1 = mk(1, 'done'); Lx.boss[1].runs[o1.id] = [1, 0.12, 30, 0, 3, 3];
     const kept = LD.merge(LD.empty(), JSON.parse(JSON.stringify(Lx)));
-    LD.bossPut(kept, o1, ds(30, 0.9), 9);
-    ok(kept.boss[1].runs[o1.id].length === 6 && kept.boss[1].runs[o1.id][0] === 1, '4 an earlier-rule run keeps its 6-field verdict after backup and regrade');
+    const rg = LD.bossPut(kept, o1, ds(30, 0.9), 9);
+    ok(kept.boss[1].runs[o1.id].length === 6 && kept.boss[1].runs[o1.id][0] === 1 && rg.pass, '4 an earlier-rule run keeps its 6-field verdict after backup and regrade');
+    const bad = LD.empty(); bad.boss[1] = { passed: 0, runs: {} }; bad.boss[1].runs.x = [0, 0.3, 30, 0, 3, 3, 105]; bad.boss[1].runs.y = [0, 0.3, 30, 0, 3, 3, 'x'];
+    const bk = LD.merge(LD.empty(), JSON.parse(JSON.stringify(bad)));
+    ok(bk.boss[1].runs.x.length === 7 && bk.boss[1].runs.x[6] === null && bk.boss[1].runs.y[6] === null, '4 a bad accuracy field becomes null, never an earlier-rule record');
     // 84.96 shows as 85.0 and passes: judged as shown
     const near = LD.bossEval(mk(1, 'done'), ds(30, 0.163));
     ok(near.acc === 85 && near.pass, '4 judged at one decimal (84.96 shows and counts as 85.0)');
