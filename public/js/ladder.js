@@ -95,8 +95,7 @@ function bossEval(run, decs) {
   if (run.status === 'ended') why = 'The run was ended early.';
   else if (run.status !== 'done') why = 'The run is not finished.';
   else if (nDec < minDec) why = `It needs at least ${minDec} graded decisions (you made ${nDec}).`;
-  else if (acc < T.boss.acc) why = `Your accuracy was ${acc.toFixed(1)}; the bar is ${T.boss.acc}.`;
-  else if (bl > MAX_BL) why = `${bl} blunders; at most ${MAX_BL} are allowed.`;
+  else if (acc < T.boss.acc || bl > MAX_BL) why = [acc < T.boss.acc ? `Your accuracy was ${acc.toFixed(1)}; the bar is ${T.boss.acc}.` : '', bl > MAX_BL ? `${bl} blunders; at most ${MAX_BL} are allowed.` : ''].filter(Boolean).join(' ');
   const full = run.status === 'done' && nDec >= minDec; // a score worth keeping: a finished run with enough decisions
   return { t: T.t, pass: !why, why, acc, full, perDec, nDec, bl, bar: T.boss.acc, minDec, maxBl: MAX_BL };
 }

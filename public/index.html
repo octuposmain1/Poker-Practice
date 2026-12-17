@@ -172,8 +172,9 @@ td.n,th.n{text-align:right;white-space:nowrap}
 .row .trk{grid-column:1/-1;height:8px;border-radius:4px;background:#1d2633}.row .trk i{display:block;height:100%;border-radius:4px;background:var(--bad)}
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
 .sheet[hidden]{display:none}
-.sheet .in{background:var(--panel);border:1px solid var(--line);border-radius:16px;width:min(760px,100%);max-height:calc(100vh - 24px);overflow:auto;padding:18px}
+.sheet .in{background:var(--panel);border:1px solid var(--line);border-radius:16px;width:min(760px,100%);max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:auto;padding:18px}
 .sheet h2{margin:0 0 10px;font-size:22px}
+#pickSheet .shead{position:sticky;top:-18px;z-index:1;margin:-18px -18px 0;padding:18px 18px 0;background:var(--panel)}
 .shead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.shead h2{margin-bottom:10px}
 .xbtn{flex:none;width:44px;height:44px;margin:-8px -8px 0 0;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:20px;line-height:1;cursor:pointer}.xbtn:hover{background:var(--panel3)}
 #pickSheet .foot{position:sticky;bottom:-18px;margin:12px -18px -18px;padding:10px 18px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}

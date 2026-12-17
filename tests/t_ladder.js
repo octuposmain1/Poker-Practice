@@ -92,6 +92,7 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   ok(!LD.bossEval(mk(1, 'done'), ds(14, 0)).pass && LD.bossEval(mk(1, 'done'), ds(15, 0)).pass && LD.bossEval(mk(4, 'done'), ds(23, 0)).pass && !LD.bossEval(mk(4, 'done'), ds(22, 0)).pass, '4 cash needs 3 graded decisions per 4 hands (15 of 20, 23 of 30)');
   ok(LD.bossEval(mk(5, 'done', { place: 9 }), ds(15, 0.1)).pass && !LD.bossEval(mk(5, 'done', { place: 1 }), ds(14, 0)).pass, '4 MTT Bubble: 15 decisions; finishing place does not count');
   ok(LD.bossEval(mk(1, 'done'), ds(30, 0, 3)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0, 4)).pass, '4 at most 3 blunders');
+  { const w = LD.bossEval(mk(1, 'done'), ds(30, 0.8, 4)).why; ok(/accuracy/.test(w) && /4 blunders/.test(w), '4 both reasons named when both fail'); }
   ok(LD.bossEval(mk(1, 'done'), ds(30, 0.162)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.166)).pass, '4 the bar is 85 at tier 1 (85.0 passes, 84.7 fails)');
   {
     const Lx = LD.empty(), e1 = mk(1, 'ended'), d1 = mk(1, 'done');
