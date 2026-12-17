@@ -98,10 +98,12 @@ ok(got === n && !bad.length, `hero strategy on every River CFR spot is well form
 // 2. guard cases
 ok(PT.heroStrategy({ sol: null, spec: {}, node: 0, v: { acts: [] } }, [], []) === null, 'no solver: null');
 ok(PT.heroStrategy({ sol: { strategyAt: () => new Float32Array([0.5, 0.2]), reachAt: () => [new Float32Array([1])] }, spec: { hp: 0, combos: { a: [0], b: [1] } }, node: 0, v: { acts: [{ kind: 'check' }, { kind: 'raise', to: 300 }] } }, [], []) === null, 'mix not summing to 1 (bucketed): null');
-const H2 = PT.heroStrategy({ sol: { strategyAt: () => new Float32Array([1.0000004, -0.0000004]), reachAt: () => [new Float32Array([1])] }, spec: { hp: 0, combos: { a: [0], b: [1] } }, node: 0, v: { acts: [{ kind: 'check' }, { kind: 'raise', to: 300 }] } }, [], []);
-ok(H2 && H2.labels[1] === 'Raise to 3.0bb' && H2.cs[1] === 0 && H2.cs[0] === 1, 'round-off clamped, unmatched raise labelled');
+const H2 = PT.heroStrategy({ sol: { strategyAt: () => new Float32Array([0, 1.0000004, -0.0000004]), reachAt: () => [new Float32Array([1])] }, spec: { hp: 0, combos: { a: [0], b: [1] } }, node: 0, v: { acts: [{ kind: 'fold' }, { kind: 'call' }, { kind: 'raise', to: 300 }] } }, [], []);
+ok(H2 && H2.labels[2] === 'Raise to 3.0bb' && H2.cs[2] === 0 && H2.cs[1] === 1, 'round-off clamped, unmatched raise labelled');
 const H3 = PT.heroStrategy({ sol: { strategyAt: () => new Float32Array([0, 1]), reachAt: () => [new Float32Array([1])] }, spec: { hp: 0, combos: { a: [0], b: [1] } }, node: 0, v: { acts: [{ kind: 'fold' }, { kind: 'raise' }] } }, [], []);
 ok(H3 && !/NaN/.test(H3.labels.join()), 'raise with no size has no NaN label');
+const H4 = PT.heroStrategy({ sol: { strategyAt: () => new Float32Array([1, 1, 0, 0]), reachAt: () => [new Float32Array([1, 0.0005])] }, spec: { hp: 0, combos: { a: [0, 2], b: [1, 3] } }, node: 0, v: { acts: [{ kind: 'check' }, { kind: 'bet', to: 300 }] } }, [], []);
+ok(H4 && H4.ids.length === 1, 'hands under 0.1% of the top reach are left off the grid');
 
 // 3. saved hands never carry the strategy (slimD / packDec whitelist)
 const app = fs.readFileSync(path.join(JS, 'app.js'), 'utf8');

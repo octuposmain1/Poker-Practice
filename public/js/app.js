@@ -1056,10 +1056,10 @@ function renderGrade() {
 /* "Your strategy": the solver's whole-range strategy for you at this decision. Each square splits into its actions'
    shares (classes you never reach here are struck out); your hand is outlined; a square lists its combos by suit. */
 const HSCOL = k => k === 'fold' ? '#5b6678' : k === 'check' || k === 'call' ? '#4a78b5' : null;
-const BETCOL = ['#f7d488', '#f2b45b', '#e8893f', '#d45d3a', '#b03a52', '#7a1f3d', '#4d1430']; // light to dark: smallest bet to all-in (5 sizes, all-in and a custom size)
+const BETCOL = ['#e0a040', '#d9803a', '#c95f36', '#b04545', '#943150', '#78204a', '#5a1640']; // smallest bet to all-in (all-in always takes the last)
 function heroHTML(d) {
   const S0 = d.hs, k = S0.k, cols = [];
-  let nb = 0; for (let a = 0; a < k; a++) cols.push(HSCOL(S0.kinds[a]) || BETCOL[Math.min(BETCOL.length - 1, nb++)]);
+  let nb = 0; for (let a = 0; a < k; a++) cols.push(HSCOL(S0.kinds[a]) || (/^All-in/.test(S0.labels[a]) ? BETCOL[BETCOL.length - 1] : BETCOL[Math.min(BETCOL.length - 2, nb++)]));
   const hh = G && G.players[G.hero].hand, mine = hh && hh.length === 2 ? PT.classOf(hh[0], hh[1]) : -1;
   const mineIn = mine >= 0 && S0.ids.indexOf(PT.CIDX[hh[0] * 52 + hh[1]]) >= 0; // your two cards themselves, not just their class
   const br = c => S0.b ? S0.b[c] : S0.m[c];
@@ -1070,7 +1070,7 @@ function heroHTML(d) {
   let cells = '';
   for (let c = 0; c < 169; c++) {
     const nm = PT.className(c), on = (c === RNG.cell ? ' on' : '') + (c === mine ? ' mine' : '');
-    if (!(S0.m[c] > 0)) { cells += `<span class="x${on}" data-c="${c}" title="${nm}: not in your range here">${nm}</span>`; continue; }
+    if (!(S0.m[c] > 0)) { cells += `<span class="x${on}" data-c="${c}" title="${nm}: (almost) never in your range here">${nm}</span>`; continue; }
     let x = 0; const stops = [];
     for (let a = 0; a < k; a++) { const f = S0.g[a * 169 + c] * 100; if (f <= 0) continue; stops.push([cols[a], x, x + f]); x += f; }
     const bg = stops.length === 1 ? stops[0][0] : `linear-gradient(90deg,${stops.map(t => `${t[0]} ${t[1]}% ${t[2]}%`).join(',')})`; // one action: a plain colour
@@ -1079,7 +1079,7 @@ function heroHTML(d) {
   let sel = 'Click a square, or use the arrow keys, to see how the solver plays that hand.';
   if (RNG.cell >= 0) {
     const c = RNG.cell;
-    if (!(S0.m[c] > 0)) sel = `<b>${PT.className(c)}</b>: not in your range here.`;
+    if (!(S0.m[c] > 0)) sel = `<b>${PT.className(c)}</b>: (almost) never in your range here.`;
     else {
       const mixTxt = (j0, get) => S0.labels.map((l, a) => [l, get(a)]).filter(x => x[1] >= 0.01).sort((p, q) => q[1] - p[1]).map(x => `${Math.round(x[1] * 100)}% ${esc(x[0])}`).join(' · ');
       sel = `<b>${PT.className(c)}</b>: ${mixTxt(0, a => S0.g[a * 169 + c])}`;
@@ -1088,7 +1088,7 @@ function heroHTML(d) {
       if (rows.length) sel += `<span class="combos">${rows.join('')}</span>`;
     }
   }
-  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.${mine >= 0 && !mineIn ? ` Your ${hh.map(cardTxt).join('')} is outside the range the solver gives you for this line${S0.m[mine] > 0 ? `, though other ${PT.className(mine)} combos are in it` : ', so its square is empty'}.` : ''}</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
+  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.${mine >= 0 && !mineIn ? ` Your ${hh.map(cardTxt).join('')} almost never gets here in the range the solver gives you for this line, so it's left off${S0.m[mine] > 0 ? ` (other ${PT.className(mine)} combos are shown)` : ''}.` : ''}</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
 }
 /* the grade panel's open tab (Grade | Ranges) and whether the full option table is open; both stay across decisions */
 const GT = { tab: 'grade', opts: false, d: null };

@@ -403,7 +403,7 @@ function heroStrategy(D, opts, at) {
     // only a per-combo strategy (each combo's mix sums to 1) with finite reach: bucketed solves give neither
     let Rmx = 0; for (let i = 0; i < N; i++) { if (!Number.isFinite(R[i]) || R[i] < 0) return null; if (R[i] > Rmx) Rmx = R[i]; }
     if (!(Rmx > 0)) return null;
-    const live = i => R[i] / Rmx > 1e-9; // one cutoff for checking and for building
+    const live = i => R[i] / Rmx > 1e-3; // hands under 0.1% of the most reached one are left off the grid (the same cutoff for checking and building)
     for (let i = 0; i < N; i++) { if (!live(i)) continue; let t = 0; for (let a = 0; a < k; a++) { const x = St[a * N + i]; if (!(x >= -1e-6 && x <= 1 + 1e-6)) return null; t += x; } if (Math.abs(t - 1) > 1e-3) return null; }
     const sz = a => Number.isFinite(a.to) && a.to > 0 ? ' ' + (a.to / BB).toFixed(1) + 'bb' : '';
     const labels = D.v.acts.map((a, j) => { const i = at.indexOf(j); return i >= 0 ? opts[i].label : a.kind === 'fold' ? 'Fold' : a.kind === 'check' ? 'Check' : a.kind === 'call' ? 'Call' : a.kind === 'allin' ? 'All-in' : a.kind === 'raise' ? 'Raise to' + sz(a) : 'Bet' + sz(a); });
