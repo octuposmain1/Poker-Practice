@@ -89,22 +89,24 @@ function bossEval(run, decs) {
   if (!T) return null;
   const ds = (decs || []).filter(d => d && fin(d.loss));
   const nDec = ds.length, loss = ds.reduce((s, d) => s + d.loss, 0), perDec = nDec ? loss / nDec : 0;
-  const A = PT.ELO.accuracy([{ dec: ds }], 0), acc = A.acc == null ? 0 : A.acc;
+  const A = PT.ELO.accuracy([{ dec: ds }], 0), acc = A.acc == null ? 0 : Math.round(A.acc * 10) / 10; // judged as shown, to one decimal
   const bl = ds.filter(d => d.v === 'blunder').length, minDec = run.kind === 'cash' ? Math.round(0.75 * (run.cfg.hands || 20)) : 15;
   let why = '';
   if (run.status === 'ended') why = 'The run was ended early.';
   else if (run.status !== 'done') why = 'The run is not finished.';
   else if (nDec < minDec) why = `It needs at least ${minDec} graded decisions (you made ${nDec}).`;
-  else if (acc < T.boss.acc - 1e-9) why = `Your accuracy was ${acc.toFixed(1)}; the bar is ${T.boss.acc}.`;
+  else if (acc < T.boss.acc) why = `Your accuracy was ${acc.toFixed(1)}; the bar is ${T.boss.acc}.`;
   else if (bl > MAX_BL) why = `${bl} blunders; at most ${MAX_BL} are allowed.`;
-  return { t: T.t, pass: !why, why, acc, perDec, nDec, bl, bar: T.boss.acc, minDec, maxBl: MAX_BL };
+  const full = run.status === 'done' && nDec >= minDec; // a score worth keeping: a finished run with enough decisions
+  return { t: T.t, pass: !why, why, acc, full, perDec, nDec, bl, bar: T.boss.acc, minDec, maxBl: MAX_BL };
 }
 /* Record (or re-record after a regrade) a finished boss run. Returns the evaluation. */
 function bossPut(Lg, run, decs, now) {
   const r = bossEval(run, decs);
   if (!r || run.status === 'live') return r;
   const b = Lg.boss[r.t] || (Lg.boss[r.t] = { passed: 0, runs: {} });
-  b.runs[run.id] = [r.pass ? 1 : 0, +r.perDec.toFixed(3), r.nDec, r.bl, fin(run.tEnd) ? run.tEnd : now, now, +r.acc.toFixed(1)];
+  b.runs[run.id] = [r.pass ? 1 : 0, +r.perDec.toFixed(3), r.nDec, r.bl, fin(run.tEnd) ? run.tEnd : now, now];
+  if (r.full) b.runs[run.id].push(r.acc); // ended or short runs keep no score, so they never show as the best try
   if (r.pass && !b.passed) b.passed = now;
   const ids = Object.keys(b.runs);
   if (ids.length > 50) ids.sort((a, c) => b.runs[a][4] - b.runs[c][4]).slice(0, ids.length - 50).forEach(k => delete b.runs[k]);

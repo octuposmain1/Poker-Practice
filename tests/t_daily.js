@@ -149,12 +149,12 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
 {
   const L = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(L, K, i, dec(['best', 'inacc', 'mistake', 'blunder'][i % 4]), K, 1e12);
   const t = DY.shareText(L.days[K], K, 'https://x.test/#daily=' + K), lines = t.split('\n');
-  ok(lines[0] === `Poker Daily #${DY.cupNo(K)} · 24/45` && lines[1] === '🟩🟨🟧🟥🟩' && lines.length === 5 && lines[4].endsWith('#daily=' + K), '6 share text: score, 3x5 grid, link');
+  ok(lines[0] === `Calculated Daily #${DY.cupNo(K)} · 24/45` && lines[1] === '🟩🟨🟧🟥🟩' && lines.length === 5 && lines[4].endsWith('#daily=' + K), '6 share text: score, 3x5 grid, link');
   ok(!/Fold|Call/.test(t), '6 share text never gives away an answer');
   const Lc = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(Lc, K, i, dec('best'), K, 1e12);
   const Lp = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(Lp, K, i, dec('best'), DY.addDays(K, 1), 1e12);
   const Lh = DY.empty(); DY.answer(Lh, K, 0, dec('best'), K, 1e12);
-  ok(DY.shareText(Lc.days[K], K).startsWith(`Poker Daily #${DY.cupNo(K)} · 45/45 👑`) && !DY.shareText(Lp.days[K], K).includes('👑') && DY.shareText(Lh.days[K], K).split('\n')[1] === '🟩⬜⬜⬜⬜', '6 share text: crown only when it counts; unplayed spots are blank');
+  ok(DY.shareText(Lc.days[K], K).startsWith(`Calculated Daily #${DY.cupNo(K)} · 45/45 👑`) && !DY.shareText(Lp.days[K], K).includes('👑') && DY.shareText(Lh.days[K], K).split('\n')[1] === '🟩⬜⬜⬜⬜', '6 share text: crown only when it counts; unplayed spots are blank');
   ok(J(DY.parseLink('#daily=2026-12-20')) === J({ key: '2026-12-20', s: null }) && DY.parseLink('#daily=2026-12-20&s=4').s === 3 && DY.parseLink('#daily=2026-12-20&s=99').s === null && DY.parseLink('#daily=2026-02-30') === null && DY.parseLink('#x') === null, '6 parseLink');
 }
 

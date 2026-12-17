@@ -85,14 +85,27 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   const ds = (n, loss, bl = 0) => Array.from({ length: n }, (x, i) => ({ v: i < bl ? 'blunder' : 'best', loss: i < bl ? 0 : loss }));
   // pot 0: quality = exp(-loss), so accuracy = 100·exp(-loss)
   let r = LD.bossEval(mk(1, 'done', { heroNet: -60 }), ds(30, 0.1));
-  ok(r.pass && Math.abs(r.acc - 100 * Math.exp(-0.1)) < 1e-6, `4 pass at accuracy ${r.acc.toFixed(1)} while losing 60bb (luck does not fail a boss)`);
+  ok(r.pass && Math.abs(r.acc - 100 * Math.exp(-0.1)) < 0.05, `4 pass at accuracy ${r.acc.toFixed(1)} while losing 60bb (luck does not fail a boss)`);
   r = LD.bossEval(mk(1, 'done', { heroNet: 90 }), ds(30, 0.8));
   ok(!r.pass && /accuracy/.test(r.why) && /bar is 85/.test(r.why), '4 fail at accuracy 44.9 while winning 90bb (luck does not pass one)');
   ok(!LD.bossEval(mk(1, 'ended'), ds(30, 0)).pass, '4 ended early: fail');
   ok(!LD.bossEval(mk(1, 'done'), ds(14, 0)).pass && LD.bossEval(mk(1, 'done'), ds(15, 0)).pass && LD.bossEval(mk(4, 'done'), ds(23, 0)).pass && !LD.bossEval(mk(4, 'done'), ds(22, 0)).pass, '4 cash needs 3 graded decisions per 4 hands (15 of 20, 23 of 30)');
   ok(LD.bossEval(mk(5, 'done', { place: 9 }), ds(15, 0.1)).pass && !LD.bossEval(mk(5, 'done', { place: 1 }), ds(14, 0)).pass, '4 MTT Bubble: 15 decisions; finishing place does not count');
   ok(LD.bossEval(mk(1, 'done'), ds(30, 0, 3)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0, 4)).pass, '4 at most 3 blunders');
-  ok(LD.bossEval(mk(1, 'done'), ds(30, 0.162)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.165)).pass, '4 the bar is 85 at tier 1 (85.0 passes, 84.8 fails)');
+  ok(LD.bossEval(mk(1, 'done'), ds(30, 0.162)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.166)).pass, '4 the bar is 85 at tier 1 (85.0 passes, 84.7 fails)');
+  {
+    const Lx = LD.empty(), e1 = mk(1, 'ended'), d1 = mk(1, 'done');
+    LD.bossPut(Lx, e1, ds(2, 0), 1); LD.bossPut(Lx, d1, ds(30, 0.3), 2);
+    ok(Lx.boss[1].runs[e1.id].length === 6 && Lx.boss[1].runs[d1.id][6] === LD.bossEval(d1, ds(30, 0.3)).acc && Math.abs(LD.ladder(Lx)[0].bestAcc - 74.1) < 1e-9, '4 an ended run keeps no score, so best try shows the finished one (74.1)');
+    const back = LD.merge(LD.empty(), JSON.parse(JSON.stringify(Lx)));
+    ok(back.boss[1].runs[d1.id][6] === 74.1 && back.boss[1].runs[e1.id].length === 6, '4 backups keep 7-field and 6-field runs');
+    // 84.96 shows as 85.0 and passes: judged as shown
+    const near = LD.bossEval(mk(1, 'done'), ds(30, 0.163));
+    ok(near.acc === 85 && near.pass, '4 judged at one decimal (84.96 shows and counts as 85.0)');
+    // a real pot: quality = exp(-loss / (0.1·pot)) for pots over 10bb
+    const pot = n => Array.from({ length: n }, () => ({ v: 'inacc', loss: 3, potBB: 100 }));
+    ok(Math.abs(LD.bossEval(mk(1, 'done'), pot(30)).acc - Math.round(1000 * Math.exp(-0.3)) / 10) < 1e-9, '4 pot-scaled: losing 3bb of a 100bb pot scores 74.1');
+  }
   ok(!LD.bossEval(mk(3, 'done'), ds(30, 0.14)).pass && LD.bossEval(mk(3, 'done'), ds(30, 0.127)).pass, '4 tier 3 asks for 88');
   const L = LD.empty(), run = mk(2, 'done');
   LD.bossPut(L, run, ds(30, 0.9), 1);
