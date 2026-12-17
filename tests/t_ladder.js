@@ -1,5 +1,5 @@
 /* Wave 1.3: Mastery Ladder, Boss Runs and the Blunder Queue (ladder.js): tier data, the lesson gate, unlocks and
-   skip-ahead, the EV-only boss gate, the queue's schedule, backup sanitize/merge and BK.run's cfg.boss.
+   skip-ahead, the accuracy boss gate, the queue's schedule, backup sanitize/merge and BK.run's cfg.boss.
    node tests/t_ladder.js */
 'use strict';
 const path = require('path'), fs = require('fs'), vm = require('vm');
@@ -21,8 +21,8 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   const sits = new Set(PT.SIT.map(s => s.id));
   ok(LD.TIERS.length === 5 && LD.TIERS.every(T => T.les.length === 3), '1 five tiers of three lessons');
   ok(LD.TIERS.every(T => T.les.every(l => l.sits.length && l.sits.every(s => sits.has(s)))), '1 every lesson situation is in PT.SIT');
-  ok(LD.TIERS.every(T => PT.POOLS.get(T.boss.pool) && T.boss.bar > 0), '1 every boss names a real pool and has a bar');
-  ok(LD.TIERS.slice(0, 4).every((T, i) => i === 0 || T.boss.bar <= LD.TIERS[i - 1].boss.bar), '1 cash boss bars never loosen up the ladder');
+  ok(LD.TIERS.every(T => PT.POOLS.get(T.boss.pool) && T.boss.acc >= 50 && T.boss.acc <= 100), '1 every boss names a real pool and has an accuracy bar');
+  ok(LD.TIERS.slice(0, 4).every((T, i) => i === 0 || T.boss.acc >= LD.TIERS[i - 1].boss.acc), '1 cash boss bars never loosen up the ladder');
   for (const T of LD.TIERS) for (let l = 1; l <= 3; l++) {
     PT.seed(T.t * 10 + l);
     const o = LD.lessonSpot(LD.lid(T.t, l), PT.rnd);
@@ -83,15 +83,17 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
 {
   const mk = (t, st, o) => Object.assign(PT.createRun(LD.bossCfg(t)), { status: st }, o || {});
   const ds = (n, loss, bl = 0) => Array.from({ length: n }, (x, i) => ({ v: i < bl ? 'blunder' : 'best', loss: i < bl ? 0 : loss }));
-  let r = LD.bossEval(mk(1, 'done', { heroNet: -60 }), ds(30, 0.2));
-  ok(r.pass && Math.abs(r.perDec - 0.2) < 1e-9, '4 pass at 0.20bb per decision while losing 60bb (luck does not fail a boss)');
+  // pot 0: quality = exp(-loss), so accuracy = 100·exp(-loss)
+  let r = LD.bossEval(mk(1, 'done', { heroNet: -60 }), ds(30, 0.1));
+  ok(r.pass && Math.abs(r.acc - 100 * Math.exp(-0.1)) < 1e-6, `4 pass at accuracy ${r.acc.toFixed(1)} while losing 60bb (luck does not fail a boss)`);
   r = LD.bossEval(mk(1, 'done', { heroNet: 90 }), ds(30, 0.8));
-  ok(!r.pass && /bar/.test(r.why), '4 fail at 0.80bb per decision while winning 90bb (luck does not pass one)');
+  ok(!r.pass && /accuracy/.test(r.why) && /bar is 85/.test(r.why), '4 fail at accuracy 44.9 while winning 90bb (luck does not pass one)');
   ok(!LD.bossEval(mk(1, 'ended'), ds(30, 0)).pass, '4 ended early: fail');
   ok(!LD.bossEval(mk(1, 'done'), ds(14, 0)).pass && LD.bossEval(mk(1, 'done'), ds(15, 0)).pass && LD.bossEval(mk(4, 'done'), ds(23, 0)).pass && !LD.bossEval(mk(4, 'done'), ds(22, 0)).pass, '4 cash needs 3 graded decisions per 4 hands (15 of 20, 23 of 30)');
   ok(LD.bossEval(mk(5, 'done', { place: 9 }), ds(15, 0.1)).pass && !LD.bossEval(mk(5, 'done', { place: 1 }), ds(14, 0)).pass, '4 MTT Bubble: 15 decisions; finishing place does not count');
   ok(LD.bossEval(mk(1, 'done'), ds(30, 0, 3)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0, 4)).pass, '4 at most 3 blunders');
-  ok(LD.bossEval(mk(1, 'done'), ds(30, 0.7)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.71)).pass, '4 the bar is inclusive (0.70 passes tier 1)');
+  ok(LD.bossEval(mk(1, 'done'), ds(30, 0.162)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.165)).pass, '4 the bar is 85 at tier 1 (85.0 passes, 84.8 fails)');
+  ok(!LD.bossEval(mk(3, 'done'), ds(30, 0.14)).pass && LD.bossEval(mk(3, 'done'), ds(30, 0.127)).pass, '4 tier 3 asks for 88');
   const L = LD.empty(), run = mk(2, 'done');
   LD.bossPut(L, run, ds(30, 0.9), 1);
   ok(!L.boss[2].passed && L.boss[2].runs[run.id][0] === 0, '4 a failed try is recorded');

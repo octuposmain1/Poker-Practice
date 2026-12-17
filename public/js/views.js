@@ -960,7 +960,7 @@ function bossBanner(run, items) {
   const r = PT.LADDER.bossEval(run, items.map(x => x.d)); if (!r) return '';
   const worst = items.filter(x => x.d.loss > 0.05).sort((a, b) => b.d.loss - a.d.loss).slice(0, 3);
   let h = `<div class="bossban ${r.pass ? 'pass' : 'fail'}"><h2>${r.pass ? `Boss Run ${r.t} passed` : `Boss Run ${r.t} not passed yet`}</h2>`;
-  h += `<p>${r.pass ? `You lost ${r.perDec.toFixed(2)}bb per decision over ${r.nDec} decisions (the bar is ${r.bar.toFixed(2)}bb) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
+  h += `<p>${r.pass ? `Your accuracy was ${r.acc.toFixed(1)} over ${r.nDec} decisions (the bar is ${r.bar}) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
   if (worst.length) h += `<p class="muted">Your costliest decisions:</p><div class="acts">${worst.map(x => `<button class="mini" data-bretry="${x.r.id}:${x.k}">Retry: ${STREET[x.d.st]}, ${esc(String(x.d.ch).toLowerCase())} (−${x.d.loss.toFixed(2)}bb)</button>`).join('')}</div>`;
   return h + `<div class="acts"><button class="btn" data-boss="${r.t}">${r.pass ? 'Play it again' : 'Try again'}</button><button class="btn ghost" data-goto="train">Back to Train</button></div></div>`;
 }
@@ -981,7 +981,7 @@ function renderTrain() {
     const pool = PT.POOLS.get(T.boss.pool), bl = T.bossPassed ? 'Boss passed' : T.lessonsDone ? 'Boss Run' : T.unlocked ? 'Boss Run (skip the lessons)' : 'Skip ahead: challenge the boss';
     return `<article class="tier${T.unlocked ? '' : ' locked'}"><h3>Tier ${T.t}: ${esc(T.name)} ${st}</h3><p class="muted" style="margin:0">${esc(T.blurb)} A lesson passes when ${pc(PT.LADDER.GOOD_MIN)} of your latest ${PT.LADDER.WINDOW} decisions are on the best line or an inaccuracy, with at most ${PT.LADDER.LES_BL} blunder.</p>
       <div class="lessons">${les}</div>
-      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass at ${T.boss.bar.toFixed(2)}bb per decision or less, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}, best ${T.bestPerDec.toFixed(2)}bb` : ''}</span></div></article>`;
+      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass with accuracy ${T.boss.acc} or more, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}${T.bestAcc != null ? `, best ${T.bestAcc.toFixed(1)}` : ''}` : ''}</span></div></article>`;
   }).join('') + '</div>';
   el.innerHTML = h;
   if ($('#qGo')) $('#qGo').onclick = () => startReview();
