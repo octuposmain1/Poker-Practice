@@ -277,6 +277,13 @@ tr.me td{color:var(--sel);font-weight:700}
 .lesson .trk i{display:block;height:100%;background:var(--best)}
 .badge.done{background:#1d6a47;color:#eafff4}
 .badge.boss{background:#6b3fa0;color:#f4ecff}
+.dcard{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:14px;background:var(--panel)}
+.dhead{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.dgrid{display:grid;grid-template-columns:repeat(5,28px);gap:6px;margin:14px 0 4px}
+.dg{display:block;width:28px;height:28px;border-radius:6px;background:var(--panel3)}.dg.v0{background:var(--best)}.dg.v1{background:var(--inacc)}.dg.v2{background:var(--bad)}.dg.v3{background:var(--blun)}
+.dv{font-weight:700}.dv.v0{color:var(--best)}.dv.v1{color:var(--inacc)}.dv.v2{color:var(--bad)}.dv.v3{color:var(--blun)}
+.dlist{margin-top:10px}.dpast,.cups{display:flex;gap:8px;flex-wrap:wrap}
+.badge.cup.gold{background:#8a6d1a;color:#fff6d6}.badge.cup.silver{background:#5d6673;color:#f2f4f7}.badge.cup.bronze{background:#7a4a24;color:#ffe9d6}
 .qcard{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:14px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between}
 .bossban{border-radius:12px;padding:12px 14px;margin:0 0 14px;border:1px solid var(--line)}
 .bossban.pass{background:rgba(95,214,160,.12);border-color:#2f7d5a}
@@ -399,6 +406,7 @@ body{padding-left:80px}
   <nav class="tabs" role="tablist" aria-label="Mode">
     <button class="tab" role="tab" data-mode="random" data-grp="play" aria-selected="true">Random spots</button>
     <button class="tab" role="tab" data-mode="pick" data-grp="play" aria-selected="false">Pick a spot</button>
+    <button class="tab" role="tab" data-mode="daily" data-grp="play" aria-selected="false">Daily Cup</button>
     <button class="tab" role="tab" data-mode="cash" data-grp="play" aria-selected="false">Cash session</button>
     <button class="tab" role="tab" data-mode="mtt" data-grp="play" aria-selected="false">Tournament</button>
     <button class="tab" role="tab" data-mode="results" data-grp="review" aria-selected="false">Overview</button>
@@ -432,6 +440,7 @@ body{padding-left:80px}
 <section class="view" id="history" hidden></section>
 <section class="view leaks" id="leaks" hidden></section>
 <section class="view train" id="train" hidden></section>
+<section class="view daily" id="daily" hidden></section>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div class="sheet" id="pickSheet" hidden><div class="in" role="dialog" aria-modal="true" aria-labelledby="pickT">
@@ -521,6 +530,7 @@ body{padding-left:80px}
 <script src="js/elo.js"></script>
 <script src="js/pools.js"></script>
 <script src="js/ladder.js"></script>
+<script src="js/daily.js"></script>
 <script src="js/storage.js"></script>
 <script src="js/coach.js"></script>
 <script src="js/solver.js"></script>

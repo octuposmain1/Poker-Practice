@@ -24,7 +24,7 @@ const RK = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
 const STREET = ['Preflop', 'Flop', 'Turn', 'River'];
 const VLABEL = { best: 'Best line', inacc: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' };
 const VRANK = { best: 0, inacc: 1, mistake: 2, blunder: 3 };
-const KIND = { random: 'Random spot', pick: 'Picked spot', natural: 'Full hand', cash: 'Cash session', sng: 'Sit & go', mtt: 'Tournament', drill: 'Drill' };
+const KIND = { random: 'Random spot', pick: 'Picked spot', natural: 'Full hand', cash: 'Cash session', sng: 'Sit & go', mtt: 'Tournament', drill: 'Drill', daily: 'Daily Cup' };
 const DRILL = { exact: 'Play it again', newcards: 'Same spot, new cards', newboard: 'Same hand, new board' };
 const cardTxt = c => PT.RANKS[c >> 2] + PT.SUITS[c & 3];
 const txtCards = s => { const out = []; s = s || ''; for (let i = 0; i + 1 < s.length; i += 2) { const r = PT.RANKS.indexOf(s[i]), u = PT.SUITS.indexOf(s[i + 1]); if (r >= 0 && u >= 0) out.push(r * 4 + u); } return out; };
@@ -147,7 +147,7 @@ document.addEventListener('keydown', e => {
     if (to != null) { e.preventDefault(); replayGo(to); }
     return;
   }
-  if (G.over) { if (k === 'n' || k === 'enter') { const b = $('#aNext'); if (b) { e.preventDefault(); b.click(); } } return; }
+  if (G.over || H.dailyDone) { if (k === 'n' || k === 'enter') { const b = $('#aNext'); if (b) { e.preventDefault(); b.click(); } } return; }
   if (!heroTurn() || e.repeat) return;
   if (/^[1-9]$/.test(k)) { const b = $$('#actions [data-o]')[+k - 1]; if (b) { e.preventDefault(); b.click(); } return; }
   if (k === 'r') { const num = $('#aNum'); if (num) { e.preventDefault(); num.focus(); num.select(); } return; }
@@ -172,7 +172,7 @@ function toggleStar(r, say) {
 for (const b of $$('.tab')) b.onclick = () => setTab(b.dataset.mode);
 /* The left rail groups the tabs: Play (random, pick, cash, mtt), Train, Review (results, history, leaks); the top bar
    shows the selected group's tabs. Each group remembers its last tab. */
-const GRP = { random: 'play', pick: 'play', cash: 'play', mtt: 'play', train: 'train', results: 'review', history: 'review', leaks: 'review' };
+const GRP = { random: 'play', pick: 'play', daily: 'play', cash: 'play', mtt: 'play', train: 'train', results: 'review', history: 'review', leaks: 'review' };
 const GRPNAME = { play: 'Play', train: 'Train', review: 'Review', settings: 'Settings' };
 const lastIn = load('pdt-lastTab', { play: 'random', review: 'results' });
 function markTabs() {
@@ -209,7 +209,7 @@ function park() {
 function setTab(t, o = {}) {
   park();
   tab = t; markTabs();
-  const sl = o.fresh || t === 'train' ? null : SLOTS[t]; // Train always opens on the ladder
+  const sl = o.fresh || t === 'train' || t === 'daily' ? null : SLOTS[t]; // Train always opens on the ladder, the Daily Cup on today's card
   if (sl) return restore(sl);
   G = null; H = null; play = null;
   if (t === 'random' || t === 'pick') {
@@ -222,7 +222,7 @@ function setTab(t, o = {}) {
 }
 function showPane(w) {
   pane = w;
-  for (const id of ['play', 'lobby', 'results', 'history', 'leaks', 'train']) $('#' + id).hidden = id !== w;
+  for (const id of ['play', 'lobby', 'results', 'history', 'leaks', 'train', 'daily']) $('#' + id).hidden = id !== w;
   $('#bar').hidden = !(w === 'play' && play && play.kind === 'spot');
 }
 function blankTable() {
@@ -337,6 +337,7 @@ function nextHand(tries = 0) {
     else if (play.kind === 'run') { if (play.run.status !== 'live') return showReport(play.run.id); Gm = PT.runSetupHand(play.run); }
     else if (play.kind === 'drill') Gm = PT.drillHand(play.rec, play.type, play.k);
     else if (play.kind === 'lesson') { Gm = PT.setupSpot(PT.LADDER.lessonSpot(play.les)); Gm.meta.mode = 'pick'; }
+    else if (play.kind === 'daily') { const sp = dailySpot(play.key, play.i); if (!sp) throw new Error('no daily spot'); Gm = PT.DAILY.game(sp); }
     else return;
   } catch (err) {
     console.error(err); showPane('play');
@@ -398,6 +399,7 @@ function logStreet() {
 function step() {
   if (!G || !play || play.kind === 'replay') return;
   clearTimeout(H.timer);
+  if (H.dailyDone) { render(); return; } // a Daily Cup spot is one decision: the hand stops there
   if (G.over) { finishHand(); render(); if (S.hideTypes && H.decisions.length) renderGrade(); return; }
   let a = PT.stepAction(G);
   if (a) {
@@ -419,9 +421,11 @@ function step() {
     // for a decision that is no longer on screen is ignored
     const hh = H, g = G, at = G.history.length;
     H.timer = setTimeout(() => {
-      SOLVER.evaluate(G, G.toAct, { mode: S.engine === 'fast' ? 'fast' : 'dcfr' }).then(E => {
+      // a Daily Cup spot: a fixed seed and an iteration-only budget, so it grades the same every time (no deep grade)
+      const dly = play.kind === 'daily';
+      SOLVER.evaluate(G, G.toAct, dly ? { seed: PT.DAILY.seedOf(play.key, play.i), budget: PT.DAILY.BUDGET, mode: 'dcfr' } : { mode: S.engine === 'fast' ? 'fast' : 'dcfr' }).then(E => {
         if (H !== hh || G !== g || G.history.length !== at || !heroTurn()) return;
-        H.E = E; H.deep = startDeep(E, []); renderActions();
+        H.E = E; H.deep = dly ? null : startDeep(E, []); renderActions();
       }, err => {
         if (err && err.name === 'StaleError') return;
         console.error(err);
@@ -542,7 +546,7 @@ function verdictOf(loss, potBB) {
   return 'blunder';
 }
 function choose(ch) {
-  if (!heroTurn() || H.solving) return;
+  if (!heroTurn() || H.solving || H.dailyDone) return;
   const h = G.toAct, E = H.E, hi = G.history.filter(x => x.kind !== 'post').length;
   // a raise no opponent can match in full plays as the all-in (the rest comes back), so it is graded and played as one
   if (ch.kind === 'raise') {
@@ -550,7 +554,9 @@ function choose(ch) {
     if (to >= PT.coverTo(G, h)) to = L.maxTo;
     if (to !== ch.to) ch = Object.assign({}, ch, { to });
   }
+  if (!E && play.kind === 'daily') return; // a Daily Cup answer needs its grade
   if (!E) { doAct({ i: h, kind: ch.kind, to: ch.to }); render(); H.timer = setTimeout(step, delay()); return; }
+  if (play.kind === 'daily' && !E.opts.some(o => !o.custom && o.kind === ch.kind && (ch.kind !== 'raise' || o.to === ch.to))) return; // only the listed options
   // a custom raise size the evaluation does not have yet: the worker that holds the evaluation adds it first
   if (ch.kind === 'raise' && !E.ctx && !E.opts.some(o => !o.custom && o.kind === 'raise' && o.to === ch.to)) {
     const L = PT.legal(G, h), to = Math.max(L.minTo, Math.min(L.maxTo, Math.round(ch.to)));
@@ -582,6 +588,7 @@ function choose(ch) {
   if (E.handoff) PT.offerHandoff(G, E.handoff);
   doAct({ i: h, kind: chosen.kind, to: chosen.to });
   H.E = null;
+  if (play.kind === 'daily') { dailyDone(d); renderGrade(); render(); return; }
   renderGrade(); render();
   // the automatic explanation waits for a deep grade that is on its way
   if (!hideLive() && S.auto && coach.ok) { if (d.solve.deep === 'run') d.autoEx = true; else if (d.v === 'mistake' || d.v === 'blunder') explain(d); }
@@ -639,14 +646,15 @@ function finishHand() {
   const hero = G.players[G.hero], run = play.kind === 'run' ? play.run : null, ds = H.decisions;
   const decs = { n: ds.length, loss: ds.reduce((s, d) => s + d.loss, 0), good: ds.filter(d => d.v === 'best').length };
   if (ds.length) {
-    const mode = play.kind === 'spot' ? (tab === 'pick' ? 'pick' : 'random') : play.kind === 'lesson' ? 'pick' : play.kind === 'run' ? run.kind : 'drill';
+    const mode = play.kind === 'spot' ? (tab === 'pick' ? 'pick' : 'random') : play.kind === 'lesson' ? 'pick' : play.kind === 'run' ? run.kind : play.kind === 'daily' ? 'daily' : 'drill';
     let label = G.meta.sitLabel || '';
+    if (play.kind === 'daily') label = `Daily Cup #${PT.DAILY.cupNo(play.key)} · spot ${play.i + 1}: ${label}`;
     if (run) label = `${KIND[run.kind]} · hand ${run.hands + 1}`;
     if (play.kind === 'drill') label = play.rec.label || label;
     const rec = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), mode, fmt: G.cfg.format, n: G.n,
       sit: G.meta.sit || null, label, pos: hero.pos, cards: hero.hand ? hero.hand.map(cardTxt).join('') : '',
-      net: +(G.results.net[G.hero] / BB).toFixed(2), loss: +decs.loss.toFixed(3), star: false, note: '',
+      net: G.over ? +(G.results.net[G.hero] / BB).toFixed(2) : 0, // a Daily Cup spot stops after its decision loss: +decs.loss.toFixed(3), star: false, note: '',
       hand: PT.handData(G), dec: ds.map(packDec)
     };
     if (G.prizes) rec.icm = 2; // ICM grades from the wager-aware, per-opponent bubble factor (older records: full-stack, max over opponents)
@@ -814,12 +822,13 @@ function renderActions() {
   const el = $('#actions');
   if (!G || !play) return;
   if (play.kind === 'replay') return renderReplayControls(el);
-  if (G.over) return renderEnd(el);
+  if (G.over || H.dailyDone) return renderEnd(el);
   if (!heroTurn()) {
     const p = G.players[G.toAct];
     el.innerHTML = `<span class="status">${p ? esc(p.name) + ' is thinking…' : 'Dealing…'}</span>`;
     return;
   }
+  if (play.kind === 'daily' && H.evalErr && !H.E) { el.innerHTML = '<span class="status">Could not grade this spot.</span> <button class="btn" id="aRetry">Try again</button>'; $('#aRetry').onclick = () => { H.evalErr = false; step(); }; return; }
   if ((!H.E && !H.evalErr) || H.solving) { el.innerHTML = '<span class="status" role="status">Your turn. <span class="solving">Solving…</span></span>'; return; }
   const L = PT.legal(G, G.hero);
   const opts = H.E ? H.E.opts.filter(o => !o.custom) : [{ kind: L.toCall ? 'fold' : 'check', label: L.toCall ? 'Fold' : 'Check' }, ...(L.toCall ? [{ kind: 'call', label: 'Call ' + fb(L.callAmt) }] : [])];
@@ -828,13 +837,14 @@ function renderActions() {
   const pot0 = PT.effPot(G, G.hero), cb0 = G.curBet;
   const sub = o => o.kind === 'check' ? 'free' : o.kind !== 'raise' ? '' : o.to >= L.maxTo ? 'all-in' : G.street === 0 ? (cb0 > 0 ? (o.to / cb0).toFixed(1) + '×' : '') : Math.round((o.to - cb0) / Math.max(1, pot0 + L.toCall) * 100) + '% pot';
   let h = `<div class="acts one">${opts.map((o, i) => `<button class="act ${cls(o)}" data-o="${i}"${i < 9 ? ` aria-keyshortcuts="${i + 1}"><kbd class="kb" aria-hidden="true">${i + 1}</kbd>` : '>'}${esc(ux(o.label))}${sub(o) ? `<small>${sub(o)}</small>` : ''}</button>`).join('')}</div>`;
-  if (L.canRaise && L.maxTo > L.minTo) {
+  const sizer = L.canRaise && L.maxTo > L.minTo && play.kind !== 'daily'; // a Daily Cup spot offers only its listed options
+  if (sizer) {
     const def = (opts.find(o => o.kind === 'raise') || { to: L.minTo }).to;
     const word = G.street > 0 && G.curBet === 0 ? 'Bet' : 'Raise to';
     h += `<div class="custom"><label class="kbd" for="aRange">Custom size</label><input type="range" id="aRange" min="${L.minTo}" max="${L.maxTo}" step="10" value="${def}"><input type="number" id="aNum" min="${L.minTo / BB}" max="${L.maxTo / BB}" step="0.1" value="${fb(def)}" inputmode="decimal" aria-label="Size in big blinds"><button class="act raise" id="aGo">${word} <span id="aLbl">${fu(def)}</span>${S.unit === 'chips' ? '' : 'bb'} <span id="aPct" class="pct"></span></button></div>`;
   }
   // the buttons show their number keys; this line lists the letter keys (keyboard devices only)
-  const also = [opts.some(o => o.kind === 'fold') ? 'F fold' : '', 'C ' + (L.toCall ? 'call' : 'check'), L.canRaise ? 'R size' : '', L.canRaise ? 'A all-in' : ''].filter(Boolean);
+  const also = [opts.some(o => o.kind === 'fold') ? 'F fold' : '', 'C ' + (L.toCall ? 'call' : 'check'), sizer ? 'R size' : '', L.canRaise && play.kind !== 'daily' ? 'A all-in' : ''].filter(Boolean);
   h += `<span class="kbd kbonly">Also: ${also.join(' · ')}</span>`;
   el.innerHTML = h;
   el.querySelectorAll('[data-o]').forEach(b => b.onclick = () => choose(opts[+b.dataset.o]));
@@ -860,6 +870,7 @@ function renderEnd(el) {
   if (k === 'spot') pri = `<button class="btn pri" id="aNext">Next spot</button>${tab === 'pick' ? '<button class="btn ghost" id="aEdit">Change spot</button>' : ''}`;
   else if (run) pri = run.status === 'live' ? '<button class="btn pri" id="aNext">Next hand</button>' : '<button class="btn pri" id="aNext">See the report</button>';
   else if (k === 'lesson') pri = '<button class="btn pri" id="aNext">Next hand</button><button class="btn ghost" id="aBack">Back to Train</button>';
+  else if (k === 'daily') { const nx = PT.DAILY.nextSpot(DLY.L.days[play.key]); pri = `<button class="btn pri" id="aNext">${nx >= 0 ? `Next spot (${nx + 1} of ${PT.DAILY.N})` : 'See the result'}</button><button class="btn ghost" id="aBack">Back to the Daily Cup</button>`; }
   else if (play.review) pri = `${reviewsDue().length ? '<button class="btn pri" id="aNext">Next review</button>' : ''}<button class="btn${reviewsDue().length ? ' ghost' : ' pri'}" id="aBack">Back to Train</button>`;
   else pri = `<button class="btn pri" id="aNext">Drill again</button><button class="btn ghost" id="aBack">${esc(play.back && play.back.label || 'Back')}</button>`;
   pri = pri.replace('id="aNext">', 'id="aNext" aria-keyshortcuts="N"><kbd class="kb" aria-hidden="true">N</kbd>');
@@ -891,7 +902,7 @@ function renderEnd(el) {
     nt.oninput = () => { typed(); clearTimeout(NOTE.t); NOTE.t = setTimeout(flushNote, 500); };
     nt.onchange = () => { typed(); flushNote(); toast('Note saved.'); };
   }
-  if ($('#aNext')) $('#aNext').onclick = () => { if (H) { clearTimeout(H.timer); H.auto = 0; } if (run && run.status !== 'live') showReport(run.id); else if (play.review) startReview(); else nextHand(); };
+  if ($('#aNext')) $('#aNext').onclick = () => { if (H) { clearTimeout(H.timer); H.auto = 0; } if (run && run.status !== 'live') showReport(run.id); else if (play.review) startReview(); else if (k === 'daily') startDaily(play.key); else nextHand(); };
   if ($('#aEdit')) $('#aEdit').onclick = () => { fillPick(); openSheet('#pickSheet'); };
   if ($('#aBack')) $('#aBack').onclick = goBack;
   if ($('#aStop')) $('#aStop').onclick = () => { clearTimeout(H.timer); H.auto = 0; renderActions(); };
@@ -900,7 +911,7 @@ function renderEnd(el) {
     clearTimeout(H.timer); H.auto = 0;
     if (k === 'drill') return startDrill(play.rec, b.dataset.drill, play.k, play.back);
     const kk = $('#aDec') ? +$('#aDec').value : exam() ? 0 : worstIdx(rec);
-    const label = k === 'spot' ? 'Back to the spot' : k === 'lesson' ? 'Back to the lesson' : run.kind === 'cash' ? 'Back to the session' : 'Back to the tournament';
+    const label = k === 'spot' ? 'Back to the spot' : k === 'lesson' ? 'Back to the lesson' : k === 'daily' ? 'Back to the Daily Cup' : run.kind === 'cash' ? 'Back to the session' : 'Back to the tournament';
     startDrill(rec, b.dataset.drill, kk, { slot: { G, H, play }, label });
   });
 }
@@ -1225,6 +1236,34 @@ function ladBoss(run) {
   const r = PT.LADDER.bossPut(LAD.L, run, decs, Date.now());
   ladSave();
   return r;
+}
+/* The Daily Cup ledger (daily.js): one entry per day, the first answer to each spot counts. Kept apart from Elo. */
+const DLY = { L: PT.DAILY.sanitize(load('pdt-daily', null)), cache: new Map() };
+const dlySave = () => store('pdt-daily', DLY.L);
+const dailyToday = () => PT.DAILY.dayKey(new Date());
+/* A day can be played from the first cup to today, never ahead */
+const dailyOpen = k => PT.DAILY.keyValid(k) && k >= PT.DAILY.EPOCH && k <= dailyToday();
+function dailyDay(k) {
+  if (!DLY.cache.has(k)) { DLY.cache.set(k, PT.DAILY.generate(k)); if (DLY.cache.size > 8) DLY.cache.delete(DLY.cache.keys().next().value); }
+  return DLY.cache.get(k);
+}
+function dailySpot(k, i) { const d = dailyDay(k); return d && d.spots[i] || null; }
+/* Play a day's next unanswered spot (or the one asked for, if still open); a finished day shows its card */
+function startDaily(k, i) {
+  if (H) clearTimeout(H.timer);
+  if (!dailyOpen(k)) { G = null; H = null; play = null; return showView('daily'); }
+  const e = DLY.L.days[k], nx = i != null && i >= 0 && i < PT.DAILY.N && !(e && e.p[i]) ? i : PT.DAILY.nextSpot(e);
+  if (nx < 0) { G = null; H = null; play = null; DV.key = k; return showView('daily'); }
+  park(); play = { kind: 'daily', key: k, i: nx, back: { view: 'daily', label: 'Back to the Daily Cup' } };
+  nextHand();
+}
+/* After the answer: save the hand (history, Blunder Queue) and the day's ledger */
+function dailyDone(d) {
+  H.dailyDone = true;
+  finishHand();
+  const today = dailyToday(), e = PT.DAILY.answer(DLY.L, play.key, play.i, { v: d.v, loss: d.loss, ch: d.opts[d.idx].label, best: d.opts[d.best].label }, today, Date.now());
+  dlySave();
+  if (e && e.done) { const r = PT.DAILY.result(e); setTimeout(() => toast(`Daily Cup #${PT.DAILY.cupNo(play ? play.key : today)} done: ${r.pts} of ${r.max}${r.crown ? '. Daily Crown!' : '.'}`), 300); }
 }
 const PENDING = new Map();
 let pdelT = 0, pdelBusy = false, pdelAgain = false, pdelLast = 0;
