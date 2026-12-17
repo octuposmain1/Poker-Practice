@@ -33,6 +33,15 @@ const GH_TIMEOUT_MS = 120_000;
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const CONTEXT_DOCS = ['ARCHITECTURE.md', 'DECISIONS.md', 'ROADMAP.md', 'PLAN.md', 'STATUS.md', 'SYNC_NOTES.md'];
 const MAX_DIFF = 600_000;
+// Generated data (Daily Cup grade packs) would crowd the code out of the diff: keep one sample file, list the rest.
+const GENERATED = /^public\/daily\/\d{4}-\d{2}-\d{2}\.json$/;
+function slimDiff(diff) {
+  const parts = diff.split(/(?=^diff --git )/m), keep = [], gen = [];
+  let sample = '';
+  for (const p of parts) { const m = /^diff --git a\/(\S+)/.exec(p); if (m && GENERATED.test(m[1])) { if (!gen.length) sample = p; gen.push(m[1]); } else keep.push(p); }
+  if (gen.length < 2) return diff;
+  return keep.join('') + sample + `\n[${gen.length - 1} more generated files like the one above left out: ${gen.slice(1).join(', ')}]\n`;
+}
 const MAX_DOC = 40_000;
 const MAX_COMMENT = 60_000;
 const MARKER = 'gemini-review';
@@ -215,6 +224,7 @@ async function reviewPR(n, { force = false, allowUntrustedSha = '' } = {}) {
   log(`reviewing PR #${n} @ ${sha.slice(0, 7)}`);
   // Diff pinned to the exact SHAs we tag the comment with (a push mid-run can't mislabel it).
   let diff = await gh(`repos/${REPO}/compare/${pr.base.sha}...${sha}`, { accept: 'application/vnd.github.diff' });
+  diff = slimDiff(diff);
   if (diff.length > MAX_DIFF) diff = diff.slice(0, MAX_DIFF) + '\n…[diff truncated]';
   let review = askGemini(prPrompt(pr, diff, readDocs()));
   if (review.length > MAX_COMMENT) review = review.slice(0, MAX_COMMENT) + '\n…[truncated]';

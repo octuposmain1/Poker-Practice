@@ -3,7 +3,7 @@
 'use strict';
 const OPP = [['mix', 'Mixed table'], ['reg', 'Regs (balanced)'], ['station', 'Calling stations'], ['nit', 'Nits'], ['maniac', 'Maniacs']];
 const GRADES = [['0', 'Show after each decision'], ['1', 'Exam mode: hidden until the report']];
-const MODES = [['all', 'All hands'], ['spots', 'Random and picked spots'], ['cash', 'Cash sessions'], ['sng', 'Sit & gos'], ['mtt', 'Multi-table tournaments'], ['drill', 'Drills only']];
+const MODES = [['all', 'All hands'], ['spots', 'Random and picked spots'], ['cash', 'Cash sessions'], ['sng', 'Sit & gos'], ['mtt', 'Multi-table tournaments'], ['drill', 'Drills only'], ['daily', 'Daily Cup']];
 const DATES = [['all', 'Any time'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']];
 const selHTML = (id, val, opts, cls) => `<select ${id ? `id="${id}"` : ''}${cls ? ` class="${cls}"` : ''}>${opts.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(val) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
 const worstV = r => r.dec.reduce((w, d) => VRANK[d.v] > VRANK[w] ? d.v : w, 'best');
@@ -85,7 +85,7 @@ function toast(msg, undo) {
 
 /* ---------- Views ---------- */
 function showView(v) { showPane(v); renderView(v); window.scrollTo(0, 0); }
-function renderView(v) { if (v === 'results') renderResults(); else if (v === 'history') renderHistory(); else if (v === 'leaks') renderLeaks(); else if (v === 'train') renderTrain(); }
+function renderView(v) { if (v === 'results') renderResults(); else if (v === 'history') renderHistory(); else if (v === 'leaks') renderLeaks(); else if (v === 'train') renderTrain(); else if (v === 'daily') renderDaily(); }
 function refreshView() { if (pane === 'lobby') showLobby(tab); else if (pane !== 'play') renderView(pane); }
 
 /* ---------- Runs: titles, lifecycle ---------- */
@@ -217,6 +217,10 @@ function renderRunbar() {
     if (r.cfg.boss) info.unshift(`<span class="badge boss" title="Passed on EV lost per decision, not on chips won">Boss Run ${r.cfg.boss}</span>`);
     info.push(r.cfg.rated ? `<span class="badge rated" title="This table counts toward your Elo. Grades show when each hand ends.">Rated · Elo ${Math.round(ELO.S.r)}</span>` : '<span class="badge" title="Practice: this table does not change your Elo">Unrated</span>');
     btns = live ? `<button class="btn ghost" id="rbPause">Pause</button><button class="btn ghost" id="rbEnd">${endArm ? 'Click again to end' : 'End early'}</button>` : '<button class="btn" id="rbReport">See the report</button>';
+  } else if (play.kind === 'daily') {
+    const e = DLY.L.days[play.key], n = e ? e.p.filter(Boolean).length : 0, pr = play.key !== dailyToday() || !!(e && !e.on);
+    info.push(`<span class="badge boss">Daily Cup #${PT.DAILY.cupNo(play.key)}</span>`, `Spot <b>${play.i + 1}</b> of ${PT.DAILY.N}`, `${n} answered`, play.replay ? '<span class="muted">Replay: your first answer stands</span>' : pr ? '<span class="muted">Practice: not today\'s cup</span>' : 'One answer per spot');
+    btns = '<button class="btn ghost" id="rbBack">Back to the Daily Cup</button>';
   } else if (play.kind === 'lesson') {
     const L = PT.LADDER.lessonOf(play.les), st = PT.LADDER.lessonStat(LAD.L, play.les);
     info.push(`<span class="badge boss">Tier ${L.t} lesson</span>`, `<b>${esc(L.name)}</b>`, st.done ? 'Passed' : `${st.n} of ${st.need} decisions · ${pc(st.good)} good`);
@@ -776,7 +780,7 @@ function handText(r) {
   if (r.note) out.push('Note: ' + r.note);
   return out.join('\n');
 }
-const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list, elo: ELO.L, ladder: LAD.L });
+const backupJSON = () => JSON.stringify({ version: 1, app: 'poker-decision-trainer', exportedAt: new Date().toISOString(), hands: HIST.list, runs: RUNS.list, elo: ELO.L, ladder: LAD.L, daily: DLY.L });
 /* Download: inside Claude, the page's downloads capability; elsewhere a normal browser download (Blob + <a download>).
    Copy backup stays as the way out when neither works. */
 const DL = { fn: null, native: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function' && 'download' in document.createElement('a') };
@@ -922,7 +926,9 @@ async function importBackup(file) {
   const eloIn = data && !Array.isArray(data) && data.elo ? PT.ELO.sanitize(data.elo) : null, nElo = eloIn ? Object.keys(eloIn.e).length + eloIn.base.n : 0;
   const ladIn = data && !Array.isArray(data) && data.ladder ? PT.LADDER.sanitize(data.ladder) : null;
   const nLad = ladIn ? Object.keys(ladIn.les).length + Object.keys(ladIn.boss).length + Object.keys(ladIn.q).length : 0;
-  if (!hands.length && !runsIn.length && !nElo && !nLad) { toast('No hands or sessions found in that file.'); return; }
+  const dlyIn = data && !Array.isArray(data) && data.daily ? PT.DAILY.sanitize(data.daily) : null, nDly = dlyIn ? Object.keys(dlyIn.days).length : 0;
+  if (nDly) { DLY.L = PT.DAILY.merge(DLY.L, dlyIn); dlySave(); } // Daily Cup days: a finished day stays finished
+  if (!hands.length && !runsIn.length && !nElo && !nLad && !nDly) { toast('No hands or sessions found in that file.'); return; }
   if (nElo) { ELO.L = PT.ELO.merge(ELO.L, eloIn); eloSave(); } // the rating's ledger: imported hands alone never change it
   if (nLad) { LAD.L = PT.LADDER.merge(LAD.L, ladIn); ladSave(); } // ladder progress and the queue: passed stays passed
   const sync = [], ids = [];
@@ -989,6 +995,55 @@ function renderTrain() {
   wireBoss(el);
 }
 
+/* ---------- Daily Cup (daily.js): today's 15 spots, the grid, sharing and the Trophy Case ---------- */
+const DV = { key: null };
+const CUPNAME = { gold: 'Gold Cup', silver: 'Silver Cup', bronze: 'Bronze Cup' };
+const monthName = ym => new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 1).toLocaleDateString([], { month: 'long', year: 'numeric' });
+const dayName = k => new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10)).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+function dailyGrid(r) {
+  return `<div class="dgrid" role="img" aria-label="${r.grid.map((v, i) => `spot ${i + 1}: ${v < 0 ? 'not played' : VLABEL[Object.keys(VRANK)[v]]}`).join(', ')}">${r.grid.map(v => `<i class="dg v${v}"></i>`).join('')}</div>`;
+}
+function dailyLink(k) { return location.href.split('#')[0] + '#daily=' + k; }
+async function shareDaily(k) {
+  const e = DLY.L.days[k], txt = PT.DAILY.shareText(e, k, dailyLink(k));
+  if (!txt) return;
+  try { if (navigator.share) { await navigator.share({ text: txt }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(txt); toast('Copied. Paste it anywhere.'); } catch (err) { prompt('Copy your result:', txt); }
+}
+/* Chips display for a spot's row: cash spots at $1/$2; tournament spots stay in bb (no level to convert at) */
+function dux(i, t) { const sp = dailySpot(DV.key && dailyOpen(DV.key) ? DV.key : dailyToday(), i); return sp && sp.fmt === 'cash' ? PT.ELO.units(t, { unit: S.unit === 'chips' ? 'chips' : 'bb', cash: true, usd: 2, bbc: null }) : t; }
+function renderDaily() {
+  const el = $('#daily'), today = dailyToday(), k = DV.key && dailyOpen(DV.key) ? DV.key : today;
+  if (!dailyOpen(k)) { el.innerHTML = `<h1>Daily Cup</h1><p class="lede">The first Daily Cup opens on ${esc(dayName(PT.DAILY.EPOCH))}. Check your device's date if that has passed.</p>`; return; }
+  const e = DLY.L.days[k], r = e ? PT.DAILY.result(e) : null, T = PT.DAILY.trophies(DLY.L, today), past = k !== today;
+  // practice: a day that cannot count (finished: not every answer on its own day; unfinished: no longer its day)
+  const pr = r && r.done ? !r.on : past || !!(e && !e.on);
+  const no = PT.DAILY.cupNo(k), nx = PT.DAILY.nextSpot(e);
+  let h = `<h1>Daily Cup</h1><p class="lede">Fifteen spots, the same for everyone today: six preflop, four flops, three turns and two rivers. Your first answer to each spot counts. Best line scores 3, an inaccuracy 2, a mistake 1. Finish with no mistakes or blunders for a Daily Crown.</p>`;
+  h += `<section class="dcard"><div class="dhead"><div><h2 style="margin:0">#${no} · ${esc(dayName(k))}${pr ? ' <span class="badge">Practice</span>' : ''}</h2>`;
+  h += `<p class="muted" style="margin:4px 0 0">${r && r.done ? `${r.pts} of ${r.max} points${r.crown ? ' · <b>Daily Crown</b> 👑' : r.clean ? ' · no mistakes' : ''} · ${r.loss.toFixed(1)}bb EV lost` : r && r.n ? `${r.n} of ${PT.DAILY.N} answered · ${r.pts} points so far` : 'Not started'}${pr ? ' · practice: only a cup played on its own day counts toward trophies' : ''}</p></div>`;
+  h += `<div class="acts">${!r || !r.done ? `<button class="btn pri" id="dPlay">${r && r.n ? 'Continue' : 'Play'} (spot ${nx + 1})</button>` : `<button class="btn pri" id="dShare">Share</button>`}${past ? '<button class="btn ghost" id="dToday">Today\'s cup</button>' : ''}</div></div>`;
+  h += dailyGrid(r || { grid: Array(PT.DAILY.N).fill(-1) });
+  if (r && r.n) {
+    h += `<table class="stack dlist"><thead><tr><th>#</th><th>Spot</th><th>You</th><th>Best</th><th class="n">Lost</th><th></th></tr></thead><tbody>${e.p.map((x, i) => x ? `<tr><td>${i + 1}</td><td>${esc(dailySpot(k, i) ? dailySpot(k, i).label : '')}</td><td><span class="dv v${x[0]}">${VLABEL[Object.keys(VRANK)[x[0]]]}</span> ${esc(dux(i, x[2]))}</td><td>${esc(dux(i, x[3]))}</td><td class="n">${esc(dux(i, x[1].toFixed(2) + 'bb'))}</td><td><button class="mini" data-spot="${i}" title="Play this spot again as practice (your first answer stands)">Replay</button></td></tr>` : '').join('')}</tbody></table>`;
+  }
+  h += '</section>';
+  const m = T.now;
+  h += `<h2>Trophy Case</h2><div class="figs"><div class="fig"><b>${T.streak.cur}</b><span>Day streak (best ${T.streak.best})</span></div><div class="fig"><b>${T.crowns}</b><span>Daily Crowns</span></div><div class="fig"><b>${m.pts}</b><span>${esc(monthName(m.ym))} points${m.next ? ` · ${m.next[1] - m.pts} to ${CUPNAME[m.next[0]]}` : ''}</span></div><div class="fig"><b>${T.best ? T.best.pts : '–'}</b><span>Best day${T.best ? ` (#${PT.DAILY.cupNo(T.best.k)})` : ''}</span></div></div>`;
+  const cups = T.months.filter(x => x.cup);
+  h += `<p class="muted">Monthly Cups: Bronze at ${PT.DAILY.CUPS[2][1]} points, Silver at ${PT.DAILY.CUPS[1][1]}, Gold at ${PT.DAILY.CUPS[0][1]}. Only a cup finished on its own day counts.</p>`;
+  if (cups.length) h += `<div class="cups">${cups.map(x => `<span class="badge cup ${x.cup}">${CUPNAME[x.cup]} · ${esc(monthName(x.ym))} · ${x.pts}</span>`).join('')}</div>`;
+  const earlier = [];
+  for (let i = 1; i <= 7; i++) { const d = PT.DAILY.addDays(today, -i); if (d < PT.DAILY.EPOCH) break; earlier.push(d); }
+  if (earlier.length) h += `<h2>Earlier cups</h2><p class="muted">Play them for practice. They show their score but never count toward streaks or cups.</p><div class="dpast">${earlier.map(d => { const x = DLY.L.days[d], rr = x ? PT.DAILY.result(x) : null; return `<button class="btn ghost" data-day="${d}">#${PT.DAILY.cupNo(d)} · ${esc(dayName(d))}${rr ? ` · ${rr.done ? rr.pts + '/' + rr.max : rr.n + '/' + PT.DAILY.N}` : ''}</button>`; }).join('')}</div>`;
+  el.innerHTML = h;
+  if ($('#dPlay')) $('#dPlay').onclick = () => startDaily(k);
+  if ($('#dShare')) $('#dShare').onclick = () => shareDaily(k);
+  if ($('#dToday')) $('#dToday').onclick = () => { DV.key = null; renderDaily(); };
+  el.querySelectorAll('[data-spot]').forEach(b => b.onclick = () => startDaily(k, +b.dataset.spot));
+  el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { DV.key = b.dataset.day; renderDaily(); });
+}
+
 const LV = { drills: true, mode: 'all', date: 'all', icm: 'all', sort: 'total' };
 const LEAK_MIN = 5; // decisions a situation needs before it can be called your biggest leak
 const TRAIN = { 'Preflop: open first in': 'rfi', 'Preflop: BB vs open': 'bbDefend', 'Preflop: facing an open': 'vsOpen', 'Preflop: facing a 3-bet': 'vs3bet', 'Preflop: facing a 4-bet+': 'vs4bet', 'Preflop: push or fold': 'pushfold', 'Preflop: facing an all-in': 'vsJam', 'Preflop: squeeze spot': 'squeeze', 'Flop: betting as the aggressor': 'cbetIP', 'Flop: facing a bet': 'vsCbet', 'Flop: facing a raise': 'vsCheckRaise', 'Turn: betting as the aggressor': 'turnBarrel', 'Turn: facing a bet': 'vsTurnBet', 'River: betting as the aggressor': 'riverValue', 'River: facing a bet': 'riverCatch' };
@@ -1049,4 +1104,15 @@ const tableRO = new ResizeObserver(() => {
 tableRO.observe($('#tw'));
 syncBar(); fillPick();
 PT.initStrategy();
-setTab('random', { fresh: true });
+/* A shared Daily Cup link (#daily=YYYY-MM-DD, &s=N for a spot) opens that cup; a day still ahead opens today's */
+function openDailyLink() {
+  const l = PT.DAILY.parseLink(location.hash);
+  if (!l) return false;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* sandboxed page: the hash stays */ }
+  DV.key = dailyOpen(l.key) ? l.key : null;
+  setTab('daily', { fresh: true, keepDay: true });
+  if (l.s != null && DV.key) startDaily(DV.key, l.s);
+  return true;
+}
+window.addEventListener('hashchange', openDailyLink);
+if (!openDailyLink()) setTab('random', { fresh: true });
