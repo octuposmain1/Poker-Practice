@@ -91,7 +91,7 @@ if (want(1)) {
   const get = (p, m = 'GET', body) => new Promise(r => { const q = http.request({ host: '127.0.0.1', port, path: p, method: m, headers: body ? { 'Content-Type': 'application/json' } : {} }, res => { let b = ''; res.on('data', d => b += d); res.on('end', () => r({ c: res.statusCode, h: res.headers, b })); }); if (body) q.write(body); q.end(); });
   const iso = h => h['cross-origin-opener-policy'] === 'same-origin' && h['cross-origin-embedder-policy'] === 'require-corp' && h['cross-origin-resource-policy'] === 'same-origin';
   const a = await get('/');
-  ok(a.c === 200 && /text\/html/.test(a.h['content-type']) && /Poker Decision Trainer/.test(a.b), `1 / serves index.html (${a.c}, ${a.h['content-type']})`);
+  ok(a.c === 200 && /text\/html/.test(a.h['content-type']) && /Calculated/.test(a.b), `1 / serves index.html (${a.c}, ${a.h['content-type']})`);
   const files = ['/index.html', '/js/core.js', '/js/worker.js', '/js/storage.js', '/js/coach.js', '/js/solver.js', '/_headers', '/nope.txt', '/js/'];
   const res = await Promise.all(files.map(f => get(f)));
   ok(res.every(r => iso(r.h)), `1 COOP/COEP/CORP on every route, 404s included: ${files.map((f, i) => f + ' ' + res[i].c).join(', ')}`);

@@ -917,7 +917,7 @@ async function importBackup(file) {
   try { data = JSON.parse(await file.text()); } catch (e) { toast('That file is not valid JSON.'); return; }
   const rawH = Array.isArray(data) ? data.filter(x => x && x.dec) : data && Array.isArray(data.hands) ? data.hands : null;
   const rawR = Array.isArray(data) ? data.filter(x => x && x.typ === 'run') : data && Array.isArray(data.runs) ? data.runs : [];
-  if (!rawH) { toast('That file is not a Poker Decision Trainer backup.'); return; }
+  if (!rawH) { toast('That file is not a Calculated backup.'); return; }
   const hands = rawH.slice(0, 5000).map(BK.hand).filter(Boolean), runsIn = rawR.slice(0, 500).map(BK.run).filter(Boolean);
   const eloIn = data && !Array.isArray(data) && data.elo ? PT.ELO.sanitize(data.elo) : null, nElo = eloIn ? Object.keys(eloIn.e).length + eloIn.base.n : 0;
   const ladIn = data && !Array.isArray(data) && data.ladder ? PT.LADDER.sanitize(data.ladder) : null;
