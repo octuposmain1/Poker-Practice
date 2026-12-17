@@ -1368,8 +1368,8 @@ const storePdel = () => store('pdt-pending-del', [...PDEL]);
 /* Save one changed hand or run: to IndexedDB at once, to the account once it is ready */
 async function dbSet(x) {
   PDS.put(x);
+  if (!HIST.ready) { PENDING.set(x.id, x); return; } // replayed through here once the lists are loaded
   if (CLD.signedIn) CLD.queue(x.id, 'set');
-  if (!HIST.ready) { PENDING.set(x.id, x); return; }
   if (!HIST.col) return;
   try { await HIST.col.doc(x.id).set(x); } catch (e) { console.warn('Could not save to account:', e); }
 }
@@ -1436,6 +1436,8 @@ function rowsOf(r) {
 const stampOf = x => Math.max(x.t || 0, x.ed || 0);
 /* ---------- Account sync (cloud.js, ADR-015): off inside claude.ai, which syncs through its own account ---------- */
 CLD.S.getDoc = id => HIST.list.find(x => x.id === id) || RUNS.list.find(x => x.id === id) || null;
+CLD.S.ready = () => HIST.ready;
+CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !l || stampOf(d) > stampOf(l); };
 const CLM = { t: {}, busy: false, last: 0 };
 const LEDGER = {
   elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => PT.ELO.merge(a, PT.ELO.sanitize(b)) },
@@ -1443,22 +1445,26 @@ const LEDGER = {
   daily: { get: () => DLY.L, set: v => { DLY.L = v; store('pdt-daily', DLY.L); }, merge: (a, b) => PT.DAILY.merge(a, PT.DAILY.sanitize(b)) },
 };
 const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-async function metaSync(k) {
-  const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before);
-  const v = await CLD.syncMeta(k, before, L.merge, sameJ);
-  if (v === before) return;
+/* Merge one ledger with the account's copy (cur: already read) and write it back. A failure is retried in half a
+   minute and reported; a ledger that changed meanwhile is merged and sent again. */
+async function metaSync(k, cur) {
+  const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before), uid = CLD.user && CLD.user.id;
+  let v;
+  try { v = await CLD.syncMeta(k, before, L.merge, sameJ, cur); }
+  catch (e) { if (CLD.signedIn && CLD.user.id === uid) { clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(() => {}), 30000); } throw e; }
+  if (!CLD.signedIn || CLD.user.id !== uid || v === before) return;
   // a hand or regrade changed the ledger while this was out: merge, and send the result again
   if (L.get() !== before || JSON.stringify(L.get()) !== snap) { const m = L.merge(L.get(), v); if (!sameJ(m, L.get())) L.set(m); cloudMeta(k); return; }
   if (!sameJ(v, before)) L.set(v);
 }
 /* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
-function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e)), 4000); }
+function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e && e.code || e)), 4000); }
 /* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes. Right after a
    sign-in (CLD.needsUp, kept until done so a failed first pass is retried): afterwards, queue what this device has that
    the account lacks or holds an older copy of. Every step checks that the account is still the one it started with.
    Returns the error that stopped it, if any. */
 async function cloudSync() {
-  if (!CLD.signedIn) return null;
+  if (!CLD.signedIn || !HIST.ready) return null;
   if (CLM.busy) { CLM.again = true; return null; }
   CLM.busy = true; CLM.last = Date.now();
   const uid = CLD.user.id, same = () => CLD.signedIn && CLD.user.id === uid;
@@ -1484,18 +1490,21 @@ async function cloudSync() {
       if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
       RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       storeHands(); storeRuns();
-      for (const x of chg) if (!gone.has(x.id)) PDS.put(x); // new and changed ones reach IndexedDB too
+      const kept = new Set(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id)));
+      for (const x of chg) if (kept.has(x.id)) PDS.put(x); // new and changed ones reach IndexedDB too (past the history cap: not kept)
       if (gone.size) { PDS.del('hands', [...gone]); PDS.del('runs', [...gone]); }
     }
     if (up) {
-      const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || stampOf(x) > stampOf(y) || (x.typ === 'run' && (x.hands || 0) > (y.hands || 0)); });
+      const ahead = (x, y) => x.typ === 'run' ? (x.hands || 0) > (y.hands || 0) || (x.status !== 'live' && y.status === 'live') || (!!x.summary && (!y.summary || (x.ed || 0) > (y.ed || 0))) : stampOf(x) > stampOf(y);
+      const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || ahead(x, y); }); // what mergeRun would take
       CLD.queueAll(mine.map(x => x.id));
       CLD.upDone(uid);
     }
-    for (const k of Object.keys(LEDGER)) { if (!same()) return null; await metaSync(k); }
+    const all = await CLD.metaAll();
+    for (const k of Object.keys(LEDGER)) { if (!same()) return null; try { await metaSync(k, all[k] || { v: null, ver: 0 }); } catch (e) { if (!err) err = e; } }
     if (same()) await CLD.flush();
     const st = CLD.status();
-    if (st.error && st.pending) err = { code: st.error };
+    if (!err && st.error && st.pending) err = { code: st.error };
   } catch (e) { console.warn('Account sync:', e); err = e; }
   finally {
     CLM.busy = false;
@@ -1505,7 +1514,7 @@ async function cloudSync() {
   return err;
 }
 /* Signed in on this device: pull first, then everything kept here that the account lacks goes up */
-CLD.S.onauth = u => { ACC.info = null; if (u && HIST.ready) cloudSync(); };
+CLD.S.onauth = u => { if (typeof ACC !== 'undefined') ACC.info = null; if (u && HIST.ready) cloudSync(); };
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });

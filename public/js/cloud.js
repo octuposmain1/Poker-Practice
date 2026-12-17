@@ -48,7 +48,10 @@ function make(env) {
   let A = read('pdt-acct', null);
   if (!A || typeof A.token !== 'string' || !A.user) A = null;
   let OB = read('pdt-outbox', {}); if (!OB || typeof OB !== 'object' || Array.isArray(OB)) OB = {};
-  const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, getDoc: null, onchange: null, onauth: null };
+  /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
+     keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
+  const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: null, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
+  const auth = u => { if (S.onauth) try { S.onauth(u); } catch (e) { console.warn('onauth:', e); } };
   const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
   const saveOB = () => write('pdt-outbox', OB);
   const changed = () => { if (S.onchange) try { S.onchange(status()); } catch (e) { /* the page's problem */ } };
@@ -67,17 +70,17 @@ function make(env) {
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
-  function drop() { A = null; OB = {}; S.full = false; S.lastErr = null; T.clear(S.timer); saveA(); saveOB(); if (S.onauth) S.onauth(null); changed(); }
+  function drop() { A = null; OB = {}; S.full = false; S.lastErr = null; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
-    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr };
+    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr || S.metaErr };
   }
   /* A new session. Its queue starts empty unless it is the same account; up: this device's own history still has to
      be offered to the account (cleared by upDone once that pass has pulled and queued) */
   function start(tok, user, prev = A) {
     if (!prev || !prev.user || prev.user.id !== user.id) { OB = {}; saveOB(); }
     A = { token: tok, user, after: 0, up: true }; S.full = false; S.lastErr = null;
-    saveA(); if (S.onauth) S.onauth(user); changed();
+    saveA(); auth(user); changed();
     return user;
   }
   const needsUp = () => !!(A && A.up);
@@ -144,9 +147,12 @@ function make(env) {
      minute); a full account keeps sending deletes only, and saves resume once a delete lands. */
   async function flush() {
     if (!A || S.busy) return;
+    if (!S.ready()) { kick(1000); return; }
+    const me = A;
     S.busy = true; changed();
     try {
       for (;;) {
+        if (A !== me) break; // signed out or into another account: this pass is over
         const all = Object.keys(OB), dels = all.filter(id => OB[id] === 'del');
         const ids = (dels.length ? dels : S.full ? [] : all).slice(0, BATCH);
         if (!ids.length) break;
@@ -158,13 +164,14 @@ function make(env) {
           if (d) ops.push({ id, data: d }); // gone from this device since: nothing to send
         }
         if (ops.length) {
-          try { await api('POST', '/api/docs', { ops }); S.wait = 0; S.lastErr = null; }
+          try { await api('POST', '/api/docs', { ops }); if (A !== me) break; S.wait = 0; S.lastErr = null; }
           catch (e) {
             if (e.status !== 413 && e.status !== 400) throw e;
             if (ops.length === 1 && e.code === 'account_full') { S.full = true; S.lastErr = 'full'; continue; }
             // one at a time: a malformed doc is dropped, and a full account fills up to its cap; the rest stays queued
             for (const o of ops) {
               if (S.full && !o.del) { done.delete(o.id); continue; }
+              if (A !== me) break;
               try { await api('POST', '/api/docs', { ops: [o] }); }
               catch (e2) {
                 if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; done.delete(o.id); continue; }
@@ -173,51 +180,65 @@ function make(env) {
             }
           }
         }
+        if (A !== me) break;
         if (dels.length && S.full) { S.full = false; S.lastErr = null; } // room was made
         for (const id of ids) if (done.has(id) && OB[id] === sent[id]) delete OB[id]; // changed again while sending: send again
         saveOB(); changed();
       }
     } catch (e) {
       S.lastErr = e.code || 'error';
-      if (A && e.status !== 401) { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
+      if (A === me && e.status !== 401) { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
     } finally { S.busy = false; changed(); }
   }
   /* What other devices changed since the last pull: { docs: [data], dels: [id] }. Docs still waiting in the outbox
      keep this device's copy. */
   async function pull() {
     if (!A) return null;
-    const me = A, docs = [], dels = [];
-    let after = A.after || 0;
+    const me = A, last = new Map(); // id → its latest change across all pages
+    let after = A.after || 0, drop = false;
     for (let i = 0; i < 400; i++) {
       const r = await api('GET', '/api/docs?after=' + after);
       if (A !== me) return null; // signed out or into another account meanwhile
-      for (const d of r.docs) { if (OB[d.id]) continue; if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data); }
+      for (const d of r.docs) { last.delete(d.id); last.set(d.id, d); }
       after = r.next;
       if (!r.more) break;
     }
+    const docs = [], dels = [];
+    for (const d of last.values()) {
+      if (OB[d.id]) { // a change of this device is waiting: it wins, unless the pulled copy is newer
+        if (d.del || !S.keepRemote || !d.data || !S.keepRemote(d.data)) continue;
+        delete OB[d.id]; drop = true;
+      }
+      if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data);
+    }
+    if (drop) saveOB();
     A.after = after; saveA();
     return { docs, dels };
   }
 
   /* ---------- ledgers ---------- */
+  /* All three ledgers in one read: { elo: { v, ver }, … } */
+  const metaAll = () => api('GET', '/api/meta');
   /* Merge the server's copy into local (merge(local, remote) → merged), then write the result back unless it matches.
-     Returns the merged ledger. A version conflict re-reads and merges again (three tries). */
-  async function syncMeta(k, local, merge, same) {
+     cur: the copy from metaAll() when the caller already has it. A version conflict re-reads and merges again (five
+     tries). Returns the merged ledger; throws when it could not be written (offline, refused, another account now). */
+  async function syncMeta(k, local, merge, same, cur) {
     if (!A || !META.includes(k)) return local;
-    let cur = null;
-    try { const all = await api('GET', '/api/meta'); cur = all[k] || { v: null, ver: 0 }; }
-    catch (e) { return local; }
-    let mine = local;
-    for (let i = 0; i < 3; i++) {
-      mine = cur.v ? merge(mine, cur.v) : mine;
-      if (cur.v && same && same(mine, cur.v)) return mine;
-      try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); return mine; }
-      catch (e) { if (e.status === 409 && e.body && e.body.cur) { cur = e.body.cur; continue; } return mine; }
-    }
-    return mine;
+    const me = A, gone = () => { if (A !== me) throw new ApiError(0, 'switched'); };
+    try {
+      if (!cur) { const all = await metaAll(); gone(); cur = all[k] || { v: null, ver: 0 }; }
+      let mine = local;
+      for (let i = 0; i < 5; i++) {
+        mine = cur.v ? merge(mine, cur.v) : mine;
+        if (cur.v && same && same(mine, cur.v)) { S.metaErr = null; return mine; }
+        try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); gone(); S.metaErr = null; return mine; }
+        catch (e) { gone(); if (e.status === 409 && e.body && e.body.cur) { cur = e.body.cur; continue; } throw e; }
+      }
+      throw new ApiError(409, 'conflict');
+    } catch (e) { if (A === me) { S.metaErr = e.code || 'error'; changed(); } throw e; }
   }
 
-  return { status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  return { status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

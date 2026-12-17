@@ -68,7 +68,10 @@ async function session(req, env) {
 }
 async function newSession(env, user) {
   const tok = rand(32), now = Date.now();
-  await env.DB.prepare('INSERT INTO sessions (hash, user, created, exp) VALUES (?, ?, ?, ?)').bind(await sha(tok), user, now, now + SESSION_MS).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE exp < ?').bind(now), // expired ones go when a new one is made
+    env.DB.prepare('INSERT INTO sessions (hash, user, created, exp) VALUES (?, ?, ?, ?)').bind(await sha(tok), user, now, now + SESSION_MS),
+  ]);
   return tok;
 }
 async function takeChallenge(env, id, kind, s) {
@@ -176,8 +179,8 @@ async function googleStart(req, env, user) {
 }
 function jwtBody(t) {
   const p = String(t || '').split('.');
-  if (p.length !== 3) fail(400, 'google');
-  try { return JSON.parse(new TextDecoder().decode(unb64u(p[1]))); } catch (e) { fail(400, 'google'); }
+  if (p.length !== 3) return null;
+  try { const b = JSON.parse(new TextDecoder().decode(unb64u(p[1]))); return b && typeof b === 'object' ? b : null; } catch (e) { return null; }
 }
 const back = (c, hash) => new Response(null, { status: 302, headers: { Location: c.origin + (c.ret && RET_RE.test(c.ret) ? c.ret : '/') + '#' + hash, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
 async function googleCallback(req, env) {
@@ -193,7 +196,7 @@ async function googleCallback(req, env) {
   if (!tj || !tj.id_token) return back(c, 'acct-err=google');
   // straight from Google's token endpoint over TLS, so its signature need not be checked (OIDC Core 3.1.3.7)
   const b = jwtBody(tj.id_token), nowS = Date.now() / 1000;
-  if (!G_ISS.includes(b.iss) || b.aud !== env.GOOGLE_CLIENT_ID || !(b.exp > nowS) || typeof b.sub !== 'string' || !b.sub) return back(c, 'acct-err=google');
+  if (!b || !G_ISS.includes(b.iss) || b.aud !== env.GOOGLE_CLIENT_ID || !(b.exp > nowS) || typeof b.sub !== 'string' || !b.sub) return back(c, 'acct-err=google');
   const known = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(b.sub).first();
   let uid;
   if (c.kind === 'glink') {
@@ -207,10 +210,16 @@ async function googleCallback(req, env) {
   else {
     uid = rand(16);
     const name = String(b.given_name || b.name || 'Player').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, LIMITS.name) || 'Player';
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(uid, name, Date.now()),
-      env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(b.sub, uid, Date.now()),
-    ]);
+    try {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(uid, name, Date.now()),
+        env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(b.sub, uid, Date.now()),
+      ]);
+    } catch (e) { // two first sign-ins at once: the other made the account (the batch rolled back)
+      const again = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(b.sub).first();
+      if (!again) throw e;
+      uid = again.user;
+    }
   }
   const gid = rand(16);
   await env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp, nonce) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(gid, '-', 'grant', uid, c.rp, c.origin, Date.now() + 60000, c.nonce).run();
@@ -290,8 +299,8 @@ async function metaGet(req, env, u) {
 /* Optimistic: the write lands only on the version the client read (0 = none yet); 409 returns the current copy to merge */
 async function metaPut(req, env, u, k) {
   if (!META_KEYS.includes(k)) fail(404, 'not_found');
-  const b = await body(req), ver = Math.floor(+b.ver);
-  if (!Number.isInteger(ver) || ver < 0 || b.v === undefined) fail(400, 'meta');
+  const b = await body(req), ver = b.ver;
+  if (!Number.isInteger(ver) || ver < 0 || !b.v || typeof b.v !== 'object' || Array.isArray(b.v)) fail(400, 'meta');
   const s = JSON.stringify(b.v);
   if (s.length > LIMITS.meta) fail(413, 'too_large');
   const r = ver === 0

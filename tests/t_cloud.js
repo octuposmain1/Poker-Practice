@@ -20,6 +20,8 @@ function server(cap = 1e9) {
     const res = (st, j) => ({ ok: st < 300, status: st, json: async () => j });
     S.lastAuth = o.headers.Authorization || null;
     if (S.status401 && (S.status401 === true || S.status401 === S.lastAuth)) return res(401, { error: 'auth' });
+    if (S.hook) { const h = S.hook; S.hook = null; await h(p, o); }
+    if (S.off) throw new TypeError('offline');
     S.log.push(o.method + ' ' + p + (b && b.ops ? ' ' + b.ops.map(x => (x.del ? '-' : '+') + x.id).join(',') : ''));
     if (p === '/api/docs' && o.method === 'POST') {
       const adds = b.ops.filter(x => !x.del && !S.docs.has(x.id)).length, dels = b.ops.filter(x => x.del && S.docs.has(x.id)).length;
@@ -38,6 +40,7 @@ function server(cap = 1e9) {
     if (p === '/api/meta' && o.method === 'GET') return res(200, S.meta);
     if (p.startsWith('/api/meta/') && o.method === 'PUT') {
       const k = p.split('/').pop(), cur = S.meta[k] || { v: null, ver: 0 };
+      if (S.metaRace === 'always') return res(409, { error: 'conflict', cur: { v: { n: ['x' + S.seq++] }, ver: cur.ver + S.seq } });
       if (S.metaRace) { S.metaRace--; S.meta[k] = { v: { n: [...(cur.v ? cur.v.n : []), 'other'] }, ver: cur.ver + 1 }; return res(409, { error: 'conflict', cur: S.meta[k] }); }
       if (b.ver !== cur.ver) return res(409, { error: 'conflict', cur });
       S.meta[k] = { v: b.v, ver: cur.ver + 1 }; return res(200, { ok: true, ver: cur.ver + 1 });
@@ -201,6 +204,54 @@ function dev(S, docs, ls = mem()) {
     ok(r.kind === 'linked' && S.lastLink.b.nonce === n && S.lastLink.auth === 'Bearer tok', '12 the link is finished with the nonce and the token');
     const r2 = await cc.fromHash('#acct-link=abcdef');
     ok(r2.kind === 'error' && r2.code === 'nonce', '12 a link grant opened without the nonce does nothing');
+  }
+  /* 13 nothing is sent before the page's lists are loaded (the outbox would look "gone") */
+  {
+    const S = server(), docs = new Map(), { c } = dev(S, docs);
+    let ready = false; c.S.ready = () => ready;
+    c.queue('a', 'set'); await c.flush();
+    ok(!S.log.some(l => l.startsWith('POST')) && c.status().pending === 1, '13 not ready: nothing sent, nothing dropped');
+    ready = true; docs.set('a', { id: 'a' }); await c.flush();
+    ok(S.docs.has('a') && c.status().pending === 0, '13 ready: sent');
+  }
+  /* 14 another account signs in while a request is out: the old pass stops and touches nothing of the new one */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a' }], ['b', { id: 'b' }]]), ls = mem(), ss = mem();
+    ls.setItem('pdt-acct', JSON.stringify({ token: 'tok', user: { id: 'u1', name: 'A' } }));
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    c.S.getDoc = id => docs.get(id);
+    c.queue('a', 'set');
+    S.hook = async () => { ss.setItem('pdt-gnonce', 'n'.repeat(43)); await c.fromHash('#acct=abcdef'); c.queue('b', 'set'); };
+    await c.flush();
+    ok(c.user.id === 'u2' && c.status().pending === 1 && Object.keys(JSON.parse(ls.getItem('pdt-outbox')))[0] === 'b', '14 flush: the new account\'s queue is left as it was');
+    S.meta.elo = { v: { n: ['old'] }, ver: 1 };
+    S.hook = async () => { await c.signOut(); };
+    let err = null; try { await c.syncMeta('elo', { n: ['x'] }, (a, b) => ({ n: [...a.n, ...b.n] }), null); } catch (e) { err = e.code; }
+    ok(err === 'switched' && !S.log.some(l => l.startsWith('PUT')), '14 ledger: no write once the account changed');
+  }
+  /* 15 ledger errors are reported, not swallowed */
+  {
+    const S = server(), { c } = dev(S, new Map()), merge = (a, b) => ({ n: [...new Set([...a.n, ...b.n])] });
+    S.off = true; let e1 = null; try { await c.syncMeta('daily', { n: ['a'] }, merge, null); } catch (e) { e1 = e.code; }
+    ok(e1 === 'network' && c.status().error === 'network', '15 offline: thrown and shown in the status');
+    S.off = false; S.metaRace = 'always'; let e2 = null; try { await c.syncMeta('daily', { n: ['a'] }, merge, null); } catch (e) { e2 = e.code; }
+    ok(e2 === 'conflict', '15 endless conflicts give up with an error');
+    S.metaRace = 0; await c.syncMeta('daily', { n: ['a'] }, merge, null);
+    ok(!c.status().error, '15 a write that lands clears it');
+  }
+  /* 16 pull: the latest change per id wins across pages; a newer remote copy beats a queued older one */
+  {
+    const S = server(), docs = new Map([['q', { id: 'q', t: 1 }]]), { c } = dev(S, docs);
+    for (const id of ['x1', 'x2', 'x3']) S.feed.push({ seq: ++S.seq, id, del: 0, data: { id } });
+    S.feed.push({ seq: ++S.seq, id: 'k', del: 1 });
+    for (const id of ['x4', 'x5']) S.feed.push({ seq: ++S.seq, id, del: 0, data: { id } });
+    S.feed.push({ seq: ++S.seq, id: 'k', del: 0, data: { id: 'k', t: 5 } }); // deleted, then saved again
+    S.feed.push({ seq: ++S.seq, id: 'q', del: 0, data: { id: 'q', t: 9 } }); // edited elsewhere after this device's change
+    c.queue('q', 'set');
+    c.S.keepRemote = d => d.t > (docs.get(d.id) || { t: 0 }).t;
+    const r = await c.pull();
+    ok(r.docs.some(d => d.id === 'k') && !r.dels.includes('k'), '16 a delete then a re-save across pages ends saved');
+    ok(r.docs.some(d => d.id === 'q' && d.t === 9) && c.status().pending === 0, '16 the newer remote edit wins over the queued older one');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);

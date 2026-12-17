@@ -1111,6 +1111,7 @@ const ACCERR = { network: 'Could not reach the account server. Check your connec
   passkey_exists: 'That passkey is already on an account.', too_many_passkeys: 'This account already has 10 passkeys.', cancelled: 'Google sign-in was cancelled.',
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
+  switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
   full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Sign in first, then link Google.', 'http_500': 'The account server had a problem. Try again later.',
   nonce: 'That sign-in link was started in another tab or browser. Start again here.' };
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
@@ -1148,8 +1149,13 @@ function paintAcct(fresh) {
   const on = (id, f) => { const b = el.querySelector('#' + id); if (b) b.onclick = f; };
   on('aIn', () => run(() => CLD.signIn(), u => `Signed in as ${u.name}. Syncing your history.`));
   on('aUp', () => { const n = ($('#aName').value || '').trim(); if (!n) { toast(ACCERR.name); $('#aName').focus(); return; } run(() => CLD.signUp(n), u => `Account made. Welcome, ${u.name}.`); });
-  on('aG', () => run(async () => { location.assign(await CLD.googleUrl(false)); }));
-  on('aLink', () => run(async () => { location.assign(await CLD.googleUrl(true)); }));
+  // off to Google: the buttons stay disabled until the page is left (or shown again from the back button)
+  const toGoogle = link => async () => {
+    if (ACC.busy) return; ACC.busy = true; el.querySelectorAll('button').forEach(b => b.disabled = true);
+    try { location.assign(await CLD.googleUrl(link)); } catch (e) { ACC.busy = false; toast(accMsg(e)); paintAcct(); }
+  };
+  on('aG', toGoogle(false));
+  on('aLink', toGoogle(true));
   on('aAdd', () => run(() => CLD.addPasskey(), 'Passkey added.'));
   on('aSync', () => run(async () => { const e = await cloudSync(); if (e) throw e; }, 'Synced.'));
   on('aOut', () => run(() => CLD.signOut(), 'Signed out. Your history stays on this device.'));
@@ -1167,6 +1173,7 @@ async function acctHash() {
   return true;
 }
 acctHash();
+window.addEventListener('pageshow', e => { if (e.persisted && ACC.busy) { ACC.busy = false; paintAcct(); } });
 window.addEventListener('hashchange', acctHash);
 /* A shared Daily Cup link (#daily=YYYY-MM-DD, &s=N for a spot) opens that cup; a day still ahead opens today's */
 function openDailyLink() {

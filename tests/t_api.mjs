@@ -162,6 +162,7 @@ async function rawToken(user) {
   ok((await call('GET', '/api/meta', undefined, A)).j.elo.v.a === 3, '2 read it back');
   ok((await call('PUT', '/api/meta/secret', { v: 1, ver: 0 }, A)).s === 404, '2 unknown ledger refused');
   ok((await call('PUT', '/api/meta/elo', { v: 1, ver: -1 }, A)).s === 400, '2 a negative version refused');
+  ok((await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: null }, A)).s === 400 && (await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: '2' }, A)).s === 400 && (await call('PUT', '/api/meta/elo', { v: 5, ver: 2 }, A)).s === 400, '2 a version must be a whole number and the ledger an object');
   // pages of 500, and the per-account cap (600 here via MAX_DOCS)
   const C = await rawToken('uC');
   for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => ({ id: `c${i * 50 + j}`, data: { id: `c${i * 50 + j}`, t: j } })) }, C);
