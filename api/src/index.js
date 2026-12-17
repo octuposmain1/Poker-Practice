@@ -91,10 +91,11 @@ async function session(req, env) {
 }
 async function newSession(env, user) {
   const tok = rand(32), now = Date.now();
-  await env.DB.batch([
+  await guarded(env, [
     env.DB.prepare('DELETE FROM sessions WHERE exp < ?').bind(now), // expired ones go when a new one is made
+    userGone(env, user), // the account was deleted meanwhile
     env.DB.prepare('INSERT INTO sessions (hash, user, created, exp) VALUES (?, ?, ?, ?)').bind(await sha(tok), user, now, now + SESSION_MS),
-  ]);
+  ], () => {});
   return tok;
 }
 async function takeChallenge(env, id, kind, s) {
@@ -169,7 +170,7 @@ async function loginVerify(req, env) {
   try { v = await verifyAuthenticationResponse({ response: b.response, expectedChallenge: c.challenge, expectedOrigin: s.origin, expectedRPID: s.rp, credential: credOf(row), requireUserVerification: false }); }
   catch (e) { fail(401, 'passkey'); }
   if (!v.verified) fail(401, 'passkey');
-  await env.DB.prepare('UPDATE creds SET counter = ?, used = ? WHERE id = ?').bind(v.authenticationInfo.newCounter, Date.now(), row.id).run();
+  await env.DB.prepare('UPDATE creds SET counter = MAX(counter, ?), used = ? WHERE id = ?').bind(v.authenticationInfo.newCounter, Date.now(), row.id).run();
   const u = await env.DB.prepare('SELECT id, name, plan FROM users WHERE id = ?').bind(row.user).first();
   if (!u) fail(401, 'unknown_passkey');
   return { token: await newSession(env, u.id), user: u };

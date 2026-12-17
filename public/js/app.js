@@ -1458,7 +1458,7 @@ function docAhead(x, y) {
 /* A pulled copy replaces this device's queued change only when it is ahead; never for a run being played here, or a
    doc this device no longer has (its delete is on the way) */
 CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !!l && !LIVE[d.id] && docAhead(d, l); };
-const CLM = { t: {}, back: {}, busy: false, last: 0, wait: [] };
+const CLM = { p: {}, t: {}, back: {}, busy: false, last: 0, wait: [] };
 const LEDGER = {
   elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); } ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => eloFit(PT.ELO.merge(a, PT.ELO.sanitize(b))) }, // compacted before it is sent (512 KB cap)
   ladder: { get: () => LAD.L, set: v => { LAD.L = v; store('pdt-ladder', LAD.L); }, merge: (a, b) => PT.LADDER.merge(a, PT.LADDER.sanitize(b)) },
@@ -1467,7 +1467,12 @@ const LEDGER = {
 const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /* Merge one ledger with the account's copy (cur: already read) and write it back. A failure is retried in half a
    minute and reported; a ledger that changed meanwhile is merged and sent again. */
-async function metaSync(k, cur) {
+function metaSync(k, cur) {
+  const p = metaRun(k, cur);
+  CLM.p[k] = p; p.catch(() => {}).finally(() => { if (CLM.p[k] === p) CLM.p[k] = null; });
+  return p;
+}
+async function metaRun(k, cur) {
   clearTimeout(CLM.t[k]); CLM.t[k] = 0; // this sync covers what a waiting one would send
   const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before), uid = CLD.user && CLD.user.id;
   let v;
@@ -1495,9 +1500,9 @@ function cloudSync() {
   return cloudPass();
 }
 /* Back to HIST_MAX hands, keeping any still waiting to go up (dropping them would lose them). True if it trimmed. */
-function trimHist() {
+function trimHist(mine) {
   if (HIST.list.length <= HIST_MAX) return false;
-  const keep = HIST.list.slice(0, HIST_MAX).concat(HIST.list.slice(HIST_MAX).filter(x => CLD.queued(x.id)));
+  const keep = HIST.list.slice(0, HIST_MAX).concat(HIST.list.slice(HIST_MAX).filter(x => CLD.queued(x.id) || (mine && mine(x))));
   const cut = keep.length < HIST.list.length; HIST.list = keep; return cut;
 }
 async function cloudPass() {
@@ -1520,7 +1525,7 @@ async function cloudPass() {
     const remote = CLM.seen ? CLM.seen.m : new Map();
     let stored = new Set(); // pulled ids this device kept: only their queued saves are dropped
     // after a resync, what the account no longer has is gone here too (its delete was pruned before this device saw it)
-    const lost = r.live ? HIST.list.concat(RUNS.list).map(x => x.id).filter(id => !r.live.has(id) && !LIVE[id] && !PDEL.has(id) && !CLD.queued(id)) : [];
+    const lost = r.live ? HIST.list.concat(RUNS.list).filter(x => !isForeign(x)).map(x => x.id).filter(id => !r.live.has(id) && !LIVE[id] && !PDEL.has(id) && !CLD.queued(id)) : [];
     if (r.docs.length || r.dels.length || lost.length) {
       const gone = new Set(r.dels.filter(id => !LIVE[id]).concat(lost));
       const hById = new Map(HIST.list.map(x => [x.id, x])), rById = new Map(RUNS.list.map(x => [x.id, x])), chg = [];
@@ -1536,11 +1541,11 @@ async function cloudPass() {
         } else { const l = rById.get(x.id); if (!l) { rById.set(x.id, x); chg.push(x); } else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
       }
       HIST.list = [...hById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
-      if (!up) trimHist(); // the first pass keeps all, so this device's older hands go up first
+      trimHist(up ? x => { const y = remote.get(x.id); return !y || docAhead(x, y); } : null); // the first pass keeps this device's own older hands until they went up
       RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       storeHands(); storeRuns();
       const kept = new Set(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id)));
-      for (const id of kept) if (remote.has(id) && !PDEL.has(id)) stored.add(id);
+      for (const x of chg) if (kept.has(x.id) && !PDEL.has(x.id)) stored.add(x.id); // applied here, not just pulled
       const w = [];
       for (const x of chg) if (kept.has(x.id)) w.push(PDS.put(x)); // new and changed ones reach IndexedDB too (past the history cap: not kept)
       if (gone.size) w.push(PDS.del('hands', [...gone]), PDS.del('runs', [...gone]));
@@ -1600,9 +1605,10 @@ function wipeLocal() {
 }
 CLD.S.beforeOut = async () => {
   if (PDEL.size) { clearTimeout(pdelT); await flushDeletes(); }
-  await Promise.all(Object.keys(LEDGER).filter(k => CLM.t[k]).map(k => metaSync(k).catch(() => {})));
+  await Promise.all(Object.keys(LEDGER).map(k => CLM.t[k] ? metaSync(k).catch(() => {}) : CLM.p[k] ? CLM.p[k].catch(() => {}) : null)); // waiting and in flight
 };
 CLD.S.onswitch = () => { if (HIST.ready) wipeLocal(); else CLM.wipe = true; };
+CLD.S.pendingDels = () => [...PDEL]; // deletes still in their undo window go with an expired session's
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });

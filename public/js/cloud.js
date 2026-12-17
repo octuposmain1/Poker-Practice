@@ -55,7 +55,7 @@ function make(env) {
   const GEN = new Map(), bump = id => GEN.set(id, (GEN.get(id) || 0) + 1);
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
-  const S = { dropped: 0, onswitch: null, beforeOut: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
+  const S = { pendingDels: null, dropped: 0, onswitch: null, beforeOut: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
   const auth = u => { if (S.onauth) try { S.onauth(u); } catch (e) { console.warn('onauth:', e); } };
   const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
   const saveOB = () => write('pdt-outbox', OB);
@@ -65,7 +65,7 @@ function make(env) {
      in use, and takes its queue with it, so nothing queued for one account can reach the next. */
   async function api(method, path, body, auth = true) {
     if (!base) throw new ApiError(0, 'off');
-    const h = { 'Content-Type': 'application/json' }, sent = auth && A ? A.token : null;
+    const h = body === undefined ? {} : { 'Content-Type': 'application/json' }, sent = auth && A ? A.token : null; // a GET needs no preflight for its type
     if (sent) h.Authorization = 'Bearer ' + sent;
     let r;
     try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit' }); }
@@ -77,7 +77,7 @@ function make(env) {
   }
   /* expired: the session ended on its own (401), so deletes still waiting are kept for this account's next sign-in */
   function drop(expired) {
-    if (expired && A) { const dels = Object.keys(OB).filter(id => OB[id] === 'del'); if (dels.length) write('pdt-leftdel', { uid: A.user.id, ids: dels.slice(0, 5000) }); }
+    if (expired && A) { const pd = S.pendingDels ? S.pendingDels() : [], dels = Object.keys(OB).filter(id => OB[id] === 'del').concat(pd.filter(id => typeof id === 'string' && OB[id] !== 'del')); if (dels.length) write('pdt-leftdel', { uid: A.user.id, ids: dels.slice(0, 5000) }); }
     A = null; OB = bare({}); S.dropped = 0; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
@@ -203,7 +203,7 @@ function make(env) {
     if (!A || S.busy) return;
     if (!S.ready()) { kick(1000); return; }
     const me = A, skip = new Set(); // new docs a full account had no room for, this pass
-    S.busy = true; changed();
+    S.busy = true; S.dropped = 0; changed(); // dropped: counted per pass
     const send = async list => { await api('POST', '/api/docs', { ops: list }); if (A !== me) throw new ApiError(0, 'switched'); };
     try {
       for (;;) {

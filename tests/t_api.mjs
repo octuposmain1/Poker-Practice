@@ -362,6 +362,12 @@ if (only !== 'http') {
     const after = await B.p.evaluate(async () => { await cloudSync(); return { gone: !HIST.list.some(x => x.id === 'pre2'), day: !!DLY.L.days['2026-12-19'] }; });
     ok(after.gone && after.day, '3 a delete and a Daily Cup made seconds before signing out still reached the account');
     ok((await call('GET', '/api/me', undefined, { Authorization: 'Bearer ' + tokA })).s === 401, '3 and the token is dead on the server');
+    // what the first account leaves on this device: a hand, a finished session and an Elo history
+    await A.p.evaluate(async () => {
+      const h = { id: 'iso1', t: Date.now(), dec: [{ v: 'best' }] }, r = { id: 'isoR', typ: 'run', t: Date.now(), hands: 3, status: 'done', cfg: {} };
+      HIST.list.unshift(h); RUNS.list.unshift(r); storeHands(); storeRuns(); PDS.put(h); PDS.put(r);
+      ELO.L.base.n = 7; store('pdt-elo', ELO.L); await PDS.settle();
+    });
     // Google, started from the page (its nonce in sessionStorage), back with a grant: signed in as the Google account
     const gurl = new URL(await A.p.evaluate(() => CLD.googleUrl(false)));
     const gcb = await fetch(BASE + `/api/auth/google/callback?state=${gurl.searchParams.get('state')}&code=dave`, { redirect: 'manual' });
@@ -369,11 +375,11 @@ if (only !== 'http') {
     await A.p.waitForFunction(() => CLD.signedIn, null, { timeout: 10000 }).catch(() => {});
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Gina' && !/acct/.test(location.hash)), '3 back from Google: signed in, hash cleared');
     await A.p.waitForFunction(() => !CLM.busy && CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 15000 }).catch(() => {});
-    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre2') && !DLY.L.days['2026-12-16']), '3 another account on this device: the first account\'s hands and Daily Cups are set aside here');
-    const gme = await A.p.evaluate(async () => { const r = await CLD.metaAll(); return { me: await CLD.me(), daily: r.daily && r.daily.v }; });
-    ok(gme.me.docs === 0 && !(gme.daily && gme.daily.days && gme.daily.days['2026-12-16']), '3 and nothing of the first account reached the second one');
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'iso1') && !RUNS.list.some(x => x.id === 'isoR') && ELO.L.base.n === 0 && !DLY.L.days['2026-12-16']), '3 another account on this device: the first account\'s hands, sessions, Elo and Daily Cups are set aside here');
+    const gme = await A.p.evaluate(async () => { const r = await CLD.metaAll(); return { me: await CLD.me(), daily: r.daily && r.daily.v, elo: r.elo && r.elo.v }; });
+    ok(gme.me.docs === 0 && !(gme.daily && gme.daily.days && gme.daily.days['2026-12-16']) && !(gme.elo && gme.elo.base && gme.elo.base.n === 7), '3 and nothing of the first account reached the second one');
     await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 }); await A.p.waitForTimeout(800);
-    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre2') && !RUNS.list.length && PDS.mode === 'idb'), '3 and it stays set aside after a reload (cleared from IndexedDB too)');
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'iso1') && !RUNS.list.some(x => x.id === 'isoR') && PDS.mode === 'idb'), '3 and it stays set aside after a reload (cleared from IndexedDB too)');
     ok((await A.p.evaluate(async () => (await CLD.me()).docs)) === 0, '3 still nothing uploaded to the second account after the reload');
     await A.p.evaluate(() => CLD.signOut());
     // the tab closed before another account's history was cleared: the next load clears it
