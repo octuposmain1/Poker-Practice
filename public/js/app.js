@@ -81,6 +81,7 @@ $('#bSettings').onclick = () => {
   syncCoachFields(); paintRuntime(); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
 };
 $('#sDone').onclick = () => saveSettings();
+$('#sCancel').onclick = () => { closeSheet('#setSheet'); markTabs(); }; // leave without saving
 function saveSettings() { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
   S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr'; S.deep = $('#sDeep').checked;
   S.unit = $('#sUnit').value === 'chips' ? 'chips' : 'bb';
