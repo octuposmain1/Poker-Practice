@@ -195,6 +195,18 @@ const three = (ev, act) => [{ label: 'Fold', kind: 'fold', ev: ev[0], act: act ?
   ok(okAll && n >= 10, `7 drillHand exact: ${n} retries resume at the hero's exact decision with the same cards, as an unrated drill`);
 }
 
+/* accuracy: mean balanced decision quality × 100 over saved hands since t0 */
+{
+  const E = PT.ELO, now = Date.now();
+  const dec = (loss, pot, v) => ({ loss, pot, v, ch: 'x', best: 'y', g: { opts: [] } });
+  const hands = [{ t: now, dec: [dec(0, 10, 'best'), dec(0.03, 10, 'best')] }, { t: now, dec: [dec(5, 20, 'blunder')] }, { t: now - 40 * 864e5, dec: [dec(9, 10, 'blunder')] }];
+  const a = E.accuracy(hands, now - 30 * 864e5), q = Math.exp(-5 / 2);
+  ok(a.n === 3 && a.hands === 2, 'accuracy counts decisions and hands since t0 only');
+  ok(Math.abs(a.acc - 100 * (2 + q) / 3) < 1e-9, 'accuracy is the mean quality × 100 (losses inside the tolerance score 1)');
+  ok(a.v.best === 2 && a.v.blunder === 1 && a.v.inacc === 0, 'accuracy counts each verdict');
+  ok(E.accuracy([], 0).acc === null && E.accuracy(null).n === 0, 'accuracy: no decisions gives null');
+  ok(Math.abs(E.accuracy(hands).acc - 100 * (2 + q + Math.exp(-9)) / 4) < 1e-9, 'accuracy without t0 uses every hand');
+}
 console.log(`\n${pass} passed, ${fail} failed (${((Date.now() - T0) / 1000).toFixed(1)}s)`);
 if (fail) { console.log('Failures:'); for (const f of failed) console.log('  - ' + f.slice(0, 220)); }
 process.exitCode = fail ? 1 : 0;

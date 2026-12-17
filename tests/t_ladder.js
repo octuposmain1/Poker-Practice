@@ -175,8 +175,8 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   ok(/ladHand\(rec, ds\)/.test(app) && /ladRegrade\(rec\)/.test(app) && /if \(run\.cfg\.boss\) ladBoss\(run\)/.test(views), '7 saved hands, deep regrades and finished boss runs reach the ledger');
   const html = fs.readFileSync(path.join(D, 'index.html'), 'utf8');
   ok(/data-mode="train"/.test(html) && /<section class="view train" id="train"/.test(html), '7 Train tab and view');
-  const top = html.slice(html.indexOf('<header class="top">'), html.indexOf('</header>'));
-  ok(top.includes('id="bSettings"') && !html.slice(html.indexOf('<div class="bar" id="bar">'), html.indexOf('<main')).includes('bSettings'), '7 Settings lives in the header, reachable from every tab');
+  const rail = html.slice(html.indexOf('<nav class="rail"'), html.indexOf('</nav>', html.indexOf('<nav class="rail"')));
+  ok(rail.includes('id="bSettings"') && !html.slice(html.indexOf('<div class="bar" id="bar">'), html.indexOf('<main')).includes('bSettings'), '7 Settings lives in the left rail, reachable from every tab');
 }
 
 console.log(`\n${pass} passed, ${fail} failed (${((Date.now() - T0) / 1000).toFixed(1)}s)`);
