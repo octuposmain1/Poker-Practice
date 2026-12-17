@@ -72,6 +72,7 @@ for (const [id, key, num] of [['#fFmt', 'fmt'], ['#fN', 'n', 1], ['#fDepth', 'de
 const rakeCfg = () => +S.rakePct > 0 ? { pct: +S.rakePct / 100, cap: S.rakeCap == null ? 3 : +S.rakeCap } : null;
 const delay = () => ({ instant: 0, fast: 280, normal: 650, slow: 1100 }[S.speed] ?? 650);
 $('#bSettings').onclick = () => {
+  if (!$('#setSheet').hidden) return; // already open: keep what is being edited
   $('#sLevel').value = S.level; $('#sSpeed').value = S.speed; $('#sAuto').checked = !!S.auto; $('#sNext').checked = !!S.autoNext; $('#sFour').checked = !!S.fourColor; $('#sHideT').checked = !!S.hideTypes;
   $('#sBadge').checked = S.solveBadge !== false; $('#sEngine').value = S.engine === 'fast' ? 'fast' : 'dcfr'; $('#sDeep').checked = S.deep !== false;
   $('#sUnit').value = S.unit === 'chips' ? 'chips' : 'bb'; $('#sRakePct').value = String(+S.rakePct || 0); $('#sRakeCap').value = String(S.rakeCap == null ? 3 : +S.rakeCap);
@@ -188,8 +189,8 @@ function paintTopRate() {
   if (!E || !E.n) { el.innerHTML = '<span class="muted">Unrated</span>'; return; }
   const t0 = new Date().setHours(0, 0, 0, 0);
   let r0 = E.start; for (const x of E.series || []) { if (x.t >= t0) break; r0 = x.r; }
-  const d = E.r - r0;
-  el.innerHTML = `Rating <b>${Math.round(E.r).toLocaleString('en-US')}</b>${Math.abs(d) >= 0.5 ? ` <span class="${d > 0 ? 'pos' : 'neg'}">${d > 0 ? '▲' : '▼'}${Math.abs(Math.round(d))} today</span>` : ''}`;
+  const d = Math.round(E.r - r0);
+  el.innerHTML = `Rating <b>${Math.round(E.r).toLocaleString('en-US')}</b>${d ? ` <span class="${d > 0 ? 'pos' : 'neg'}">${d > 0 ? '▲' : '▼'}${Math.abs(d)} today</span>` : ''}`;
 }
 for (const b of $$('.rl[data-go]')) b.addEventListener('click', () => {
   const g = b.dataset.go;
@@ -987,16 +988,18 @@ function renderGrade() {
   const hasRng = !beg && !!(d.rng && d.rng.length), onRng = hasRng && GT.tab === 'ranges';
   let h = hasRng ? `<div class="gtabs" role="tablist" aria-label="Grade panel"><button role="tab" data-gt="grade" aria-selected="${!onRng}">Grade</button><button role="tab" data-gt="ranges" aria-selected="${onRng}">Ranges</button></div>` : '';
   h += '<div class="gbody">';
-  if (onRng) h += rangeHTML(d, hideT);
+  const evSeg = hasAct ? `<div class="seg evpill" role="group" aria-label="${onRng ? 'Read the range against' : 'Show EV against'}"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>` : '';
+  if (onRng) h += evSeg + rangeHTML(d, hideT);
   else {
-    const gl = PT.ELO.glyph(d), share = d.potBB > 0 ? d.loss / d.potBB : 0;
+    const gl0 = PT.ELO.glyph(d), gl = hideT && gl0 === PT.ELO.GLYPH.exploit ? PT.ELO.GLYPH.best : gl0; // !! would give the styles away
     const lossTxt = d.loss < 0.005 ? '0.00bb' : '−' + d.loss.toFixed(2) + 'bb';
-    const shareTxt = d.loss < 0.005 ? 'nothing given away' : (share < 0.01 ? 'under 1%' : Math.round(share * 100) + '%') + ' of the pot';
-    h += `<div class="vhead v-${d.v}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}<small>${shareTxt}</small></span></div>`;
+    const share = d.potBB > 0 ? d.loss / d.potBB : null;
+    const shareTxt = d.loss < 0.005 ? 'nothing given away' : share == null ? '' : (share < 0.01 ? 'under 1%' : Math.round(share * 100) + '%') + ' of the pot';
+    h += `<div class="vhead v-${d.v}"><span class="vb gl-${gl.cls}" title="${esc(gl.label)}" aria-hidden="true">${gl.g}</span><span class="vl">${close ? 'Close spot' : VLABEL[d.v]}</span><span class="loss">${lossTxt}${shareTxt ? `<small>${shareTxt}</small>` : ''}</span></div>`;
     h += `<p class="note">${notes(d).map(esc).join(' ')}</p>`;
     const row = (cls, k, o) => `<div class="ybr ${cls}"><span class="k">${k}</span><b>${esc(o.label)}</b><span class="v">${sgn(val(o))}bb<small>${evW}</small></span></div>`;
     h += `<div class="yb">${d.idx === d.best ? row('you top', 'Your choice · best', ch) : row('you', 'Your choice', ch) + row('best', 'Best', best)}</div>`;
-    if (hasAct) h += `<div class="seg evpill" role="group" aria-label="Show EV against"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>`;
+    h += evSeg;
     const anyF = list.some(x => x.o.freq != null);
     const rows = list.map(({ o, i }) => `<tr class="${i === d.best ? 'isbest' : ''}"><td>${esc(o.label)}${i === d.idx ? '<span class="yt">YOU</span>' : ''}${i === topAct && i !== d.best ? '<span class="tt">TOP VS TABLE</span>' : ''}</td>${anyF ? `<td class="n">${o.freq == null ? '–' : Math.round(o.freq * 100) + '%'}</td>` : ''}<td class="n">${sgn(val(o))}bb</td></tr>`).join('');
     const solved = d.solve && (d.solve.m === 'River CFR' || d.solve.m === 'Exact turn'), pfSolved = d.solve && d.solve.m === 'Push/fold CFR', stSolved = d.solve && d.solve.m === 'Street CFR';
@@ -1020,7 +1023,15 @@ function renderGrade() {
   if (od) od.ontoggle = () => { GT.opts = od.open; od.querySelector('summary').textContent = od.open ? 'Hide the options' : `Show all ${list.length} options`; };
   box.querySelectorAll('[data-rv]').forEach(b => b.onclick = () => { RNG.sel = +b.dataset.rv; RNG.cell = -1; renderGrade(); });
   const rg = box.querySelector('.rgrid');
-  if (rg) rg.onclick = e => { const c = e.target.closest('[data-c]'); if (!c) return; RNG.cell = +c.dataset.c; renderGrade(); };
+  if (rg) {
+    rg.onclick = e => { const c = e.target.closest('[data-c]'); if (!c) return; RNG.cell = +c.dataset.c; renderGrade(); $('#grade .rgrid').focus(); };
+    rg.onkeydown = e => {
+      const mv = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -13, ArrowDown: 13, Home: -999, End: 999 }[e.key]; if (mv == null) return;
+      e.preventDefault(); const c = RNG.cell < 0 ? 0 : RNG.cell, n = c + mv;
+      RNG.cell = mv === -999 ? c - c % 13 : mv === 999 ? c - c % 13 + 12 : Math.abs(mv) === 1 && Math.floor(n / 13) !== Math.floor(c / 13) ? c : Math.max(0, Math.min(168, n));
+      renderGrade(); $('#grade .rgrid').focus();
+    };
+  }
   box.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { S.evView = b.dataset.ev; store('pdt-settings', S); renderGrade(); });
   if (!onRng) paintCoach(d);
 }
@@ -1042,8 +1053,8 @@ function rangeHTML(d, hideT) {
     const mix = (x, y) => Math.round(x + (y - x) * a);
     cells += `<span class="${on.trim()}" data-c="${c}" style="background:rgb(${mix(18, 76)},${mix(24, 201)},${mix(33, 240)})${a > 0.55 ? ';color:#04131b' : ''}" title="${nm}: ${Math.round(a * 100)}%">${nm}</span>`;
   }
-  const sel = RNG.cell >= 0 ? (R.g[RNG.cell] < 0 ? `<b>${PT.className(RNG.cell)}</b>: not possible with these cards.` : `<b>${PT.className(RNG.cell)}</b>: ${Math.round(R.g[RNG.cell] * 100)}% as likely as their most likely hands.`) : 'Click a square to see how likely that hand is.';
-  return `<h3 class="rvh" style="margin-top:0">${esc(v.name)}'s range (${v.pos})</h3>${who}<p class="muted">${how[0].toUpperCase() + how.slice(1)}, before your move: about ${pc(R.width)} of hands.</p><div class="rgrid" role="img" aria-label="Range grid for ${esc(v.name)}: about ${pc(R.width)} of hands">${cells}</div><div class="rlegend"><span>Less likely</span><i></i><span>More likely</span></div><p class="rcell" aria-live="polite">${sel}</p>`;
+  const sel = RNG.cell >= 0 ? (R.g[RNG.cell] < 0 ? `<b>${PT.className(RNG.cell)}</b>: not possible with these cards.` : `<b>${PT.className(RNG.cell)}</b>: ${Math.round(R.g[RNG.cell] * 100)}% as likely as their most likely hands.`) : 'Click a square, or use the arrow keys, to see how likely that hand is.';
+  return `<h3 class="rvh" style="margin-top:0">${esc(v.name)}'s range (${v.pos})</h3>${who}<p class="muted">${how[0].toUpperCase() + how.slice(1)}, before your move: about ${pc(R.width)} of hands.</p><div class="rgrid" tabindex="0" role="group" aria-describedby="rcell" aria-label="Range grid for ${esc(v.name)}: about ${pc(R.width)} of hands. Arrow keys move between hands">${cells}</div><div class="rlegend"><span>Less likely</span><i></i><span>More likely</span></div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
 }
 function notes(d) {
   const out = [], best = d.opts[d.best], ch = d.opts[d.idx], adv = S.level === 'advanced', beg = S.level === 'beginner';

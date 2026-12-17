@@ -285,7 +285,7 @@ tr.me td{color:var(--sel);font-weight:700}
 
 /* ---------- Shell: left rail + top bar (phones: bottom tab bar) ---------- */
 body{padding-left:80px}
-.rail{position:fixed;left:0;top:0;bottom:0;width:80px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px 0;background:#0c1017;border-right:1px solid var(--line);z-index:25}
+.rail{position:fixed;left:0;top:0;bottom:0;width:80px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px 0;background:#0c1017;border-right:1px solid var(--line);z-index:19}
 .rail .logo{width:40px;height:40px;border-radius:9px;background:var(--acc);color:#04131b;display:grid;place-items:center;margin-bottom:14px}
 .rail .logo svg{width:22px;height:22px;fill:currentColor}
 .rl{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;width:64px;min-height:58px;border-radius:8px;border:0;background:none;color:var(--mute);font-size:11px;font-weight:600}
@@ -364,12 +364,12 @@ body{padding-left:80px}
 .sgrp.adv summary{list-style:none;display:flex;align-items:baseline;gap:12px;cursor:pointer;min-height:32px}.sgrp.adv summary::-webkit-details-marker{display:none}
 .sgrp.adv summary h3{margin:0}.sgrp.adv summary::after{content:"▾";margin-left:auto;color:var(--mute)}.sgrp.adv[open] summary::after{content:"▴"}
 @media(max-width:1100px){.accrow{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:1000px){.play{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1180px){.play{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){
   body{padding-left:0;padding-bottom:68px}
   .rail{top:auto;right:0;width:auto;height:64px;flex-direction:row;justify-content:space-around;padding:0 4px;border-right:0;border-top:1px solid var(--line)}
   .rail .logo,.rail .sp{display:none}.rl{min-height:56px;flex:1}
-  .sheet.page{inset:0 0 64px 0}
+  .sheet.page{inset:0 0 64px 0}.toast{bottom:80px}
   .top{flex-wrap:wrap;padding:8px 12px;gap:6px 10px;min-height:0}.brand,.crumb{display:none}.tabs{order:3;margin-left:0;width:100%;overflow-x:auto}.tab{flex:1 0 auto}
   .toprate{font-size:13px}.bar{padding:8px 12px}.play{padding:12px}
   .acts.one .act{min-width:76px;padding:6px 8px}

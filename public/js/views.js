@@ -351,7 +351,7 @@ function renderResults() {
 }
 /* Review overview: accuracy out of 100 over the last 30 days, with each grade's share */
 function accCard() {
-  const A = PT.ELO.accuracy(HIST.list, Date.now() - 30 * 864e5);
+  const A = PT.ELO.accuracy(HIST.list.filter(r => !lockedRec(r)), Date.now() - 30 * 864e5); // a live exam run's grades stay hidden
   if (!A.n) return '<section class="acc"><div><b>–</b><span class="ttl">Accuracy</span></div><p class="muted">Play some hands to get an accuracy score out of 100. It measures how close your decisions are to the solver, not the cards.</p></section>';
   const G4 = [['best', 'Best', 'var(--best)', '✓'], ['inacc', 'Inaccuracy', 'var(--inacc)', '?!'], ['mistake', 'Mistake', 'var(--bad)', '?'], ['blunder', 'Blunder', 'var(--blun)', '??']];
   const sh = k => A.v[k] / A.n;
