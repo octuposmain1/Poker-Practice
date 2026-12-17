@@ -387,6 +387,36 @@ function soleOpponent(G, h) {
   const vis = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
   return vis.length === 1 ? vis[0] : -1;
 }
+/* The hero's whole-range strategy at the decision from a solver decision D, for the Ranges tab: per action (named
+   like the hero's options), each starting-hand class's mix weighted by how often the hero gets here with each of its
+   combos, and every reached combo's own mix. null when the solve can't give it. Plain typed arrays, so it crosses
+   from the worker. */
+function heroStrategy(D, opts, at) {
+  try {
+    const s = D.sol, sp = D.spec;
+    if (!s || !s.strategyAt || !s.reachAt || !sp.combos || D.node == null || D.node < 0) return null;
+    const St = s.strategyAt(D.node), R = s.reachAt(D.node)[sp.hp], ca = sp.combos.a, cb = sp.combos.b;
+    if (!St || !R || !ca || !cb) return null;
+    const N = R.length, k = D.v.acts.length;
+    if (St.length !== k * N || ca.length < N) return null;
+    // only a per-combo strategy (each combo's mix sums to 1) with finite reach: bucketed solves give neither
+    for (let i = 0; i < N; i++) { if (!Number.isFinite(R[i]) || R[i] < 0) return null; if (!(R[i] > 0)) continue; let t = 0; for (let a = 0; a < k; a++) { const x = St[a * N + i]; if (!(x >= -1e-6 && x <= 1 + 1e-6)) return null; t += x; } if (Math.abs(t - 1) > 1e-3) return null; }
+    const labels = D.v.acts.map((a, j) => { const i = at.indexOf(j); return i >= 0 ? opts[i].label : a.kind === 'fold' ? 'Fold' : a.kind === 'check' ? 'Check' : a.kind === 'call' ? 'Call' : 'Bet ' + (a.to / BB).toFixed(1) + 'bb'; });
+    const kinds = D.v.acts.map(a => a.kind);
+    let Rmx = 0; for (let i = 0; i < N; i++) if (R[i] > Rmx) Rmx = R[i];
+    if (!(Rmx > 0)) return null;
+    const g = new Float64Array(169 * k), m = new Float64Array(169), ids = [], cs = [];
+    for (let i = 0; i < N; i++) {
+      const r = R[i] / Rmx; if (!(r > 1e-9)) continue;
+      const c = PT.classOf(ca[i], cb[i]); m[c] += r; ids.push(PT.CIDX[ca[i] * 52 + cb[i]]);
+      for (let a = 0; a < k; a++) { g[a * 169 + c] += r * St[a * N + i]; cs.push(St[a * N + i]); }
+    }
+    let mx = 0; for (let c = 0; c < 169; c++) { if (m[c] > 0) for (let a = 0; a < k; a++) g[a * 169 + c] /= m[c]; if (m[c] > mx) mx = m[c]; }
+    if (!ids.length) return null;
+    for (let c = 0; c < 169; c++) m[c] = mx > 0 && Number.isFinite(mx) ? m[c] / mx : 0; // reach on the grid's scale (1 = the most reached class)
+    return { labels, kinds, k, g: Float32Array.from(g), m: Float32Array.from(m), ids: Int16Array.from(ids), cs: Float32Array.from(cs) };
+  } catch (e) { return null; }
+}
 /* Rows for the hero's options from a solver decision D (riverDecision or streetDecision), or null when an option has
    no action on the solver's tree. EVs are big blinds from this point with folding worth 0; the act rows best-respond
    to the opponent's style locked into its equilibrium strategy. */
@@ -410,7 +440,7 @@ function rowsFromDecision(G, h, opts, D, asmsLook, v, b, extra) {
   const info = Object.assign({ iters: D.sol.iters, bestAt: D.sol.bestAt, stop: D.sol.stop, N: D.sol.N, nodes: D.sol.nodes, rerooted: D.rerooted, lineShare: D.share == null ? null : D.share, ms: D.sol.ms + (D.lockSol ? D.lockSol.ms : 0),
     engine: D.sol.engine || 'js',
     lock: D.lockSol ? { type: G.players[v].type, iters: D.lockSol.iters, expl: D.lockSol.exploitPct } : null,
-    prizeTotal: D.spec.icm ? D.spec.icm.total : null }, extra || {});
+    prizeTotal: D.spec.icm ? D.spec.icm.total : null, hero: extra && extra.buckets ? null : heroStrategy(D, opts, at) }, extra || {}); // the street solver's combos are bucketed: no per-hand strategy
   return { res, asms: Object.keys(res), expl: D.sol.exploitPct, eq: D.v.eq, eqAct: D.lv ? D.lv.eq : null, info, budget: b };
 }
 /* The vs. Table rows of a heads-up turn or river from the exact best response to the opponent as the game plays it
