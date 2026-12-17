@@ -33,10 +33,10 @@ function server(cap = 1e9) {
     if (p === '/api/docs' && o.method === 'GET') {
       const after = +u.searchParams.get('after'), rows = S.feed.filter(r => r.seq > after), last = new Map();
       for (const r of rows) last.set(r.id, r);
-      if (S.pruned && after && after < S.pruned) return res(410, { error: 'resync' });
+      if (S.pruned && after && after < S.pruned && u.searchParams.get('scan') !== '1') return res(410, { error: 'resync' });
       const page = [...last.values()].sort((a, b) => a.seq - b.seq).slice(0, 3); // tiny pages: pagination is exercised
       const more = [...last.values()].length > 3;
-      return res(200, { docs: page.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: r.data }), next: page.length ? page[page.length - 1].seq : after, more });
+      return res(200, { docs: page.map(r => r.del ? { id: r.id, del: 1, stamp: r.stamp } : { id: r.id, data: r.data }), next: page.length ? page[page.length - 1].seq : after, more });
     }
     if (p === '/api/meta' && o.method === 'GET') return res(200, S.meta);
     if (p.startsWith('/api/meta/') && o.method === 'PUT') {
@@ -426,6 +426,22 @@ function dev(S, docs, ls = mem()) {
     const bad = !!c.status().metaError; n = 0;
     await c.syncMeta('elo', { a: 1 }, (a, b) => a, null);
     ok(bad && !c.status().metaError && n > 0, '34 the error goes and the page repaints');
+  }
+  /* 35 a pull from 0 over several pages past pruned tombstones finishes (no resync loop) */
+  {
+    const S = server(), { c } = dev(S, new Map());
+    for (let i = 0; i < 8; i++) S.feed.push({ seq: ++S.seq, id: 'p' + i, del: 0, data: { id: 'p' + i } });
+    S.pruned = 7; const n0 = S.log.length;
+    const r = await c.pull();
+    ok(r && r.docs.length === 8 && !r.more && S.log.length - n0 <= 4, '35 every page of a scan from 0 skips the pruned check');
+  }
+  /* 36 a delete from elsewhere beats a queued save of the same or an older copy, not a newer one */
+  {
+    const S = server(), docs = new Map([['o', { id: 'o', t: 5 }], ['n', { id: 'n', t: 50 }]]), { c } = dev(S, docs);
+    S.feed.push({ seq: ++S.seq, id: 'o', del: 1, stamp: '0000000:1:0:' + '5'.padStart(15, '0') }, { seq: ++S.seq, id: 'n', del: 1, stamp: '0000000:1:0:' + '9'.padStart(15, '0') });
+    c.queue('o', 'set'); c.queue('n', 'set');
+    const r = await c.pull(); r.commit(new Set());
+    ok(r.dels.includes('o') && !r.dels.includes('n') && !c.queued('o') && c.queued('n'), '36 the stale save gives way to the delete; the newer one stays');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);

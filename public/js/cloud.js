@@ -52,6 +52,12 @@ function make(env) {
   // times it was queued in this tab, so a change queued while an upload is out is never taken as sent
   const bare = o => Object.assign(Object.create(null), o);
   let OB = read('pdt-outbox', {}); OB = bare(OB && typeof OB === 'object' && !Array.isArray(OB) ? OB : {});
+  /* Which copy of a doc is newer, as text that sorts: the API's stampOf, kept the same */
+  const num = (x, w) => String(Math.max(0, Math.min(Number.isFinite(x) ? Math.floor(x) : 0, 10 ** w - 1))).padStart(w, '0');
+  function stampOf(d) {
+    const ed = Math.max(Number.isFinite(d.t) ? d.t : 0, Number.isFinite(d.ed) ? d.ed : 0);
+    return d.typ === 'run' ? `${num(d.hands, 7)}:${d.status === 'live' ? 0 : 1}:${d.summary ? 1 : 0}:${num(ed, 15)}` : `0000000:1:0:${num(ed, 15)}`;
+  }
   const GEN = new Map(), bump = id => GEN.set(id, (GEN.get(id) || 0) + 1);
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
@@ -261,12 +267,12 @@ function make(env) {
   async function pull() {
     if (!A) return null;
     const me = A, last = new Map(); // id → its latest change across all pages
-    let after = A.after || 0, more = false, resync = false;
+    let after = A.after || 0, more = false, resync = false, scan = !after; // scan: started at 0, so later pages skip the pruned check
     try {
       for (let i = 0; i < 400; i++) {
         let r;
-        try { r = await api('GET', '/api/docs?after=' + after); }
-        catch (e) { if (e.code !== 'resync' || !after) throw e; after = 0; last.clear(); resync = true; continue; } // missed deletes were pruned: start over
+        try { r = await api('GET', '/api/docs?after=' + after + (scan && after ? '&scan=1' : '')); }
+        catch (e) { if (e.code !== 'resync' || !after || scan) throw e; after = 0; last.clear(); resync = true; scan = true; continue; } // missed deletes were pruned: start over
         if (A !== me) return null; // signed out or into another account meanwhile
         for (const d of r.docs) { last.delete(d.id); last.set(d.id, d); }
         after = r.next; more = !!r.more;
@@ -277,7 +283,11 @@ function make(env) {
     const docs = [], dels = [], drop = new Map(); // queued saves the pulled copy replaces: id → its queue generation
     for (const d of last.values()) {
       if (OB[d.id]) { // a change of this device is waiting: it wins (a delete always), unless the pulled copy is newer
-        if (OB[d.id] === 'del' || d.del || !S.keepRemote || !d.data || !S.keepRemote(d.data)) continue;
+        if (OB[d.id] === 'del') continue;
+        if (d.del) { // deleted elsewhere: only a copy newer than the deleted one comes back (as the API decides)
+          const mine = S.getDoc ? S.getDoc(d.id) : null;
+          if (mine && typeof d.stamp === 'string' && stampOf(mine) > d.stamp) continue;
+        } else if (!S.keepRemote || !d.data || !S.keepRemote(d.data)) continue;
         drop.set(d.id, GEN.get(d.id) || 0);
       }
       if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data);
@@ -289,10 +299,11 @@ function make(env) {
     const live = resync && !more ? new Set([...last.values()].filter(d => !d.del).map(d => d.id)) : null;
     // commit(kept): kept = the ids the page stored (all when left out); a queued save of this device that one of them
     // replaced is dropped only then, and only if it was not queued again meanwhile
+    const gone = new Set(dels); // a delete the page always applies
     const commit = kept => {
       if (A !== me) return;
       let ch = false;
-      for (const [id, g] of drop) if ((!kept || kept.has(id)) && OB[id] === 'set' && (GEN.get(id) || 0) === g) { delete OB[id]; ch = true; }
+      for (const [id, g] of drop) if ((!kept || kept.has(id) || gone.has(id)) && OB[id] === 'set' && (GEN.get(id) || 0) === g) { delete OB[id]; ch = true; }
       if (ch) saveOB();
       A.after = after; saveA();
     };

@@ -107,7 +107,7 @@ async function takeChallenge(env, id, kind, s) {
 async function putChallenge(env, kind, challenge, s, user = null, name = null) {
   const id = rand(16), now = Date.now();
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now),
+    env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now - 3600000), // an hour late: a slow sign-in still gets its own expiry message
     env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, name, rp, origin, exp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, challenge, kind, user, name, s.rp, s.origin, now + CHALLENGE_MS),
   ]);
   return id;
@@ -195,7 +195,7 @@ async function googleStart(req, env, user) {
   const chal = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = rand(16), now = Date.now();
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now),
+    env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now - 3600000),
     env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp, nonce, ret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(state, verifier, user ? 'glink' : 'google', user ? user.user : null, s.rp, s.origin, now + CHALLENGE_MS, b.nh, ret),
   ]);
@@ -284,15 +284,16 @@ async function grant(req, env) {
 async function pull(req, env, u) {
   const q = new URL(req.url).searchParams, a = +q.get('after'), after = Number.isFinite(a) && a > 0 ? Math.floor(a) : 0;
   // a device that last pulled before tombstones it never saw were pruned starts again from 0 (live docs only)
-  const c = after ? await env.DB.prepare('SELECT pruned FROM counters WHERE user = ?').bind(u.user).first() : null;
+  // scan=1: a later page of a pull that started at 0, which needs no tombstones it missed
+  const c = after && q.get('scan') !== '1' ? await env.DB.prepare('SELECT pruned FROM counters WHERE user = ?').bind(u.user).first() : null;
   if (c && after < c.pruned) fail(410, 'resync');
   // tombstones come from 0 too: a device signing in may hold its own copies of hands deleted elsewhere
-  const rows = (await env.DB.prepare('SELECT id, typ, t, data, del, seq FROM docs WHERE user = ? AND seq > ? ORDER BY seq LIMIT ?').bind(u.user, after, LIMITS.pull + 1).all()).results;
+  const rows = (await env.DB.prepare('SELECT id, typ, t, data, del, seq, stamp FROM docs WHERE user = ? AND seq > ? ORDER BY seq LIMIT ?').bind(u.user, after, LIMITS.pull + 1).all()).results;
   let more = rows.length > LIMITS.pull; if (more) rows.length = LIMITS.pull;
   let n = 0, i = 0; // and under pullBytes: the rest comes with the next page
   for (; i < rows.length; i++) { n += rows[i].data ? rows[i].data.length : 0; if (n > LIMITS.pullBytes && i > 0) break; }
   if (i < rows.length) { rows.length = i; more = true; }
-  return { docs: rows.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: JSON.parse(r.data) }), next: rows.length ? rows[rows.length - 1].seq : after, more };
+  return { docs: rows.map(r => r.del ? { id: r.id, del: 1, stamp: r.stamp } : { id: r.id, data: JSON.parse(r.data) }), next: rows.length ? rows[rows.length - 1].seq : after, more };
 }
 /* ops: [{ id, data }] to save, [{ id, del: 1 }] to delete. One atomic batch; seq goes up by one per op. */
 async function push(req, env, u) {

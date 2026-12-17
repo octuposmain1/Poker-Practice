@@ -1142,7 +1142,7 @@ function paintAcct(fresh) {
       : st.dropped ? ACCERR.dropped : 'Everything is synced.';
     h = `<p>Signed in as <b>${esc(st.user.name)}</b>.${i ? ` ${i.docs.toLocaleString()} hands and sessions in your account · ${i.passkeys} passkey${i.passkeys === 1 ? '' : 's'}${i.google ? ' · Google linked' : ''}.` : ''}</p>
       <p class="muted">${sync}</p>
-      <div class="acts"><button class="btn" id="aSync">Sync now</button>${pk ? '<button class="btn ghost" id="aAdd">Add a passkey</button>' : ''}${g && !(i && i.google) ? '<button class="btn ghost" id="aLink">Link Google</button>' : ''}<button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost danger" id="aDel">${ACC.sure ? 'Click again to delete the account' : 'Delete account'}</button></div>
+      <div class="acts"><button class="btn" id="aSync">Sync now</button>${pk ? '<button class="btn ghost" id="aAdd">Add a passkey</button>' : ''}${g && i && !i.google ? '<button class="btn ghost" id="aLink">Link Google</button>' : ''}<button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost danger" id="aDel">${ACC.sure ? 'Click again to delete the account' : 'Delete account'}</button></div>
       ${ACC.sure ? '<p class="muted">This deletes the account and everything synced to it. Hands on this device stay here.</p>' : ''}`;
   }
   const nm = $('#aName'), keep = nm ? { v: nm.value, f: document.activeElement === nm } : null; // a repaint keeps the name being typed

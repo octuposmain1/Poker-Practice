@@ -3,7 +3,7 @@
    Needs `npm install` in api/ and Playwright; skips (exit 0) without them.
    node tests/t_api.mjs            everything
    node tests/t_api.mjs http       the HTTP checks only */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +18,7 @@ const APORT = 8788, WPORT = 8093, ORIGIN = `http://localhost:${WPORT}`, BASE = `
 let pass = 0, failN = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('PASS ' + m); } else { failN++; console.log('FAIL ' + m); } };
 const t0 = Date.now(), procs = [];
-const kill = () => { for (const p of procs) try { if (WIN) spawn('taskkill', ['/pid', String(p.pid), '/t', '/f']); else process.kill(-p.pid, 'SIGTERM'); } catch (e) { /* gone */ } };
+const kill = () => { for (const p of procs) try { if (WIN) spawnSync('taskkill', ['/pid', String(p.pid), '/t', '/f']); else process.kill(-p.pid, 'SIGTERM'); } catch (e) { /* gone */ } };
 process.on('exit', kill);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1', NO_PROXY: [process.env.NO_PROXY, '127.0.0.1,localhost'].filter(Boolean).join(','), no_proxy: [process.env.no_proxy, '127.0.0.1,localhost'].filter(Boolean).join(',') };
@@ -193,14 +193,19 @@ async function rawToken(user) {
   const race = await Promise.all([0, 1].map(k => call('POST', '/api/docs', { ops: [{ id: 'r' + k + 'a', data: { id: 'r' + k + 'a' } }, { id: 'r' + k + 'b', data: { id: 'r' + k + 'b' } }] }, C)));
   ok((await call('GET', '/api/me', undefined, C)).j.docs === 600 && race.filter(r => r.s === 200).length === 1 && race.some(r => r.s === 413 || r.s === 503), '2 two pushes into the last room: one lands, the account stays at its cap');
   ok((await call('GET', '/api/docs?after=Infinity', undefined, C)).j.next >= 0, '2 a nonsense cursor reads as 0');
+  // a full pull from 0 over several pages, with tombstones pruned past its first page, finishes (no resync loop)
+  for (const id of ['c10', 'c11', 'c12']) await call('POST', '/api/docs', { ops: [{ id, del: 1 }] }, C);
+  const s1 = (await call('GET', '/api/docs?after=0', undefined, C)).j;
+  const s2 = await call('GET', `/api/docs?after=${s1.next}&scan=1`, undefined, C), s3 = await call('GET', `/api/docs?after=${s1.next}`, undefined, C);
+  ok(s1.more && s2.s === 200 && s2.j.docs.length > 0 && s3.s === 410, '2 later pages of a scan from 0 skip the pruned check; a stale cursor still gets 410');
   // a write that races the account's deletion leaves nothing behind
   const E = await rawToken('uE');
   await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "DELETE FROM users WHERE id = 'uE'"]);
   ok((await call('POST', '/api/docs', { ops: [{ id: 'e1', data: { id: 'e1' } }] }, E)).s === 401 && (await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: 0 }, E)).s === 401, '2 pushes and ledger writes for a deleted account are refused (session check)');
   // the checks inside the batches themselves (what holds when the deletion lands between the session check and the write)
   const g1 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT 1, NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = 'uE')"]).then(() => '', e => e.message);
-  const g2 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (SELECT COUNT(*) FROM docs WHERE user = 'uC' AND del = 0) > 599"]).then(() => '', e => e.message);
-  const g3 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (SELECT COUNT(*) FROM docs WHERE user = 'uC' AND del = 0) > 600"]).then(() => '', e => e.message);
+  const g2 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (SELECT COUNT(*) FROM docs WHERE user = 'uC' AND del = 0) > 596"]).then(() => '', e => e.message);
+  const g3 = await run(WR, ['d1', 'execute', 'poker-practice-db', '--local', '--persist-to', persist, '--command', "INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (SELECT COUNT(*) FROM docs WHERE user = 'uC' AND del = 0) > 597"]).then(() => '', e => e.message);
   ok(/guard\.usr/.test(g1) && /guard\.cap/.test(g2) && !g3, '2 the in-batch checks fail a batch for a missing account or a broken cap, and pass otherwise');
   // an older save sent late (offline) never replaces a newer copy; a delete always lands
   const F = await rawToken('uF');
