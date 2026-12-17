@@ -2,13 +2,13 @@
    The page keeps one ledger in localStorage "pdt-ladder" and in backups:
      { v: 1,
        les:  { 'tier.lesson': { done: t|0, e: { 'handId:decIdx': [loss bb, verdict 0 best|1 inacc|2 mistake|3 blunder, t hand, ed] } } },
-       boss: { tier: { passed: t|0, runs: { runId: [pass 0|1, perDec, nDec, blunders, t, ed] } } },
+       boss: { tier: { passed: t|0, runs: { runId: [pass 0|1, perDec, nDec, blunders, t, ed, accuracy] } } },
        q:    { 'handId:decIdx': { ctx, err, loss, box 1..5, due, n reviews, ok passes, t added, ed, run } },
        qx:   { 'handId:decIdx': t retired }, qr: retired count }
    Integrity (same rules as the Elo ledger): progress never comes from hand history, so deleting or evicting hands
    never removes it; an entry is keyed by its decision, so replaying a hand never counts twice; a deep regrade
    rewrites its own entry. Lessons and queue reviews are drills (unrated). Boss Runs are Rated + Exam pool runs judged
-   only on EV lost per decision and a blunder cap, never on chips won or finishing place. */
+   only on accuracy (PT.ELO.accuracy, out of 100) and a blunder cap, never on chips won or finishing place. */
 (function (root) {
 'use strict';
 const PT = root.PT;
@@ -18,25 +18,28 @@ const IV = [0, 0, 1, 3, 7, 21]; // days until a box is due after the item moves 
 const fin = x => typeof x === 'number' && Number.isFinite(x);
 const CASH = { fmt: 'cash', n: 6, depth: 100, stage: 'chip' };
 /* Five tiers of three lessons. A lesson passes when, over the latest WINDOW decisions, at least GOOD_MIN were good
-   (best line or inaccuracy, verdicts that already scale with the pot) with at most LES_BL blunder. boss.bar: the Boss
-   Run gate in bb lost per decision (with at most MAX_BL blunders). Both were set by simulating a reg-level hero
-   (the reg bot, graded like a player): it passes lessons about 65-100% of the time and bosses about 80% at tier 1 down
-   to 60% at tier 5. See STATUS.md (W1.3) for the numbers. */
+   (best line or inaccuracy, verdicts that already scale with the pot) with at most LES_BL blunder. boss.acc: the Boss
+   Run gate, the run's accuracy out of 100 (with at most MAX_BL blunders). Lessons were set by simulating a reg-level
+   hero (the reg bot, graded like a player; STATUS.md, W1.3). The accuracy bars (2026-12-17) come from 10 simulated
+   runs per boss with the reg bot as hero (it scored 83-98, one 68 at tier 5; passes 42 of 50 with the blunder cap)
+   and 8 with the calling station (63-93; passes 5 of 24): a flat 80 let the station through 15 of 24 times.
+   boss.post: the flop and turn/river bosses also need that many decisions after the flop, so folding nearly every
+   hand preflop can't pass them (a nit hero scored 92-98 at tiers 3-4 with 2-9 postflop decisions; the reg 4-15). */
 const TIERS = [
   { t: 1, name: 'Preflop foundations', blurb: 'Open, defend your big blind, and answer an open raise.',
-    boss: { pool: 'home', hands: 20, bar: 0.7 },
+    boss: { pool: 'home', hands: 20, acc: 85 },
     les: [{ name: 'Opening when folded to you', sits: ['rfi'] }, { name: 'Big blind defence', sits: ['bbDefend'] }, { name: 'Facing an open raise', sits: ['vsOpen'] }] },
   { t: 2, name: 'Raised pots', blurb: 'Blind battles, squeezes, 3-bets and 4-bets.',
-    boss: { pool: 'casino12', hands: 20, bar: 0.6 },
+    boss: { pool: 'casino12', hands: 20, acc: 85 },
     les: [{ name: 'Blind vs blind and squeezes', sits: ['bvb', 'squeeze'] }, { name: 'Facing a 3-bet', sits: ['vs3bet'] }, { name: 'Facing a 4-bet', sits: ['vs4bet'] }] },
   { t: 3, name: 'Flop play', blurb: 'C-bets in and out of position, and defending against them.',
-    boss: { pool: 'nl25', hands: 20, bar: 0.3 },
+    boss: { pool: 'nl25', hands: 20, acc: 88, post: 6 },
     les: [{ name: 'C-bet in position', sits: ['cbetIP'] }, { name: 'C-bet out of position and 3-bet pots', sits: ['cbetOOP', 'threeBetPot'] }, { name: 'Facing c-bets and check-raises', sits: ['vsCbet', 'vsCheckRaise'] }] },
   { t: 4, name: 'Turn and river', blurb: 'Barrels, big turn decisions, value bets and bluff-catches.',
-    boss: { pool: 'nl25', hands: 30, bar: 0.3 },
+    boss: { pool: 'nl25', hands: 30, acc: 88, post: 10 },
     les: [{ name: 'Turn barrels and turn bets', sits: ['turnBarrel', 'vsTurnBet'] }, { name: 'River value and bluffs', sits: ['riverValue'] }, { name: 'River bluff-catching', sits: ['riverCatch'] }] },
   { t: 5, name: 'Short stacks and ICM', blurb: 'Push or fold, calling all-ins, and the money bubble.',
-    boss: { pool: 'mtt_bubble', hands: 0, bar: 0.5 },
+    boss: { pool: 'mtt_bubble', hands: 0, acc: 84 },
     les: [{ name: 'Push or fold', sits: ['pushfold'], table: { fmt: 'mtt', n: 9, depth: 40, stage: 'chip' } }, { name: 'Facing an all-in', sits: ['vsJam'], table: { fmt: 'mtt', n: 9, depth: 40, stage: 'chip' } }, { name: 'On the bubble', sits: ['pushfold', 'vsJam'], table: { fmt: 'mtt', n: 9, depth: 40, stage: 'bubble' } }] }
 ];
 const lid = (t, l) => t + '.' + l;
@@ -80,6 +83,7 @@ function bossCfg(t) {
   const T = tierOf(t); if (!T || !PT.POOLS) return null;
   const c = PT.POOLS.runCfg(T.boss.pool); if (!c) return null;
   if (T.boss.hands && c.kind === 'cash') c.hands = T.boss.hands;
+  if (T.boss.post && c.kind === 'cash') c.postMin = T.boss.post; // the session plays on (up to twice its hands) until this many decisions after the flop
   return Object.assign(c, { exam: true, rated: true, boss: T.t });
 }
 /* The gate, from the run and its graded decisions ([{v, loss}]). Only decision quality counts. */
@@ -88,21 +92,27 @@ function bossEval(run, decs) {
   if (!T) return null;
   const ds = (decs || []).filter(d => d && fin(d.loss));
   const nDec = ds.length, loss = ds.reduce((s, d) => s + d.loss, 0), perDec = nDec ? loss / nDec : 0;
+  const A = PT.ELO.accuracy([{ dec: ds }], 0), acc = A.acc == null ? 0 : Math.round(A.acc * 10) / 10; // judged as shown, to one decimal
+  const post = ds.filter(d => (fin(d.st) ? d.st : fin(d.street) ? d.street : 0) >= 1).length, postMin = (run.cfg && run.cfg.postMin) || 0;
   const bl = ds.filter(d => d.v === 'blunder').length, minDec = run.kind === 'cash' ? Math.round(0.75 * (run.cfg.hands || 20)) : 15;
   let why = '';
   if (run.status === 'ended') why = 'The run was ended early.';
   else if (run.status !== 'done') why = 'The run is not finished.';
   else if (nDec < minDec) why = `It needs at least ${minDec} graded decisions (you made ${nDec}).`;
-  else if (perDec > T.boss.bar + 1e-9) why = `You lost ${perDec.toFixed(2)}bb per decision; the bar is ${T.boss.bar.toFixed(2)}bb.`;
-  else if (bl > MAX_BL) why = `${bl} blunders; at most ${MAX_BL} are allowed.`;
-  return { t: T.t, pass: !why, why, perDec, nDec, bl, bar: T.boss.bar, minDec, maxBl: MAX_BL };
+  else if (post < postMin) why = `It needs at least ${postMin} decisions after the flop (you made ${post}). Folding almost every hand before the flop can't pass this boss.`;
+  else if (acc < T.boss.acc || bl > MAX_BL) why = [acc < T.boss.acc ? `Your accuracy was ${acc.toFixed(1)}; the bar is ${T.boss.acc}.` : '', bl > MAX_BL ? `${bl} blunders; at most ${MAX_BL} are allowed.` : ''].filter(Boolean).join(' ');
+  const full = run.status === 'done' && nDec >= minDec && post >= postMin; // a score worth keeping: a finished run with enough decisions
+  return { t: T.t, pass: !why, why, acc, full, perDec, nDec, post, postMin, bl, bar: T.boss.acc, minDec, maxBl: MAX_BL };
 }
 /* Record (or re-record after a regrade) a finished boss run. Returns the evaluation. */
 function bossPut(Lg, run, decs, now) {
   const r = bossEval(run, decs);
   if (!r || run.status === 'live') return r;
   const b = Lg.boss[r.t] || (Lg.boss[r.t] = { passed: 0, runs: {} });
-  b.runs[run.id] = [r.pass ? 1 : 0, +r.perDec.toFixed(3), r.nDec, r.bl, fin(run.tEnd) ? run.tEnd : now, now];
+  // a run judged by the earlier bb-per-decision rule (6 fields) keeps that verdict, even after a late regrade
+  if (b.runs[run.id] && b.runs[run.id].length === 6) return Object.assign(r, { pass: b.runs[run.id][0] === 1 });
+  // field 7 is the accuracy, or null for ended or short runs, so they never show as the best try
+  b.runs[run.id] = [r.pass ? 1 : 0, +r.perDec.toFixed(3), r.nDec, r.bl, fin(run.tEnd) ? run.tEnd : now, now, r.full ? r.acc : null];
   if (r.pass && !b.passed) b.passed = now;
   const ids = Object.keys(b.runs);
   if (ids.length > 50) ids.sort((a, c) => b.runs[a][4] - b.runs[c][4]).slice(0, ids.length - 50).forEach(k => delete b.runs[k]);
@@ -117,7 +127,7 @@ function tierState(Lg, t) {
   const bossPassed = !!(b && b.passed), done = bossPassedFrom(Lg, T.t);
   const unlocked = T.t === 1 || bossPassedFrom(Lg, T.t - 1);
   return { t: T.t, name: T.name, blurb: T.blurb, boss: T.boss, lessons, lessonsDone: lessons.every(x => x.done), bossPassed, done, unlocked,
-    tries: runs.length, bestPerDec: runs.length ? Math.min(...runs.map(r => r[1])) : null };
+    tries: runs.length, bestAcc: runs.some(r => fin(r[6])) ? Math.max(...runs.filter(r => fin(r[6])).map(r => r[6])) : null };
 }
 const ladder = Lg => TIERS.map(T => tierState(Lg, T.t));
 
@@ -189,7 +199,7 @@ function sanitize(x) {
   if (x.boss && typeof x.boss === 'object') for (const T of TIERS) {
     const b = x.boss[T.t]; if (!b || typeof b !== 'object') continue;
     const o = { passed: num(b.passed, 0, 1e15) ? b.passed : 0, runs: {} };
-    if (b.runs && typeof b.runs === 'object') for (const id of Object.keys(b.runs).slice(0, 50)) { const r = b.runs[id]; if (typeof id === 'string' && id.length <= 40 && Array.isArray(r) && (r[0] === 0 || r[0] === 1) && num(r[1], 0, 1e4) && num(r[2], 0, 1e5) && num(r[3], 0, 1e5) && num(r[4], 0, 1e15) && num(r[5], 0, 1e15)) o.runs[id] = r.slice(0, 6); }
+    if (b.runs && typeof b.runs === 'object') for (const id of Object.keys(b.runs).slice(0, 50)) { const r = b.runs[id]; if (typeof id === 'string' && id.length <= 40 && Array.isArray(r) && (r[0] === 0 || r[0] === 1) && num(r[1], 0, 1e4) && num(r[2], 0, 1e5) && num(r[3], 0, 1e5) && num(r[4], 0, 1e15) && num(r[5], 0, 1e15)) o.runs[id] = r.length >= 7 ? r.slice(0, 6).concat([num(r[6], 0, 100) ? r[6] : null]) : r.slice(0, 6); }
     L.boss[T.t] = o;
   }
   if (x.q && typeof x.q === 'object') for (const k of Object.keys(x.q).slice(0, 1000)) {

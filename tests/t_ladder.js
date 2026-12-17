@@ -1,5 +1,5 @@
 /* Wave 1.3: Mastery Ladder, Boss Runs and the Blunder Queue (ladder.js): tier data, the lesson gate, unlocks and
-   skip-ahead, the EV-only boss gate, the queue's schedule, backup sanitize/merge and BK.run's cfg.boss.
+   skip-ahead, the accuracy boss gate, the queue's schedule, backup sanitize/merge and BK.run's cfg.boss.
    node tests/t_ladder.js */
 'use strict';
 const path = require('path'), fs = require('fs'), vm = require('vm');
@@ -21,8 +21,8 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   const sits = new Set(PT.SIT.map(s => s.id));
   ok(LD.TIERS.length === 5 && LD.TIERS.every(T => T.les.length === 3), '1 five tiers of three lessons');
   ok(LD.TIERS.every(T => T.les.every(l => l.sits.length && l.sits.every(s => sits.has(s)))), '1 every lesson situation is in PT.SIT');
-  ok(LD.TIERS.every(T => PT.POOLS.get(T.boss.pool) && T.boss.bar > 0), '1 every boss names a real pool and has a bar');
-  ok(LD.TIERS.slice(0, 4).every((T, i) => i === 0 || T.boss.bar <= LD.TIERS[i - 1].boss.bar), '1 cash boss bars never loosen up the ladder');
+  ok(LD.TIERS.every(T => PT.POOLS.get(T.boss.pool) && T.boss.acc >= 50 && T.boss.acc <= 100), '1 every boss names a real pool and has an accuracy bar');
+  ok(LD.TIERS.slice(0, 4).every((T, i) => i === 0 || T.boss.acc >= LD.TIERS[i - 1].boss.acc), '1 cash boss bars never loosen up the ladder');
   for (const T of LD.TIERS) for (let l = 1; l <= 3; l++) {
     PT.seed(T.t * 10 + l);
     const o = LD.lessonSpot(LD.lid(T.t, l), PT.rnd);
@@ -74,7 +74,7 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   lad = LD.ladder(L);
   ok(lad[0].bossPassed && lad[0].done && lad[1].unlocked && !lad[2].unlocked, '3 boss 1 passed: tier 2 opens');
   const S = LD.empty(), r3 = Object.assign(PT.createRun(LD.bossCfg(3)), { status: 'done' });
-  LD.bossPut(S, r3, Array.from({ length: 30 }, () => ({ v: 'best', loss: 0 })), 5);
+  LD.bossPut(S, r3, Array.from({ length: 30 }, () => ({ v: 'best', loss: 0, st: 1 })), 5);
   lad = LD.ladder(S);
   ok(lad[0].done && lad[1].done && lad[2].done && lad[3].unlocked && !lad[4].unlocked && lad[0].lessons.every(x => x.done), '3 skip-ahead: passing boss 3 marks tiers 1-3 done and opens tier 4');
 }
@@ -82,16 +82,59 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
 /* ---------- 4. Boss gate: decisions only ---------- */
 {
   const mk = (t, st, o) => Object.assign(PT.createRun(LD.bossCfg(t)), { status: st }, o || {});
-  const ds = (n, loss, bl = 0) => Array.from({ length: n }, (x, i) => ({ v: i < bl ? 'blunder' : 'best', loss: i < bl ? 0 : loss }));
-  let r = LD.bossEval(mk(1, 'done', { heroNet: -60 }), ds(30, 0.2));
-  ok(r.pass && Math.abs(r.perDec - 0.2) < 1e-9, '4 pass at 0.20bb per decision while losing 60bb (luck does not fail a boss)');
+  const ds = (n, loss, bl = 0) => Array.from({ length: n }, (x, i) => ({ v: i < bl ? 'blunder' : 'best', loss: i < bl ? 0 : loss, st: 1 })); // after the flop, so tiers 3-4's minimum is met
+  // pot 0: quality = exp(-loss), so accuracy = 100·exp(-loss)
+  let r = LD.bossEval(mk(1, 'done', { heroNet: -60 }), ds(30, 0.1));
+  ok(r.pass && Math.abs(r.acc - 100 * Math.exp(-0.1)) < 0.05, `4 pass at accuracy ${r.acc.toFixed(1)} while losing 60bb (luck does not fail a boss)`);
   r = LD.bossEval(mk(1, 'done', { heroNet: 90 }), ds(30, 0.8));
-  ok(!r.pass && /bar/.test(r.why), '4 fail at 0.80bb per decision while winning 90bb (luck does not pass one)');
+  ok(!r.pass && /accuracy/.test(r.why) && /bar is 85/.test(r.why), '4 fail at accuracy 44.9 while winning 90bb (luck does not pass one)');
   ok(!LD.bossEval(mk(1, 'ended'), ds(30, 0)).pass, '4 ended early: fail');
   ok(!LD.bossEval(mk(1, 'done'), ds(14, 0)).pass && LD.bossEval(mk(1, 'done'), ds(15, 0)).pass && LD.bossEval(mk(4, 'done'), ds(23, 0)).pass && !LD.bossEval(mk(4, 'done'), ds(22, 0)).pass, '4 cash needs 3 graded decisions per 4 hands (15 of 20, 23 of 30)');
   ok(LD.bossEval(mk(5, 'done', { place: 9 }), ds(15, 0.1)).pass && !LD.bossEval(mk(5, 'done', { place: 1 }), ds(14, 0)).pass, '4 MTT Bubble: 15 decisions; finishing place does not count');
   ok(LD.bossEval(mk(1, 'done'), ds(30, 0, 3)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0, 4)).pass, '4 at most 3 blunders');
-  ok(LD.bossEval(mk(1, 'done'), ds(30, 0.7)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.71)).pass, '4 the bar is inclusive (0.70 passes tier 1)');
+  { const w = LD.bossEval(mk(1, 'done'), ds(30, 0.8, 4)).why; ok(/accuracy/.test(w) && /4 blunders/.test(w), '4 both reasons named when both fail'); }
+  ok(LD.bossEval(mk(1, 'done'), ds(30, 0.162)).pass && !LD.bossEval(mk(1, 'done'), ds(30, 0.166)).pass, '4 the bar is 85 at tier 1 (85.0 passes, 84.7 fails)');
+  {
+    const Lx = LD.empty(), e1 = mk(1, 'ended'), d1 = mk(1, 'done');
+    LD.bossPut(Lx, e1, ds(2, 0), 1); LD.bossPut(Lx, d1, ds(30, 0.3), 2);
+    ok(Lx.boss[1].runs[e1.id].length === 7 && Lx.boss[1].runs[e1.id][6] === null && Lx.boss[1].runs[d1.id][6] === LD.bossEval(d1, ds(30, 0.3)).acc && Math.abs(LD.ladder(Lx)[0].bestAcc - 74.1) < 1e-9, '4 an ended run keeps no score, so best try shows the finished one (74.1)');
+    const back = LD.merge(LD.empty(), JSON.parse(JSON.stringify(Lx)));
+    ok(back.boss[1].runs[d1.id][6] === 74.1 && back.boss[1].runs[e1.id].length === 7 && back.boss[1].runs[e1.id][6] === null, '4 backups keep scored and unscored runs');
+    // an earlier-rule record (6 fields) survives backups and keeps its verdict through a late regrade
+    const o1 = mk(1, 'done'); Lx.boss[1].runs[o1.id] = [1, 0.12, 30, 0, 3, 3];
+    const kept = LD.merge(LD.empty(), JSON.parse(JSON.stringify(Lx)));
+    const rg = LD.bossPut(kept, o1, ds(30, 0.9), 9);
+    ok(kept.boss[1].runs[o1.id].length === 6 && kept.boss[1].runs[o1.id][0] === 1 && rg.pass, '4 an earlier-rule run keeps its 6-field verdict after backup and regrade');
+    const bad = LD.empty(); bad.boss[1] = { passed: 0, runs: {} }; bad.boss[1].runs.x = [0, 0.3, 30, 0, 3, 3, 105]; bad.boss[1].runs.y = [0, 0.3, 30, 0, 3, 3, 'x'];
+    const bk = LD.merge(LD.empty(), JSON.parse(JSON.stringify(bad)));
+    ok(bk.boss[1].runs.x.length === 7 && bk.boss[1].runs.x[6] === null && bk.boss[1].runs.y[6] === null, '4 a bad accuracy field becomes null, never an earlier-rule record');
+    // 84.96 shows as 85.0 and passes: judged as shown
+    const near = LD.bossEval(mk(1, 'done'), ds(30, 0.163));
+    ok(near.acc === 85 && near.pass, '4 judged at one decimal (84.96 shows and counts as 85.0)');
+    // a real pot: quality = exp(-loss / (0.1·pot)) for pots over 10bb
+    const pot = n => Array.from({ length: n }, () => ({ v: 'inacc', loss: 3, potBB: 100 }));
+    ok(Math.abs(LD.bossEval(mk(1, 'done'), pot(30)).acc - Math.round(1000 * Math.exp(-0.3)) / 10) < 1e-9, '4 pot-scaled: losing 3bb of a 100bb pot scores 74.1');
+  }
+  {
+    // postflop minimum (tiers 3 and 4): the decisions' street (st) counts; st >= 1 is after the flop
+    const pf = (n, post) => Array.from({ length: n }, (x, i) => ({ v: 'best', loss: 0, st: i < post ? 2 : 0 }));
+    const r3 = LD.bossEval(mk(3, 'done'), pf(30, 5)), r3b = LD.bossEval(mk(3, 'done'), pf(30, 6));
+    ok(!r3.pass && /after the flop/.test(r3.why) && r3b.pass && !r3.full, '4 tier 3 needs 6 decisions after the flop (5 fails and keeps no score)');
+    ok(!LD.bossEval(mk(4, 'done'), pf(30, 9)).pass && LD.bossEval(mk(4, 'done'), pf(30, 10)).pass && LD.bossEval(mk(1, 'done'), pf(30, 0)).pass, '4 tier 4 needs 10; preflop tiers need none');
+    // the session plays on until the minimum is met, for at most twice its hands
+    const run = PT.createRun(LD.bossCfg(3)), G0 = PT.runSetupHand(run);
+    ok(run.cfg.postMin === 6 && run.cfg.hands === 20, '4 boss 3 session: 20 hands, 6 decisions after the flop');
+    const step = post => { const G = PT.runSetupHand(run); G.results = { net: G.players.map(() => 0) }; PT.runAfterHand(run, G, { n: 1, loss: 0, good: 1, post }); };
+    for (let i = 0; i < 20; i++) step(0);
+    ok(run.status === 'live' && run.hands === 20, '4 after 20 hands with no postflop decisions the session plays on');
+    for (let i = 0; i < 5; i++) step(1);
+    ok(run.status === 'live', '4 still on at 5 of 6');
+    step(1);
+    ok(run.status === 'done' && run.hands === 26, '4 done once the sixth decision after the flop is made');
+    const run2 = PT.createRun(LD.bossCfg(4)); for (let i = 0; i < 60; i++) { const G = PT.runSetupHand(run2); G.results = { net: G.players.map(() => 0) }; PT.runAfterHand(run2, G, { n: 1, loss: 0, good: 1, post: 0 }); if (run2.status !== 'live') break; }
+    ok(run2.status === 'done' && run2.hands === 60, '4 capped at twice the hands (60 for boss 4)');
+  }
+  ok(!LD.bossEval(mk(3, 'done'), ds(30, 0.14)).pass && LD.bossEval(mk(3, 'done'), ds(30, 0.127)).pass, '4 tier 3 asks for 88');
   const L = LD.empty(), run = mk(2, 'done');
   LD.bossPut(L, run, ds(30, 0.9), 1);
   ok(!L.boss[2].passed && L.boss[2].runs[run.id][0] === 0, '4 a failed try is recorded');

@@ -183,7 +183,7 @@ function trophies(L, today) {
 function shareText(e, k, url) {
   const r = result(e); if (!r) return '';
   const rows = [0, 5, 10].map(a => r.grid.slice(a, a + 5).map(v => v < 0 ? '⬜' : GLYPH[v]).join(''));
-  return `Poker Daily #${cupNo(k)} · ${r.pts}/${r.max}${r.crown ? ' 👑' : ''}\n${rows.join('\n')}${url ? '\n' + url : ''}`;
+  return `Calculated Daily #${cupNo(k)} · ${r.pts}/${r.max}${r.crown ? ' 👑' : ''}\n${rows.join('\n')}${url ? '\n' + url : ''}`;
 }
 /* "#daily=2026-12-20&s=4" → { key, s } (s: a spot index, or null) */
 function parseLink(hash) {

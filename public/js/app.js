@@ -308,7 +308,7 @@ $('.picked').addEventListener('click', e => { const b = e.target.closest('[data-
 $('#tgHero').onclick = () => { PICK.target = 'hero'; renderDeck(); };
 $('#tgBoard').onclick = () => { PICK.target = 'board'; renderDeck(); };
 $('#pClear').onclick = () => { PICK.hero = []; PICK.board = []; PICK.target = 'hero'; renderDeck(); };
-$('#pCancel').onclick = () => closeSheet('#pickSheet');
+$('#pCancel').onclick = $('#pX').onclick = () => closeSheet('#pickSheet');
 $('#pGo').onclick = () => {
   for (const id of ['#pHeroTx', '#pBoardTx']) if ($(id).getAttribute('aria-invalid') === 'true') { $(id).focus(); return; } // fix the typed cards first
   PICK.sit = $('#pSit').value; PICK.pos = $('#pPos').value; PICK.stack = $('#pStack').value; PICK.ante = $('#pAnte').checked;
@@ -668,7 +668,7 @@ function finishHand() {
   if (H.saved) return;
   H.saved = true;
   const hero = G.players[G.hero], run = play.kind === 'run' ? play.run : null, ds = H.decisions;
-  const decs = { n: ds.length, loss: ds.reduce((s, d) => s + d.loss, 0), good: ds.filter(d => d.v === 'best').length };
+  const decs = { n: ds.length, loss: ds.reduce((s, d) => s + d.loss, 0), good: ds.filter(d => d.v === 'best').length, post: ds.filter(d => d.street >= 1).length };
   if (ds.length) {
     const mode = play.kind === 'spot' ? (tab === 'pick' ? 'pick' : 'random') : play.kind === 'lesson' ? 'pick' : play.kind === 'run' ? run.kind : play.kind === 'daily' ? 'daily' : 'drill';
     let label = G.meta.sitLabel || '';
