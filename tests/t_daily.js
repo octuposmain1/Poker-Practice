@@ -43,6 +43,11 @@ let day;
     const dd = DY.generate(DY.addDays(K, d));
     for (const s of dd.spots) { n++; let G = null; try { G = DY.game(s); } catch (e) { /* counted below */ } if (!(G && !G.over && G.toAct === G.hero && G.street === PT.SIT.find(x => x.id === s.sit).street)) { all = false; console.log('  bad spot', dd.key, s.i, s.sit); } }
   }
+  let whole = true;
+  for (let d = 0; d < 200; d += 7) { const dd = DY.generate(DY.addDays(K, d)); if (!dd.spots.every(Boolean)) whole = false; }
+  ok(whole, '2 no day (sampled over 200 days, past the packs) has a missing spot');
+  const src = fs.readFileSync(path.join(D, 'js', 'daily.js'), 'utf8');
+  ok(/makeSpot\(k, s\) \|\| makeSpot\([^;]*'f', 40\) \|\|[^;]*'z', 400\)/.test(src), '2 the fallback deals new hands, ending in a cash open that always deals');
   ok(all, `2 every spot of 20 days rebuilds at the hero's decision on its street (${n} spots)`);
   let uniq = true;
   for (let d = 0; d < 60; d++) { const sits = DY.slots(DY.addDays(K, d)).map(s => s.sit), pre = sits.slice(0, 4), flop = sits.slice(6, 10); if (new Set(pre).size !== 4 || new Set(flop).size !== 4) uniq = false; }
@@ -131,6 +136,9 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   const T9 = DY.trophies(L9, '2026-12-19');
   ok(DY.streaks(L9, '2026-12-19').cur === 0 && DY.streaks(L9, '2026-12-19').best === 0 && T9.crowns === 0 && T9.days === 0 && T9.now.pts === 0 && !T9.best, '5 a counted day ahead of today (another time zone) is ignored everywhere');
   ok(DY.trophies(L9, '2026-12-20').crowns === 1, '5 and counts once its day comes');
+  const Lg = DY.empty(); for (let d = 0; d < 18; d++) { const k = DY.addDays('2027-01-01', d); for (let i = 0; i < 15; i++) DY.answer(Lg, k, i, dec('best'), k, 1e12); }
+  const Mg = DY.month(Lg, '2027-01');
+  ok(Mg.pts === 810 && Mg.cup === 'gold' && Mg.next === null, '5 Gold at 800 points, nothing further to reach');
   ok(DY.cupOf(250) === 'bronze' && DY.cupOf(500) === 'silver' && DY.cupOf(800) === 'gold' && DY.cupOf(249) === null, '5 Monthly Cup thresholds');
   const T = DY.trophies(L, '2026-12-22');
   ok(T.crowns === 4 && T.days === 5 && T.best.pts === 45 && T.now.ym === '2026-12' && T.months.length === 1, '5 the Trophy Case');
@@ -142,6 +150,10 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   const t = DY.shareText(L.days[K], K, 'https://x.test/#daily=' + K), lines = t.split('\n');
   ok(lines[0] === `Poker Daily #${DY.cupNo(K)} · 24/45` && lines[1] === '🟩🟨🟧🟥🟩' && lines.length === 5 && lines[4].endsWith('#daily=' + K), '6 share text: score, 3x5 grid, link');
   ok(!/Fold|Call/.test(t), '6 share text never gives away an answer');
+  const Lc = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(Lc, K, i, dec('best'), K, 1e12);
+  const Lp = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(Lp, K, i, dec('best'), DY.addDays(K, 1), 1e12);
+  const Lh = DY.empty(); DY.answer(Lh, K, 0, dec('best'), K, 1e12);
+  ok(DY.shareText(Lc.days[K], K).startsWith(`Poker Daily #${DY.cupNo(K)} · 45/45 👑`) && !DY.shareText(Lp.days[K], K).includes('👑') && DY.shareText(Lh.days[K], K).split('\n')[1] === '🟩⬜⬜⬜⬜', '6 share text: crown only when it counts; unplayed spots are blank');
   ok(J(DY.parseLink('#daily=2026-12-20')) === J({ key: '2026-12-20', s: null }) && DY.parseLink('#daily=2026-12-20&s=4').s === 3 && DY.parseLink('#daily=2026-12-20&s=99').s === null && DY.parseLink('#daily=2026-02-30') === null && DY.parseLink('#x') === null, '6 parseLink');
 }
 
@@ -156,6 +168,10 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   const z = JSON.parse(J(L)); z.days[K].done = 0; z.days[K].t = 0;
   const zs = DY.sanitize(z).days[K];
   ok(zs.done > 0 && zs.t === 0 && DY.nextSpot(zs) === -1 && DY.result(zs).done, '7 a full day without a finish time is finished, never stuck');
+  const pre = JSON.parse(J(L)); pre.days['2026-12-01'] = pre.days[K]; pre.days['2026-12-19'] = { t: 1, on: 1, done: 0, p: Array(15).fill(null) };
+  const ps = DY.sanitize(pre);
+  ok(!ps.days['2026-12-01'] && !ps.days['2026-12-19'] && ps.days[K], '7 sanitize drops days before the first cup and days with no answer');
+  ok(DY.answer(DY.empty(), '2026-12-01', 0, dec('best'), '2026-12-01', 1) === null, '7 no answers before the first cup');
   const sb = DY.sanitize(bad);
   ok(!sb.days[K] && !sb.days['2026-99-01'] && sb.days['2026-12-18'].p[1] === null, '7 sanitize drops bad days and bad answers');
   const A = DY.empty(); DY.answer(A, '2026-12-18', 1, dec('best'), '2026-12-18', 1e12);
@@ -193,7 +209,11 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   const fd = f => `diff --git a/${f} b/${f}\n+x\n`, code = fd('public/js/daily.js');
   ok(slim(code) === code && slim(code + fd('public/daily/2026-12-16.json')) === code + fd('public/daily/2026-12-16.json'), 'gemini-review slimDiff: 0 or 1 pack left as is');
   const many = slim(fd('public/daily/2026-12-16.json') + code + fd('public/daily/2026-12-17.json') + fd('public/daily/2026-12-18.json'));
+  const body = 'diff --git a/tests/x.js b/tests/x.js\n+ " a/public/daily/2026-12-16.json "\n';
+  const tricky = slim(body + fd('public/daily/2026-12-16.json') + fd('public/daily/2026-12-17.json'));
+  ok(tricky === body + fd('public/daily/2026-12-16.json') + '\n[1 more generated files like the one above left out: public/daily/2026-12-17.json]\n', 'gemini-review slimDiff: a code diff that mentions a pack path stays once');
   ok(many.startsWith(code) && (many.match(/diff --git/g) || []).length === 2 && /2 more generated files/.test(many), 'gemini-review slimDiff: code first, one sample pack, the rest listed');
+  ok(/catch\(\(\) => \{ DLY\.packs\.delete\(k\); return null; \}\)/.test(app), '8 a failed pack fetch is tried again on the next spot (a 404 is kept)');
   ok(/dailyPack\(pk\)\.then/.test(app) && /PT\.DAILY\.packFor\(p, pk, sp\)/.test(app), '8 a daily spot is graded from its pack when there is one');
   // backups: BK (extracted as t_sanity does) keeps a Daily Cup hand
   const grab = (src, re) => (src.match(re) || [''])[0], end = 'return { hand, run };\n})();', i0 = views.indexOf('const BK = (() => {'), i1 = views.indexOf(end);

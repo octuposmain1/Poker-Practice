@@ -218,7 +218,7 @@ function renderRunbar() {
     info.push(r.cfg.rated ? `<span class="badge rated" title="This table counts toward your Elo. Grades show when each hand ends.">Rated · Elo ${Math.round(ELO.S.r)}</span>` : '<span class="badge" title="Practice: this table does not change your Elo">Unrated</span>');
     btns = live ? `<button class="btn ghost" id="rbPause">Pause</button><button class="btn ghost" id="rbEnd">${endArm ? 'Click again to end' : 'End early'}</button>` : '<button class="btn" id="rbReport">See the report</button>';
   } else if (play.kind === 'daily') {
-    const e = DLY.L.days[play.key], n = e ? e.p.filter(Boolean).length : 0, pr = play.key !== dailyToday();
+    const e = DLY.L.days[play.key], n = e ? e.p.filter(Boolean).length : 0, pr = play.key !== dailyToday() || !!(e && !e.on);
     info.push(`<span class="badge boss">Daily Cup #${PT.DAILY.cupNo(play.key)}</span>`, `Spot <b>${play.i + 1}</b> of ${PT.DAILY.N}`, `${n} answered`, play.replay ? '<span class="muted">Replay: your first answer stands</span>' : pr ? '<span class="muted">Practice: not today\'s cup</span>' : 'One answer per spot');
     btns = '<button class="btn ghost" id="rbBack">Back to the Daily Cup</button>';
   } else if (play.kind === 'lesson') {

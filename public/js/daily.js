@@ -71,9 +71,9 @@ function toHero(G) {
   return false;
 }
 /* One spot, as a saved-hand-like deal that PT.drillHand(…, 'exact') rebuilds exactly */
-function makeSpot(k, s) {
-  for (let a = 0; a < 12; a++) {
-    PT.seed(hash32(`spot|${k}|${s.i}|${a}`));
+function makeSpot(k, s, salt = '', tries = 12) {
+  for (let a = 0; a < tries; a++) {
+    PT.seed(hash32(`spot|${k}|${s.i}|${salt}${a}`));
     let G;
     try {
       G = PT.setupSpot({ mode: 'pick', sit: s.sit, format: s.fmt, tableSize: s.fmt === 'mtt' ? 9 : 6, depth: 100, stage: s.stage, villainType: 'reg', ante: s.fmt === 'mtt', rake: null, heroPos: 'any' });
@@ -97,9 +97,11 @@ function generate(k) {
   try {
     const spots = [];
     for (const s of slots(k)) {
-      let sp = makeSpot(k, s);
-      // a situation that can't be dealt at this table falls back to an open-first-in spot of the same format
-      if (!sp) sp = makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], stage: s.g === 'short' ? 'chip' : s.stage }));
+      // a situation that can't be dealt falls back to a dependable one of the same street (new deals, chip stage),
+      // and as a last resort to a cash open: a day never has a hole
+      const sp = makeSpot(k, s) || makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], stage: 'chip' }), 'f', 40) ||
+        makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], fmt: 'cash', stage: 'chip' }), 'c', 40) || makeSpot(k, Object.assign({}, s, { sit: 'rfi', fmt: 'cash', stage: 'chip' }), 'z', 400);
+      if (!sp) throw new Error('daily: no spot for ' + k + ' #' + s.i);
       spots.push(sp);
     }
     return { v: 1, key: k, no: cupNo(k), spots };
@@ -138,7 +140,7 @@ function packFor(p, k, sp) {
 function empty() { return { v: 1, days: {} }; }
 /* The first answer to a spot counts; a finished day is locked. Returns the day entry. */
 function answer(L, k, i, d, today, now) {
-  if (!keyValid(k) || !Number.isInteger(i) || i < 0 || i >= N || !d || !(d.v in VR)) return null;
+  if (!keyValid(k) || k < EPOCH || !Number.isInteger(i) || i < 0 || i >= N || !d || !(d.v in VR)) return null;
   const e = L.days[k] || (L.days[k] = { t: now, on: k === today ? 1 : 0, done: 0, p: Array(N).fill(null) });
   if (e.done || e.p[i]) return e;
   if (k !== today) e.on = 0; // a cup counts only when every answer comes on its own day
@@ -198,8 +200,9 @@ function sanitize(x) {
   if (!x || typeof x !== 'object' || x.v !== 1 || !x.days || typeof x.days !== 'object') return L;
   for (const k of Object.keys(x.days).slice(0, 4000)) {
     const e = x.days[k];
-    if (!keyValid(k) || !e || typeof e !== 'object' || !Array.isArray(e.p) || e.p.length !== N) continue;
+    if (!keyValid(k) || k < EPOCH || !e || typeof e !== 'object' || !Array.isArray(e.p) || e.p.length !== N) continue;
     const p = e.p.map(a => Array.isArray(a) && [0, 1, 2, 3].includes(a[0]) && fin(a[1]) && a[1] >= 0 && a[1] < 1e4 ? [a[0], a[1], String(a[2] || '').slice(0, 60), String(a[3] || '').slice(0, 60)] : null);
+    if (!p.some(Boolean)) continue; // a day with no answer is no day
     const all = p.every(Boolean);
     const t = fin(e.t) && e.t > 0 ? e.t : 0;
     L.days[k] = { t, on: e.on === 1 ? 1 : 0, done: all ? (fin(e.done) && e.done > 0 ? e.done : t || 1) : 0, p };

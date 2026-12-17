@@ -603,7 +603,11 @@ function choose(ch) {
   if (E.handoff) PT.offerHandoff(G, E.handoff);
   doAct({ i: h, kind: chosen.kind, to: chosen.to });
   H.E = null;
-  if (play.kind === 'daily') { dailyDone(d); renderGrade(); render(); return; }
+  if (play.kind === 'daily') {
+    dailyDone(d); renderGrade(); render();
+    if (S.auto && coach.ok && (d.v === 'mistake' || d.v === 'blunder')) explain(d); // no deep grade to wait for
+    return;
+  }
   renderGrade(); render();
   // the automatic explanation waits for a deep grade that is on its way
   if (!hideLive() && S.auto && coach.ok) { if (d.solve.deep === 'run') d.autoEx = true; else if (d.v === 'mistake' || d.v === 'blunder') explain(d); }
@@ -1257,7 +1261,7 @@ function ladBoss(run) {
 const DLY = { L: PT.DAILY.sanitize(load('pdt-daily', null)), cache: new Map(), packs: new Map() };
 /* A day's grade pack (tools/build_daily.js), fetched once; null when there is none */
 function dailyPack(k) {
-  if (!DLY.packs.has(k)) DLY.packs.set(k, typeof fetch !== 'function' ? Promise.resolve(null) : fetch(`daily/${k}.json`).then(r => r.ok ? r.json() : null).catch(() => null));
+  if (!DLY.packs.has(k)) DLY.packs.set(k, typeof fetch !== 'function' ? Promise.resolve(null) : fetch(`daily/${k}.json`).then(r => r.ok ? r.json() : null).catch(() => { DLY.packs.delete(k); return null; })); // offline: try again next spot
   return DLY.packs.get(k);
 }
 const dlySave = () => store('pdt-daily', DLY.L);

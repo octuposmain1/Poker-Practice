@@ -37,9 +37,9 @@ const MAX_DIFF = 600_000;
 const GENERATED = /^public\/daily\/\d{4}-\d{2}-\d{2}\.json$/;
 function slimDiff(diff) {
   const parts = diff.split(/(?=^diff --git )/m), keep = [], gen = [];
-  for (const p of parts) { const m = /^diff --git a\/(\S+)/.exec(p); if (m && GENERATED.test(m[1])) gen.push(m[1]); else keep.push(p); }
+  let sample = '';
+  for (const p of parts) { const m = /^diff --git a\/(\S+)/.exec(p); if (m && GENERATED.test(m[1])) { if (!gen.length) sample = p; gen.push(m[1]); } else keep.push(p); }
   if (gen.length < 2) return diff;
-  const sample = parts.find(p => p.includes(` a/${gen[0]} `));
   return keep.join('') + sample + `\n[${gen.length - 1} more generated files like the one above left out: ${gen.slice(1).join(', ')}]\n`;
 }
 const MAX_DOC = 40_000;
