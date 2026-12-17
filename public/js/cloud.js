@@ -179,6 +179,9 @@ function make(env) {
   /* The account is gone; this device's history stays, and belongs to whoever signs in next */
   async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); ls.removeItem('pdt-leftdel'); drop(); } }
   const me = () => api('GET', '/api/me');
+  /* The account coach (facts only, ADR-016) and Stripe billing: checkout and portal answer { url } to open */
+  const coach = (facts, level) => api('POST', '/api/coach', { facts, level });
+  const billing = (kind, body) => api('POST', '/api/billing/' + kind, body || {});
 
   /* ---------- hands and runs ---------- */
   function queue(id, op) {
@@ -351,7 +354,7 @@ function make(env) {
     if (o && typeof o === 'object' && !Array.isArray(o)) for (const id of Object.keys(o)) if ((o[id] === 'set' || o[id] === 'del') && !OB[id]) { OB[id] = o[id]; bump(id); n++; }
     if (n) { kick(2000); changed(); }
   }
-  return { moved, mergeOutbox, takeLeft: () => { if (A) takeLeft(A.user.id); }, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  return { moved, mergeOutbox, takeLeft: () => { if (A) takeLeft(A.user.id); }, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, coach, billing, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

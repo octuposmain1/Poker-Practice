@@ -1118,7 +1118,7 @@ const ACCERR = Object.assign(Object.create(null), { busy: 'The account server is
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
   switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
   full: 'Your account is full of starred hands and sessions. Unstar or delete some to sync new ones.', auth: 'Your session has ended. Sign in again.', server: 'The account server had a problem. Try again later.', 'http_500': 'The account server had a problem. Try again later.',
-  nonce: 'That sign-in link was started in another tab or browser. Start again here.' }); // no prototype: a code like toString finds nothing
+  nonce: 'That sign-in link was started in another tab or browser. Start again here.', billing: 'The payment service did not answer. Try again in a minute.', billing_off: 'Payments are not set up on this server.', already_pro: 'You already have Pro.', no_billing: 'There is no subscription on this account yet.' }); // no prototype: a code like toString finds nothing
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {
   const box = $('#sAcct'), el = $('#acctBody');
@@ -1141,9 +1141,9 @@ function paintAcct(fresh) {
       : st.metaError ? `Your Elo, ladder or Daily Cup progress did not sync${why}. It will retry.` : st.error ? `Last sync did not finish${why}. It will retry.`
       : st.dropped ? ACCERR.dropped : 'Everything is synced.';
     h = `<p>Signed in as <b>${esc(st.user.name)}</b>.${i ? ` ${i.docs.toLocaleString()} hands and sessions in your account · ${i.passkeys} passkey${i.passkeys === 1 ? '' : 's'}${i.google ? ' · Google linked' : ''}.` : ''}</p>
-      <p class="muted">${sync}</p>
+      <p class="muted">${sync}</p>${proHtml(i)}
       <div class="acts"><button class="btn" id="aSync">Sync now</button>${pk ? '<button class="btn ghost" id="aAdd">Add a passkey</button>' : ''}${g && i && !i.google ? '<button class="btn ghost" id="aLink">Link Google</button>' : ''}<button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost danger" id="aDel">${ACC.sure ? 'Click again to delete the account' : 'Delete account'}</button></div>
-      ${ACC.sure ? '<p class="muted">This deletes the account and everything synced to it. Hands on this device stay here.</p>' : ''}`;
+      ${ACC.sure ? `<p class="muted">This deletes the account and everything synced to it${i && i.user.plan === 'pro' ? ', and ends Pro now' : ''}. Hands on this device stay here.</p>` : ''}`;
   }
   const nm = $('#aName'), keep = nm ? { v: nm.value, f: document.activeElement === nm } : null; // a repaint keeps the name being typed
   el.innerHTML = h;
@@ -1165,10 +1165,41 @@ function paintAcct(fresh) {
   on('aG', toGoogle(false));
   on('aLink', toGoogle(true));
   on('aAdd', () => run(() => CLD.addPasskey(), 'Passkey added.'));
+  // off to Stripe (Checkout or the billing portal); back with #pro=ok or #pro=cancel
+  const toStripe = (kind, body) => async () => {
+    if (ACC.busy) return; ACC.busy = true; el.querySelectorAll('button').forEach(b => b.disabled = true);
+    try { location.assign((await CLD.billing(kind, Object.assign({ ret: location.pathname }, body))).url); } catch (e) { ACC.busy = false; toast(accMsg(e)); paintAcct(); }
+  };
+  on('aProM', toStripe('checkout', { interval: 'month' }));
+  on('aProY', toStripe('checkout', { interval: 'year' }));
+  on('aPortal', toStripe('portal'));
   on('aSync', () => run(async () => { const e = await cloudSync(); if (e) throw e; }, 'Synced.'));
   on('aOut', () => run(() => CLD.signOut(), 'Signed out. Your history stays on this device.'));
   on('aDel', () => { if (!ACC.sure) { ACC.sure = true; paintAcct(); return; } run(() => CLD.erase(), 'Account deleted.'); });
 }
+/* The Pro plan in the Account section (ADR-016): shown when the server takes payments */
+function proHtml(i) {
+  const c = ACC.cfg;
+  if (!c || !c.billing || !i) return '';
+  const d = c.coachDay || { free: 5, pro: 40 }, b = i.billing, day = t => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  if (i.user.plan === 'pro') {
+    const when = b && b.end ? (b.cancel ? ` Ends on ${day(b.end)}.` : ` Renews on ${day(b.end)}.`) : '';
+    const late = b && b.status === 'past_due' ? ' Your last payment did not go through; update your card to keep Pro.' : '';
+    return `<p><b>Pro</b> · ${d.pro} AI coach answers a day.${when}${late}</p><div class="acts"><button class="btn ghost" id="aPortal">Manage subscription</button></div>`;
+  }
+  return `<p><b>Free plan</b>${c.coach ? ` · ${d.free} AI coach answers a day` : ''}. Pro raises that to ${d.pro} a day and supports the trainer.</p>
+    <div class="acts"><button class="btn pri" id="aProM">Go Pro · ${esc(c.prices.month)}</button><button class="btn" id="aProY">${esc(c.prices.year)}</button>${b ? '<button class="btn ghost" id="aPortal">Billing history</button>' : ''}</div>`;
+}
+/* Back from Stripe: #pro=ok or #pro=cancel (the plan itself arrives by the webhook, a moment later) */
+function proHash() {
+  const m = /^#pro=(ok|cancel)$/.exec(location.hash);
+  if (!m || !CLD.enabled) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* the hash stays */ }
+  toast(m[1] === 'ok' ? 'Thanks for going Pro. Your plan updates in a few seconds.' : 'Checkout cancelled. Nothing was charged.');
+  if (m[1] === 'ok') [3000, 10000].forEach(ms => setTimeout(() => { ACC.info = null; paintAcct(true); }, ms));
+}
+proHash();
+window.addEventListener('hashchange', proHash);
 /* Back from Google: #acct=<grant> (sign in), #acct-link=<grant> (link) or #acct-err=<code> */
 async function acctHash() {
   if (!/^#acct(-err|-link)?=/.test(location.hash) || !CLD.enabled) return false;
