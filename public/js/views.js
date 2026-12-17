@@ -1117,7 +1117,7 @@ const ACCERR = Object.assign(Object.create(null), { busy: 'The account server is
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
   switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
-  full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Your session has ended. Sign in again.', server: 'The account server had a problem. Try again later.', 'http_500': 'The account server had a problem. Try again later.',
+  full: 'Your account is full of starred hands and sessions. Unstar or delete some to sync new ones.', auth: 'Your session has ended. Sign in again.', server: 'The account server had a problem. Try again later.', 'http_500': 'The account server had a problem. Try again later.',
   nonce: 'That sign-in link was started in another tab or browser. Start again here.' }); // no prototype: a code like toString finds nothing
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {
@@ -1137,7 +1137,7 @@ function paintAcct(fresh) {
       <div class="acts"><label class="fld">Your name<input type="text" id="aName" maxlength="40" autocomplete="nickname" placeholder="Shown only to you"></label><button class="btn" id="aUp" style="align-self:end">Create account</button></div>` : '<p class="muted">This browser has no passkey support.</p>'}`;
   } else {
     const i = ACC.info, why = st.error === 'network' ? ' (offline, will retry)' : st.error && ACCERR[st.error] ? ` (${ACCERR[st.error].replace(/\.$/, '')})` : '';
-    const sync = st.full ? `Your account is full (${i && i.limits ? i.limits.docs.toLocaleString() : '20,000'} hands and sessions). Delete old hands to sync new ones.` : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${why}.`
+    const sync = st.full ? `Your account is full (${i && i.limits ? i.limits.docs.toLocaleString() : '20,000'} hands and sessions). Starred hands and sessions are never removed to make room; unstar or delete some to sync new ones.` : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${why}.`
       : st.metaError ? `Your Elo, ladder or Daily Cup progress did not sync${why}. It will retry.` : st.error ? `Last sync did not finish${why}. It will retry.`
       : st.dropped ? ACCERR.dropped : 'Everything is synced.';
     h = `<p>Signed in as <b>${esc(st.user.name)}</b>.${i ? ` ${i.docs.toLocaleString()} hands and sessions in your account · ${i.passkeys} passkey${i.passkeys === 1 ? '' : 's'}${i.google ? ' · Google linked' : ''}.` : ''}</p>

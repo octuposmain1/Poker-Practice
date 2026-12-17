@@ -1312,6 +1312,7 @@ function ladRegrade(rec) {
 }
 /* A finished boss run's result, from its saved hands (again after a late regrade) */
 function ladBoss(run) {
+  if (isForeign(run)) return null; // a boss run of the account this device had before: not this account's ladder
   const decs = HIST.list.filter(r => r.run === run.id).flatMap(r => r.dec);
   const r = PT.LADDER.bossPut(LAD.L, run, decs, Date.now());
   ladSave();
@@ -1484,12 +1485,19 @@ async function metaRun(k, cur) {
   }
   CLM.back[k] = 0;
   if (!CLD.signedIn || CLD.user.id !== uid) return;
+  dirtyMeta(k, false);
   // a hand or regrade changed the ledger while this was out (or a merge changed it in place): merge, store, send again
   if (L.get() !== before || JSON.stringify(L.get()) !== snap) { L.set(L.merge(L.get(), v)); cloudMeta(k); return; }
   if (JSON.stringify(v) !== snap) L.set(v);
 }
 /* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
-function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e && e.code || e)), 4000); }
+/* Ledgers changed here and not yet in the account: kept across reloads, so sign-out still sends them */
+function dirtyMeta(k, on) {
+  const d = load('pdt-metadirty', {});
+  if (k == null) { for (const x of Object.keys(d)) delete d[x]; } else if (on) d[k] = 1; else delete d[k];
+  try { if (Object.keys(d).length) store('pdt-metadirty', d); else localStorage.removeItem('pdt-metadirty'); } catch (e) { /* none */ }
+}
+function cloudMeta(k) { dirtyMeta(k, true); if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e && e.code || e)), 4000); }
 /* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes. Right after a
    sign-in (CLD.needsUp, kept until done so a failed first pass is retried): afterwards, queue what this device has that
    the account lacks or holds an older copy of. Every step checks that the account is still the one it started with.
@@ -1589,7 +1597,9 @@ CLD.S.onauth = u => {
    the ledgers only ever grow and another player's Elo would stay in this account for good */
 function wipeLocal() {
   HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]);
-  for (const x of RUNS.list) FOREIGN.add(x.id); store('pdt-foreign', [...FOREIGN]);
+  FOREIGN.clear(); for (const x of RUNS.list) FOREIGN.add(x.id); store('pdt-foreign', [...FOREIGN]); // what earlier switches kept is gone now
+  if (typeof play !== 'undefined' && play && play.kind === 'daily') play.replay = true; // a Daily Cup spot open now counts as practice
+  dirtyMeta(null);
   CLM.seen = null;
   PENDING.clear(); PDEL.clear(); storePdel(); clearTimeout(pdelT);
   store('pdt-history', []); store('pdt-runs', RUNS.list);
@@ -1605,7 +1615,8 @@ function wipeLocal() {
 }
 CLD.S.beforeOut = async () => {
   if (PDEL.size) { clearTimeout(pdelT); await flushDeletes(); }
-  await Promise.all(Object.keys(LEDGER).map(k => CLM.t[k] ? metaSync(k).catch(() => {}) : CLM.p[k] ? CLM.p[k].catch(() => {}) : null)); // waiting and in flight
+  const dirty = load('pdt-metadirty', {});
+  await Promise.all(Object.keys(LEDGER).map(k => CLM.t[k] || dirty[k] ? metaSync(k).catch(() => {}) : CLM.p[k] ? CLM.p[k].catch(() => {}) : null)); // waiting, changed before a reload, or in flight
 };
 CLD.S.onswitch = () => { if (HIST.ready) wipeLocal(); else CLM.wipe = true; };
 CLD.S.pendingDels = () => [...PDEL]; // deletes still in their undo window go with an expired session's

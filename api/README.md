@@ -15,7 +15,7 @@ names the API's address.
   are kept, and a device that last pulled before older ones were pruned gets `410 resync` and pulls the account again.
 - **Ledgers** (Elo, ladder, Daily Cup): one versioned copy each; a stale write gets 409 with the current copy and the
   app merges with each module's own `merge()`.
-- **Limits**: 20,000 hands and sessions per account, 48 KB per document, 512 KB per ledger, 1 MB per request.
+- **Limits**: 20,000 hands and sessions per account (when full, the oldest unstarred hands roll off; sessions and starred hands never do), 48 KB per document, 512 KB per ledger, 1 MB per request.
 - **Delete account**: removes every row for the account.
 - **Abuse limits**: caps are checked inside each write batch, so parallel requests cannot pass them. Sign-in
   steps need no token, so add a Cloudflare rate-limiting rule for `/api/auth/*` (for example 30 requests a minute

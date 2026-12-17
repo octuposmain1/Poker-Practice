@@ -170,15 +170,22 @@ async function rawToken(user) {
   ok((await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: null }, A)).s === 400 && (await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: '2' }, A)).s === 400 && (await call('PUT', '/api/meta/elo', { v: 5, ver: 2 }, A)).s === 400, '2 a version must be a whole number and the ledger an object');
   // pages of 500, and the per-account cap (600 here via MAX_DOCS)
   const C = await rawToken('uC');
-  for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => ({ id: `c${i * 50 + j}`, data: { id: `c${i * 50 + j}`, t: j } })) }, C);
+  for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => ({ id: `c${i * 50 + j}`, data: { id: `c${i * 50 + j}`, t: j, star: 1 } })) }, C);
   let p1 = await call('GET', '/api/docs?after=0', undefined, C), p2 = await call('GET', '/api/docs?after=' + p1.j.next, undefined, C);
   ok(p1.j.docs.length === 500 && p1.j.more && p2.j.docs.length === 100 && !p2.j.more, '2 a pull comes in pages of 500');
   const full = await call('POST', '/api/docs', { ops: [{ id: 'c999', data: { id: 'c999' } }] }, C);
-  ok(full.s === 413 && full.j.error === 'account_full', '2 a full account refuses a new doc');
-  ok((await call('POST', '/api/docs', { ops: [{ id: 'c1', data: { id: 'c1', t: 9 } }] }, C)).s === 200, '2 but still takes an edit');
-  const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9 } }, { id: 'c998', data: { id: 'c998' } }] }, C);
+  ok(full.s === 413 && full.j.error === 'account_full', '2 an account full of starred hands refuses a new doc');
+  ok((await call('POST', '/api/docs', { ops: [{ id: 'c1', data: { id: 'c1', t: 9, star: 1 } }] }, C)).s === 200, '2 but still takes an edit');
+  const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9, star: 1 } }, { id: 'c998', data: { id: 'c998' } }] }, C);
   ok(mix.s === 413 && JSON.stringify(mix.j.live) === '["c3"]' && mix.j.room === 0, '2 a refused batch names its edits (live) and the room left');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c2', del: 1 }, { id: 'c999', data: { id: 'c999' } }] }, C)).s === 200, '2 and a delete makes room in the same batch');
+  // a full account of ordinary hands makes room: the oldest unstarred hands roll off, sessions and starred ones stay
+  const G = await rawToken('uG');
+  for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => { const n = i * 50 + j; return { id: 'g' + n, data: n === 0 ? { id: 'g0', t: 1, star: 1 } : n === 1 ? { id: 'g1', typ: 'run', t: 2 } : { id: 'g' + n, t: 10 + n } }; }) }, G);
+  const roll = await call('POST', '/api/docs', { ops: [{ id: 'gnew', data: { id: 'gnew', t: 99999 } }] }, G);
+  const gl = (await call('GET', '/api/docs?after=0', undefined, G)).j.docs;
+  const gAll = gl.concat((await call('GET', '/api/docs?after=' + (await call('GET', '/api/docs?after=0', undefined, G)).j.next, undefined, G)).j.docs);
+  ok(roll.s === 200 && (await call('GET', '/api/me', undefined, G)).j.docs === 600 && gAll.some(d => d.id === 'g2' && d.del) && gAll.some(d => d.id === 'g0' && !d.del) && gAll.some(d => d.id === 'g1' && !d.del), '2 a full account rolls off its oldest unstarred hand, keeping starred hands and sessions');
   // past MAX_TOMBS (3 here) the oldest go, and a device that missed them starts over
   const D = await rawToken('uD');
   await call('POST', '/api/docs', { ops: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(id => ({ id, data: { id } })) }, D);
@@ -190,7 +197,7 @@ async function rawToken(user) {
   ok(old.s === 410 && old.j.error === 'resync', '2 tombstones past the cap are pruned; a device behind them is told to resync');
   // the cap holds for pushes at the same time: whatever their order, the account ends at 600
   await call('POST', '/api/docs', { ops: [{ id: 'c5', del: 1 }, { id: 'c6', del: 1 }] }, C);
-  const race = await Promise.all([0, 1].map(k => call('POST', '/api/docs', { ops: [{ id: 'r' + k + 'a', data: { id: 'r' + k + 'a' } }, { id: 'r' + k + 'b', data: { id: 'r' + k + 'b' } }] }, C)));
+  const race = await Promise.all([0, 1].map(k => call('POST', '/api/docs', { ops: [{ id: 'r' + k + 'a', data: { id: 'r' + k + 'a', star: 1 } }, { id: 'r' + k + 'b', data: { id: 'r' + k + 'b', star: 1 } }] }, C)));
   ok((await call('GET', '/api/me', undefined, C)).j.docs === 600 && race.filter(r => r.s === 200).length === 1 && race.some(r => r.s === 413 || r.s === 503), '2 two pushes into the last room: one lands, the account stays at its cap');
   ok((await call('GET', '/api/docs?after=Infinity', undefined, C)).j.next >= 0, '2 a nonsense cursor reads as 0');
   // a full pull from 0 over several pages, with tombstones pruned past its first page, finishes (no resync loop)

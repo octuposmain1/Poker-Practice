@@ -326,7 +326,15 @@ async function push(req, env, u) {
     // (live: always accepted) and how many new ones fit (room), so the page can send just those.
     if (n + adds.length > maxDocs(env)) {
       const la = await live(adds), ld = await live(dels);
-      if (n + adds.length - la.length - ld.length > maxDocs(env)) return json({ error: 'account_full', live: la, room: Math.max(0, maxDocs(env) - n + ld.length) }, 413);
+      let over = n + adds.length - la.length - ld.length - maxDocs(env);
+      if (over > 0) { // full: the oldest unstarred hands roll off (Elo and the ladder keep their own ledgers), not sessions
+        const mine = new Set(rows.map(r => r.id));
+        const old = (await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND del = 0 AND (typ IS NULL OR typ != 'run') AND COALESCE(json_extract(data, '$.star'), 0) = 0 ORDER BY t LIMIT ?`)
+          .bind(u.user, over + mine.size).all()).results.map(r => r.id).filter(id => !mine.has(id)).slice(0, over);
+        for (const id of old) { rows.push({ id, del: 1 }); dels.push({ id, del: 1 }); }
+        over -= old.length;
+      }
+      if (over > 0) return json({ error: 'account_full', live: la, room: Math.max(0, maxDocs(env) - n + ld.length) }, 413);
     }
   }
   const st = [userGone(env, u.user), env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
