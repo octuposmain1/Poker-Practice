@@ -339,15 +339,33 @@ function renderResults() {
   h += '<div class="accrow">';
   if (E.n) h += `<section class="box elocard"><h2>Your Elo</h2><div class="figs"><div class="fig"><b>${Math.round(E.r)}</b><span>Current rating</span></div><div class="fig"><b>${Math.round(E.pk)}</b><span>Peak</span></div><div class="fig"><b>${E.n}</b><span>Rated decisions</span></div></div><p class="muted">Elo scores the quality of your decisions in rated sessions and tournaments, not the cards: a good call that loses still gains. Deleting hands doesn't change it, and drills and replays don't count.</p>${cs.bank.length > 1 ? '<div class="chart"><svg id="crChart" role="img" aria-label="Net big blinds and Elo over your rated hands"></svg></div>' : ''}</section>`;
   else h += '<section class="box elocard"><h2>Your Elo</h2><p class="muted">Play a rated cash session or tournament to get an Elo rating. It scores the quality of your decisions, not the cards.</p></section>';
-  h += accCard() + '</div>';
+  h += accCard() + '</div>' + recentHTML();
   const bp = PT.POOLS.summary(L, HIST.list);
   if (bp.some(x => x.id !== 'custom')) h += `<section class="box bypool"><h2>By table</h2><table class="stack"><thead><tr><th>Table</th><th class="n">Runs</th><th class="n">Hands</th><th class="n">EV lost / decision</th><th class="n">Net (cash)</th><th class="n">In the money</th><th class="n" title="Exploits of the table you took (!!)">!!</th></tr></thead><tbody>${bp.map(x => `<tr><td>${esc(x.name)}</td><td class="n">${x.runs}</td><td class="n">${x.hands}</td><td class="n">${x.nDec ? x.perDec.toFixed(2) + 'bb' : '–'}</td><td class="n">${x.cash ? f1(x.net) + 'bb' : '–'}</td><td class="n">${x.tour ? `${x.itm} of ${x.tour}` : '–'}</td><td class="n">${x.exploits}</td></tr>`).join('')}</tbody></table></section>`;
   h += '<h2>Sessions and tournaments</h2>';
   h += L.length ? `<div class="runlist">${L.map(runCard).join('')}</div>` : '<div class="empty">No sessions or tournaments yet. Start one from Play: Cash session or Tournament.</div>';
   el.innerHTML = h;
   wireRunCards(el);
+  el.querySelectorAll('#recent tr[data-id]').forEach(tr => tr.onclick = e => {
+    const r = HIST.list.find(x => x.id === tr.dataset.id); if (!r) return;
+    if (e.target.closest('.star')) { r.star = !r.star; r.ed = Date.now(); persistHand(r); renderResults(); return; }
+    if (r.hand) startReplay(r, 0, { view: 'results', label: 'Back to Overview' });
+  });
+  el.querySelectorAll('#recent tr[data-id]').forEach(tr => tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) tr.click(); });
+  el.querySelectorAll('#recent [data-goto]').forEach(b => b.onclick = () => setTab(b.dataset.goto, { fresh: true }));
   const cr = $('#crChart');
   if (cr) chart(cr, () => dualChart(cr, cs.bank, cs.elo, eloChartOpts('rated hands', i => i ? 'Rated hand ' + i : 'Start', v => f1(v) + 'bb net')));
+}
+/* Review overview: the latest hands, with their worst grade, the EV given away and the result (click to replay) */
+function recentHTML() {
+  const L = HIST.list.filter(r => !lockedRec(r) && r.dec && r.dec.length).sort((a, b) => b.t - a.t).slice(0, 8);
+  if (!L.length) return '';
+  const rows = L.map(r => {
+    const w = r.dec.reduce((b, d) => d.loss > b.loss ? d : b, r.dec[0]), gl = PT.ELO.glyph(w);
+    const board = r.hand && r.hand.board.length ? `<span class="mc">${r.hand.board.map(c => cardHTML(c)).join('')}</span>` : '<span class="muted">preflop</span>';
+    return `<tr data-id="${r.id}" tabindex="0"><td><button class="star" aria-pressed="${!!r.star}" aria-label="${r.star ? 'Remove star' : 'Star this hand'}">★</button></td><td><span class="mc">${miniCards(r.cards)}</span></td><td>${board}</td><td>${esc(r.label || r.pos || '')}</td><td><span class="vb gl-${gl.cls}" aria-hidden="true" style="width:22px;height:22px;font-size:10px">${gl.g}</span> ${esc(gl.label)}</td><td class="n">${r.loss > 0.005 ? r.loss.toFixed(2) + 'bb' : '0'}</td><td class="n ${r.net >= 0 ? 'pos' : 'neg'}">${f1(r.net)}bb</td></tr>`;
+  }).join('');
+  return `<section class="box" id="recent"><div class="chhead"><h2 style="margin:0">Recent hands</h2><button class="btn ghost" data-goto="history">All hands</button></div><table class="stack rtab"><thead><tr><th></th><th>Hand</th><th>Board</th><th>Spot</th><th>Grade</th><th class="n">Gave away</th><th class="n">Result</th></tr></thead><tbody>${rows}</tbody></table><p class="muted">Gave away: what your choices cost on average compared with the best play. Result: what you actually won or lost, luck included. Click a hand to replay it.</p></section>`;
 }
 /* Review overview: accuracy out of 100 over the last 30 days, with each grade's share */
 function accCard() {
