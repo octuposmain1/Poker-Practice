@@ -109,8 +109,10 @@ function bossPut(Lg, run, decs, now) {
   const r = bossEval(run, decs);
   if (!r || run.status === 'live') return r;
   const b = Lg.boss[r.t] || (Lg.boss[r.t] = { passed: 0, runs: {} });
-  b.runs[run.id] = [r.pass ? 1 : 0, +r.perDec.toFixed(3), r.nDec, r.bl, fin(run.tEnd) ? run.tEnd : now, now];
-  if (r.full) b.runs[run.id].push(r.acc); // ended or short runs keep no score, so they never show as the best try
+  // a run judged by the earlier bb-per-decision rule (6 fields) keeps that verdict, even after a late regrade
+  if (b.runs[run.id] && b.runs[run.id].length === 6) return r;
+  // field 7 is the accuracy, or null for ended or short runs, so they never show as the best try
+  b.runs[run.id] = [r.pass ? 1 : 0, +r.perDec.toFixed(3), r.nDec, r.bl, fin(run.tEnd) ? run.tEnd : now, now, r.full ? r.acc : null];
   if (r.pass && !b.passed) b.passed = now;
   const ids = Object.keys(b.runs);
   if (ids.length > 50) ids.sort((a, c) => b.runs[a][4] - b.runs[c][4]).slice(0, ids.length - 50).forEach(k => delete b.runs[k]);
@@ -197,7 +199,7 @@ function sanitize(x) {
   if (x.boss && typeof x.boss === 'object') for (const T of TIERS) {
     const b = x.boss[T.t]; if (!b || typeof b !== 'object') continue;
     const o = { passed: num(b.passed, 0, 1e15) ? b.passed : 0, runs: {} };
-    if (b.runs && typeof b.runs === 'object') for (const id of Object.keys(b.runs).slice(0, 50)) { const r = b.runs[id]; if (typeof id === 'string' && id.length <= 40 && Array.isArray(r) && (r[0] === 0 || r[0] === 1) && num(r[1], 0, 1e4) && num(r[2], 0, 1e5) && num(r[3], 0, 1e5) && num(r[4], 0, 1e15) && num(r[5], 0, 1e15)) o.runs[id] = num(r[6], 0, 100) ? r.slice(0, 7) : r.slice(0, 6); }
+    if (b.runs && typeof b.runs === 'object') for (const id of Object.keys(b.runs).slice(0, 50)) { const r = b.runs[id]; if (typeof id === 'string' && id.length <= 40 && Array.isArray(r) && (r[0] === 0 || r[0] === 1) && num(r[1], 0, 1e4) && num(r[2], 0, 1e5) && num(r[3], 0, 1e5) && num(r[4], 0, 1e15) && num(r[5], 0, 1e15)) o.runs[id] = num(r[6], 0, 100) ? r.slice(0, 7) : r.length >= 7 && r[6] === null ? r.slice(0, 6).concat([null]) : r.slice(0, 6); }
     L.boss[T.t] = o;
   }
   if (x.q && typeof x.q === 'object') for (const k of Object.keys(x.q).slice(0, 1000)) {

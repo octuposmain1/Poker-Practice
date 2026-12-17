@@ -97,9 +97,14 @@ const hand = (decs, o = {}) => Object.assign({ id: 'h' + (++hid).toString(36), t
   {
     const Lx = LD.empty(), e1 = mk(1, 'ended'), d1 = mk(1, 'done');
     LD.bossPut(Lx, e1, ds(2, 0), 1); LD.bossPut(Lx, d1, ds(30, 0.3), 2);
-    ok(Lx.boss[1].runs[e1.id].length === 6 && Lx.boss[1].runs[d1.id][6] === LD.bossEval(d1, ds(30, 0.3)).acc && Math.abs(LD.ladder(Lx)[0].bestAcc - 74.1) < 1e-9, '4 an ended run keeps no score, so best try shows the finished one (74.1)');
+    ok(Lx.boss[1].runs[e1.id].length === 7 && Lx.boss[1].runs[e1.id][6] === null && Lx.boss[1].runs[d1.id][6] === LD.bossEval(d1, ds(30, 0.3)).acc && Math.abs(LD.ladder(Lx)[0].bestAcc - 74.1) < 1e-9, '4 an ended run keeps no score, so best try shows the finished one (74.1)');
     const back = LD.merge(LD.empty(), JSON.parse(JSON.stringify(Lx)));
-    ok(back.boss[1].runs[d1.id][6] === 74.1 && back.boss[1].runs[e1.id].length === 6, '4 backups keep 7-field and 6-field runs');
+    ok(back.boss[1].runs[d1.id][6] === 74.1 && back.boss[1].runs[e1.id].length === 7 && back.boss[1].runs[e1.id][6] === null, '4 backups keep scored and unscored runs');
+    // an earlier-rule record (6 fields) survives backups and keeps its verdict through a late regrade
+    const o1 = mk(1, 'done'); Lx.boss[1].runs[o1.id] = [1, 0.12, 30, 0, 3, 3];
+    const kept = LD.merge(LD.empty(), JSON.parse(JSON.stringify(Lx)));
+    LD.bossPut(kept, o1, ds(30, 0.9), 9);
+    ok(kept.boss[1].runs[o1.id].length === 6 && kept.boss[1].runs[o1.id][0] === 1, '4 an earlier-rule run keeps its 6-field verdict after backup and regrade');
     // 84.96 shows as 85.0 and passes: judged as shown
     const near = LD.bossEval(mk(1, 'done'), ds(30, 0.163));
     ok(near.acc === 85 && near.pass, '4 judged at one decimal (84.96 shows and counts as 85.0)');

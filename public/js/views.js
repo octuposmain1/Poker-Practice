@@ -196,7 +196,7 @@ function renderRunbar() {
   if (play.kind === 'run') {
     const r = play.run, live = r.status === 'live';
     if (r.kind === 'cash') {
-      const pm = r.cfg.postMin || 0, on = pm && r.cfg.hands && r.hands >= r.cfg.hands;
+      const pm = r.cfg.postMin || 0, on = pm && r.cfg.hands && (r.hands > r.cfg.hands || (r.hands === r.cfg.hands && live && (r.stats.post || 0) < pm));
       info.push(`Hand <b>${Math.max(1, r.hands + (G && !G.over ? 1 : 0))}</b>${r.cfg.hands ? ' of ' + r.cfg.hands + (on ? ` + extra, ${r.stats.post || 0} of ${pm} decisions after the flop` : '') : ''}`, `Net <b class="${r.heroNet >= 0 ? 'pos' : 'neg'}">${f1(r.heroNet)}bb</b>`);
     } else {
       const bb = PT.bbOf(r), left = live ? PT.remaining(r) : 0;
@@ -968,7 +968,7 @@ function bossBanner(run, items) {
   const r = PT.LADDER.bossEval(run, items.map(x => x.d)); if (!r) return '';
   // a run judged by the old rule (bb lost per decision; its record has no accuracy) keeps the verdict it got then
   const old = LAD.L.boss[r.t] && LAD.L.boss[r.t].runs[run.id];
-  if (old && old.length === 6) { r.pass = old[0] === 1; r.why = r.pass ? '' : r.why || `It was judged by the earlier rule: ${old[1].toFixed(2)}bb lost per decision.`; if (r.pass) r.oldTxt = `Passed under the earlier rule, at ${old[1].toFixed(2)}bb lost per decision.`; }
+  if (old && old.length === 6) { r.pass = old[0] === 1; r.why = r.pass ? '' : `It was judged by the earlier rule: ${old[1].toFixed(2)}bb lost per decision, more than that rule allowed.`; if (r.pass) r.oldTxt = `Passed under the earlier rule, at ${old[1].toFixed(2)}bb lost per decision.`; }
   const worst = items.filter(x => x.d.loss > 0.05).sort((a, b) => b.d.loss - a.d.loss).slice(0, 3);
   let h = `<div class="bossban ${r.pass ? 'pass' : 'fail'}"><h2>${r.pass ? `Boss Run ${r.t} passed` : `Boss Run ${r.t} not passed yet`}</h2>`;
   h += `<p>${r.pass && r.oldTxt ? esc(r.oldTxt) : r.pass ? `Your accuracy was ${r.acc.toFixed(1)} over ${r.nDec} decisions (the bar is ${r.bar}) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
