@@ -55,7 +55,7 @@ function make(env) {
   const GEN = new Map(), bump = id => GEN.set(id, (GEN.get(id) || 0) + 1);
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
-  const S = { onswitch: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
+  const S = { onswitch: null, beforeOut: null, busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
   const auth = u => { if (S.onauth) try { S.onauth(u); } catch (e) { console.warn('onauth:', e); } };
   const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
   const saveOB = () => write('pdt-outbox', OB);
@@ -92,6 +92,7 @@ function make(env) {
     return user;
   }
   const noCred = c => { if (!c) throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }); return c; }; // a prompt closed without a passkey
+  const queued = id => !!OB[id];
   const needsUp = () => !!(A && A.up);
   function upDone(uid) { if (A && A.user.id === uid && A.up) { A.up = false; saveA(); } }
   async function signUp(name) {
@@ -113,6 +114,7 @@ function make(env) {
   }
   /* Signing out keeps this device's history and drops what was still waiting to go up */
   async function signOut() {
+    if (A && S.beforeOut) try { await S.beforeOut(); } catch (e) { /* best effort */ } // the page's waiting deletes and ledgers
     if (A && Object.keys(OB).length) await flush().catch(() => {}); // what waits here goes up first, if it can
     try { if (A) await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
     if (A) drop();
@@ -241,12 +243,12 @@ function make(env) {
   async function pull() {
     if (!A) return null;
     const me = A, last = new Map(); // id → its latest change across all pages
-    let after = A.after || 0, drop = false, more = false;
+    let after = A.after || 0, drop = false, more = false, resync = false;
     try {
       for (let i = 0; i < 400; i++) {
         let r;
         try { r = await api('GET', '/api/docs?after=' + after); }
-        catch (e) { if (e.code !== 'resync' || !after) throw e; after = 0; last.clear(); continue; } // missed deletes were pruned: start over
+        catch (e) { if (e.code !== 'resync' || !after) throw e; after = 0; last.clear(); resync = true; continue; } // missed deletes were pruned: start over
         if (A !== me) return null; // signed out or into another account meanwhile
         for (const d of r.docs) { last.delete(d.id); last.set(d.id, d); }
         after = r.next; more = !!r.more;
@@ -264,7 +266,10 @@ function make(env) {
     if (drop) saveOB();
     // commit(): the page has stored these; only then does the cursor move past them
     // more: the account has changes past this pull's page limit; pull again
-    return { docs, dels, more, commit: () => { if (A === me) { A.after = after; saveA(); } } };
+    // resync: the whole account was pulled again (deletes this device missed are gone from the feed), and live lists
+    // every id the account still has, so the page can drop the rest
+    const live = resync && !more ? new Set([...last.values()].filter(d => !d.del).map(d => d.id)) : null;
+    return { docs, dels, more, live, commit: () => { if (A === me) { A.after = after; saveA(); } } };
   }
 
   /* ---------- ledgers ---------- */
@@ -290,7 +295,7 @@ function make(env) {
   }
 
   if (A && Object.keys(OB).length) kick(2000); // a queue left from the last visit goes without waiting for a pull
-  return { status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  return { queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

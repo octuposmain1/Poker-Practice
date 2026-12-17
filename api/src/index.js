@@ -48,8 +48,12 @@ const json = (body, status, extra) => new Response(JSON.stringify(body), { statu
 async function body(req) {
   const n = +req.headers.get('Content-Length');
   if (n > LIMITS.body) fail(413, 'too_large');
-  const t = await req.text();
-  if (bytes(t) > LIMITS.body) fail(413, 'too_large');
+  // read with a running count, so a body without Content-Length cannot be bigger than the limit either
+  const rd = req.body ? req.body.getReader() : null, parts = [];
+  let got = 0;
+  if (rd) for (;;) { const { value, done } = await rd.read(); if (done) break; got += value.length; if (got > LIMITS.body) { rd.cancel().catch(() => {}); fail(413, 'too_large'); } parts.push(value); }
+  const all = new Uint8Array(got); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+  const t = new TextDecoder().decode(all);
   try { const v = JSON.parse(t || '{}'); if (!v || typeof v !== 'object' || Array.isArray(v)) fail(400, 'bad_json'); return v; }
   catch (e) { if (e instanceof HttpError) throw e; fail(400, 'bad_json'); }
 }
@@ -281,7 +285,7 @@ async function push(req, env, u) {
   const adds = rows.filter(r => !r.del);
   let dels = rows.filter(r => r.del);
   if (dels.length) { // a delete of something never synced leaves no tombstone
-    const have = new Set((await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND id IN (${dels.map(() => '?').join(',')})`).bind(u.user, ...dels.map(r => r.id)).all()).results.map(r => r.id));
+    const have = new Set((await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND del = 0 AND id IN (${dels.map(() => '?').join(',')})`).bind(u.user, ...dels.map(r => r.id)).all()).results.map(r => r.id));
     dels = dels.filter(r => have.has(r.id));
     rows = adds.concat(dels);
     if (!rows.length) return { ok: true, n: 0 };
@@ -384,6 +388,7 @@ export default {
       return json(r, 200, h);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.code }, e.status, h);
+      if (/UNIQUE constraint/i.test(String(e && e.message))) return json({ error: 'conflict' }, 409, h); // two requests raced for the same row
       console.error(e);
       return json({ error: 'server' }, 500, h);
     }

@@ -372,6 +372,17 @@ function dev(S, docs, ls = mem()) {
     S.pruned = 3;
     const r = await c.pull();
     ok(r.docs.map(d => d.id).sort().join() === 'a,b,c' && r.dels.join() === 'x', '28 after a resync: everything the account still has, from the start');
+    ok(r.live && [...r.live].sort().join() === 'a,b,c', '28 and the ids the account still has, so the page drops the rest');
+    S.pruned = 0; (await c.pull()).commit(); ok(!(await c.pull()).live, '28 an ordinary pull lists nothing');
+  }
+  /* 29 sign-out lets the page send what it still holds first */
+  {
+    const S = server(), docs = new Map(), { c } = dev(S, docs); let order = [];
+    c.S.beforeOut = async () => { order.push('page'); c.queue('z', 'del'); };
+    S.feed.push({ seq: ++S.seq, id: 'z', del: 0, data: { id: 'z' } }); S.docs.set('z', { id: 'z' });
+    S.log = []; await c.signOut();
+    const i = S.log.indexOf('POST /api/docs -z'), j = S.log.indexOf('POST /api/auth/logout');
+    ok(order[0] === 'page' && i >= 0 && i < j && !S.docs.has('z'), '29 the page\'s waiting delete goes before the logout');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);

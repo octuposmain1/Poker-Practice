@@ -181,11 +181,19 @@ function make(env) {
     for (const x of list) if (!S.known[store].has(x.id)) put(x);
     schedule(); return settle();
   }
+  /* Empty both stores, including records this tab never loaded (another account's history set aside, ADR-015) */
+  async function clear() {
+    queue.put.clear(); queue.del.clear(); S.known.hands.clear(); S.known.runs.clear();
+    await settle();
+    if (S.mode !== 'idb' || !S.db) return;
+    try { const tx = S.db.transaction(['hands', 'runs'], 'readwrite'), done = txDone(tx); tx.objectStore('hands').clear(); tx.objectStore('runs').clear(); await done; }
+    catch (e) { S.error = e; if (typeof console !== 'undefined') console.warn('Could not clear IndexedDB:', e); }
+  }
   /* Wait for every queued write (tests, and before an export) */
   async function settle() { while (flushP) await flushP; }
   function label() { return S.mode === 'idb' ? 'IndexedDB' : S.mode === 'opening' ? 'opening IndexedDB…' : idbF ? 'localStorage (IndexedDB failed to open)' : 'localStorage (no IndexedDB)'; }
 
-  return Object.assign(S, { init, put, del, sync, settle, uses, bootList, localList, label, keys: { MARK, LS_H, LS_R, MIG, DB_NAME, DB_VER } });
+  return Object.assign(S, { init, put, del, sync, settle, clear, uses, bootList, localList, label, keys: { MARK, LS_H, LS_R, MIG, DB_NAME, DB_VER } });
 }
 
 root.PDS = make();

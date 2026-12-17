@@ -1117,7 +1117,7 @@ const ACCERR = { network: 'Could not reach the account server. Check your connec
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
   switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
-  full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Your session has ended. Sign in again.', 'http_500': 'The account server had a problem. Try again later.',
+  full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Your session has ended. Sign in again.', server: 'The account server had a problem. Try again later.', 'http_500': 'The account server had a problem. Try again later.',
   nonce: 'That sign-in link was started in another tab or browser. Start again here.' };
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {

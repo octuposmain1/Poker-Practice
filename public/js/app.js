@@ -1266,7 +1266,7 @@ const UNDO_MS = 8000, HIST_MAX = 3000;
    empty, when an earlier visit already moved them to IndexedDB) and the startup merge below fills them in. */
 /* Account sync (cloud.js); wired up below with the history loader */
 const CLD = PT.CLOUD.make({ fetch: (...a) => fetch(...a), ls: localStorage, base: window.claude && window.claude.use ? '' : PT.CLOUD.apiBase(),
-  credentials: navigator.credentials, ss: sessionStorage, crypto: window.crypto, loc: location });
+  credentials: navigator.credentials, ss: (() => { try { return sessionStorage; } catch (e) { return null; } })(), crypto: window.crypto, loc: location });
 const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), col: null, where: 'browser', ready: false };
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
@@ -1450,7 +1450,7 @@ function docAhead(x, y) {
 /* A pulled copy replaces this device's queued change only when it is ahead; never for a run being played here, or a
    doc this device no longer has (its delete is on the way) */
 CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !!l && !LIVE[d.id] && docAhead(d, l); };
-const CLM = { t: {}, busy: false, last: 0, wait: [] };
+const CLM = { t: {}, back: {}, busy: false, last: 0, wait: [] };
 const LEDGER = {
   elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => eloFit(PT.ELO.merge(a, PT.ELO.sanitize(b))) }, // compacted before it is sent (512 KB cap)
   ladder: { get: () => LAD.L, set: v => { LAD.L = v; store('pdt-ladder', LAD.L); }, merge: (a, b) => PT.LADDER.merge(a, PT.LADDER.sanitize(b)) },
@@ -1460,11 +1460,16 @@ const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /* Merge one ledger with the account's copy (cur: already read) and write it back. A failure is retried in half a
    minute and reported; a ledger that changed meanwhile is merged and sent again. */
 async function metaSync(k, cur) {
-  clearTimeout(CLM.t[k]); // this sync covers what a waiting one would send
+  clearTimeout(CLM.t[k]); CLM.t[k] = 0; // this sync covers what a waiting one would send
   const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before), uid = CLD.user && CLD.user.id;
   let v;
   try { v = await CLD.syncMeta(k, before, L.merge, sameJ, cur); }
-  catch (e) { if (CLD.signedIn && CLD.user.id === uid) { clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(() => {}), 30000); } throw e; }
+  catch (e) {
+    // retried with backoff (30 s, doubling to 10 min); a ledger too big for the account waits until it changes
+    if (CLD.signedIn && CLD.user.id === uid && e.code !== 'too_large' && e.code !== 'switched') { const ms = CLM.back[k] = Math.min(600000, (CLM.back[k] || 15000) * 2); clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(() => {}), ms); }
+    throw e;
+  }
+  CLM.back[k] = 0;
   if (!CLD.signedIn || CLD.user.id !== uid || v === before) return;
   // a hand or regrade changed the ledger while this was out: merge, and send the result again
   if (L.get() !== before || JSON.stringify(L.get()) !== snap) { const m = L.merge(L.get(), v); if (!sameJ(m, L.get())) L.set(m); cloudMeta(k); return; }
@@ -1483,13 +1488,16 @@ function cloudSync() {
 }
 async function cloudPass() {
   CLM.busy = true; CLM.last = Date.now();
+  if (CLM.wipeP) await CLM.wipeP; // another account's history is still being cleared
   const uid = CLD.user.id, same = () => CLD.signedIn && CLD.user.id === uid;
   let err = null;
   try {
     const up = CLD.needsUp(), r = await CLD.pull(), remote = new Map();
     if (!r || !same()) return null;
-    if (r.docs.length || r.dels.length) {
-      const gone = new Set(r.dels.filter(id => !LIVE[id]));
+    // after a resync, what the account no longer has is gone here too (its delete was pruned before this device saw it)
+    const lost = r.live ? HIST.list.concat(RUNS.list).map(x => x.id).filter(id => !r.live.has(id) && !LIVE[id] && !PDEL.has(id) && !CLD.queued(id)) : [];
+    if (r.docs.length || r.dels.length || lost.length) {
+      const gone = new Set(r.dels.filter(id => !LIVE[id]).concat(lost));
       const hById = new Map(HIST.list.map(x => [x.id, x])), rById = new Map(RUNS.list.map(x => [x.id, x])), chg = [];
       for (const raw of r.docs) {
         const x = raw.dec ? BK.hand(raw) : raw.typ === 'run' ? BK.run(raw) : null; // the same checks as a backup import
@@ -1503,7 +1511,7 @@ async function cloudPass() {
         } else { const l = rById.get(x.id); if (!l) { rById.set(x.id, x); chg.push(x); } else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
       }
       HIST.list = [...hById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
-      if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
+      if (HIST.list.length > HIST_MAX && !up) HIST.list.length = HIST_MAX; // the first pass keeps all, so this device's older hands go up first
       RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       storeHands(); storeRuns();
       const kept = new Set(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id)));
@@ -1528,6 +1536,7 @@ async function cloudPass() {
   } catch (e) {
     console.warn('Account sync:', e); err = e;
     if (same() && CLD.status().pending) CLD.flush().catch(() => {}); // the pull failed: what waits here still goes (with backoff)
+    if (same() && e.status !== 401) { clearTimeout(CLM.retry); CLM.retry = setTimeout(() => { if (same()) cloudSync(); }, 60000); } // and the pass is tried again
   } finally {
     CLM.busy = false;
     if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct();
@@ -1542,13 +1551,21 @@ CLD.S.onauth = u => { if (typeof ACC !== 'undefined') ACC.info = null; if (u && 
    aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
    the ledgers only ever grow and another player's Elo would stay in this account for good */
 function wipeLocal() {
-  HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]); storeHands(); storeRuns();
+  HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]);
+  PENDING.clear(); PDEL.clear(); storePdel(); clearTimeout(pdelT);
+  store('pdt-history', []); store('pdt-runs', RUNS.list);
+  // IndexedDB too, including records this tab never loaded; the sync waits for it (CLM.wipeP)
+  CLM.wipeP = PDS.clear().then(() => { for (const x of RUNS.list) PDS.put(x); }).finally(() => { CLM.wipeP = null; });
   ELO.L = PT.ELO.sanitize(null); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate();
   LAD.L = PT.LADDER.sanitize(null); store('pdt-ladder', LAD.L);
   DLY.L = PT.DAILY.sanitize(null); store('pdt-daily', DLY.L);
   for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]);
   if (typeof refreshView === 'function') refreshView();
 }
+CLD.S.beforeOut = async () => {
+  if (PDEL.size) { clearTimeout(pdelT); await flushDeletes(); }
+  await Promise.all(Object.keys(LEDGER).filter(k => CLM.t[k]).map(k => metaSync(k).catch(() => {})));
+};
 CLD.S.onswitch = () => { if (HIST.ready) wipeLocal(); else CLM.wipe = true; };
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });

@@ -11,21 +11,22 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), API = path.join(ROOT, 'api');
-const WR = path.join(API, 'node_modules', '.bin', 'wrangler');
+const WIN = process.platform === 'win32', WR = path.join(API, 'node_modules', '.bin', WIN ? 'wrangler.cmd' : 'wrangler');
 if (!fs.existsSync(WR)) { console.log('SKIP: run npm install in api/ first'); process.exit(0); }
 const only = process.argv[2];
 const APORT = 8788, WPORT = 8093, ORIGIN = `http://localhost:${WPORT}`, BASE = `http://localhost:${APORT}`;
 let pass = 0, failN = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('PASS ' + m); } else { failN++; console.log('FAIL ' + m); } };
 const t0 = Date.now(), procs = [];
-const kill = () => { for (const p of procs) try { process.kill(-p.pid, 'SIGTERM'); } catch (e) { /* gone */ } };
+const kill = () => { for (const p of procs) try { if (WIN) spawn('taskkill', ['/pid', String(p.pid), '/t', '/f']); else process.kill(-p.pid, 'SIGTERM'); } catch (e) { /* gone */ } };
 process.on('exit', kill);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1', NO_PROXY: [process.env.NO_PROXY, '127.0.0.1,localhost'].filter(Boolean).join(','), no_proxy: [process.env.no_proxy, '127.0.0.1,localhost'].filter(Boolean).join(',') };
-function run(cmd, args, opts) { return new Promise((res, rej) => { const p = spawn(cmd, args, { cwd: API, env, ...opts }); let o = ''; p.stdout.on('data', d => o += d); p.stderr.on('data', d => o += d); p.on('exit', c => c ? rej(new Error(o)) : res(o)); }); }
+function run(cmd, args, opts) { return new Promise((res, rej) => { const p = spawn(cmd, args, { cwd: API, env, shell: WIN, ...opts }); let o = ''; p.stdout.on('data', d => o += d); p.stderr.on('data', d => o += d); p.on('exit', c => c ? rej(new Error(o)) : res(o)); }); }
 async function waitUrl(u, ms = 60000) { const end = Date.now() + ms; while (Date.now() < end) { try { const r = await fetch(u); if (r.ok) return true; } catch (e) { /* not yet */ } await sleep(300); } return false; }
 
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ptapi-'));
+process.on('exit', () => { try { fs.rmSync(persist, { recursive: true, force: true }); } catch (e) { /* in use */ } });
 await run(WR, ['d1', 'migrations', 'apply', 'poker-practice-db', '--local', '--persist-to', persist]);
 /* A stand-in for Google's token endpoint: answers any code with an ID token for subject "g-<code>" */
 import http from 'node:http';
@@ -39,7 +40,7 @@ const gsrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c)
   const body = code === 'bad' || !ok2 ? { error: 'invalid_grant' } : { id_token: jwt({ iss: 'https://accounts.google.com', aud: code === 'aud' ? 'other' : GCID, sub: 'g-' + code, given_name: 'Gina', exp: Date.now() / 1000 + 600 }) };
   r.writeHead(body.error ? 400 : 200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(body)); }); }).listen(GPORT);
 process.on('exit', () => gsrv.close());
-const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', 'MAX_TOMBS:3', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: true });
+const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', 'MAX_TOMBS:3', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: !WIN, shell: WIN });
 procs.push(wd); let wlog = ''; wd.stdout.on('data', d => wlog += d); wd.stderr.on('data', d => wlog += d);
 if (!await waitUrl(BASE + '/api/health')) { console.log(wlog); console.log('FAIL the local Worker did not start'); process.exit(1); }
 
@@ -316,10 +317,16 @@ if (only !== 'http') {
     await A.p.goto(lcb.headers.get('location').replace('/#', '/?l=1#'));
     for (let i = 0; i < 20 && !await A.p.evaluate(async () => CLD.signedIn && (await CLD.me()).google); i++) await sleep(500);
     ok(await A.p.evaluate(async () => CLD.signedIn && CLD.user.name === 'Tester' && (await CLD.me()).google && !/acct/.test(location.hash)), '3 Link Google: linked to the signed-in account, hash cleared');
+    // sign-out right after a delete (inside its undo window) and a ledger change (inside its debounce): both still land
+    await A.p.evaluate(() => { const id = 'pre2'; const h = HIST.list.find(x => x.id === id); HIST.list = HIST.list.filter(x => x.id !== id); storeHands(); dbDel(id); DLY.L.days['2026-12-19'] = { t: 4, on: 0, done: 0, p: [[2, 0, 'Call', 'Call']].concat(Array(14).fill(null)) }; dlySave(); window.__keep = h; });
+    const tokA = await A.p.evaluate(() => JSON.parse(localStorage.getItem('pdt-acct')).token);
     await openAcct(A.p);
     await A.p.click('#aOut');
     await A.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
-    ok(await A.p.evaluate(() => HIST.list.some(x => x.id === 'pre2') && !localStorage.getItem('pdt-acct')), '3 sign out keeps the device history and drops the token');
+    ok(await A.p.evaluate(() => !localStorage.getItem('pdt-acct')), '3 sign out drops the token');
+    const after = await B.p.evaluate(async () => { await cloudSync(); return { gone: !HIST.list.some(x => x.id === 'pre2'), day: !!DLY.L.days['2026-12-19'] }; });
+    ok(after.gone && after.day, '3 a delete and a Daily Cup made seconds before signing out still reached the account');
+    ok((await call('GET', '/api/me', undefined, { Authorization: 'Bearer ' + tokA })).s === 401, '3 and the token is dead on the server');
     // Google, started from the page (its nonce in sessionStorage), back with a grant: signed in as the Google account
     const gurl = new URL(await A.p.evaluate(() => CLD.googleUrl(false)));
     const gcb = await fetch(BASE + `/api/auth/google/callback?state=${gurl.searchParams.get('state')}&code=dave`, { redirect: 'manual' });
@@ -330,6 +337,9 @@ if (only !== 'http') {
     ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre2') && !DLY.L.days['2026-12-16']), '3 another account on this device: the first account\'s hands and Daily Cups are set aside here');
     const gme = await A.p.evaluate(async () => { const r = await CLD.metaAll(); return { me: await CLD.me(), daily: r.daily && r.daily.v }; });
     ok(gme.me.docs === 0 && !(gme.daily && gme.daily.days && gme.daily.days['2026-12-16']), '3 and nothing of the first account reached the second one');
+    await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 }); await A.p.waitForTimeout(800);
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre2') && !RUNS.list.length && PDS.mode === 'idb'), '3 and it stays set aside after a reload (cleared from IndexedDB too)');
+    ok((await A.p.evaluate(async () => (await CLD.me()).docs)) === 0, '3 still nothing uploaded to the second account after the reload');
     await A.p.evaluate(() => CLD.signOut());
     // a grant link made by someone else signs nobody in (login CSRF)
     const evil = await google('mallory');
