@@ -36,7 +36,8 @@ function credJSON(c) {
 
 class ApiError extends Error { constructor(status, code, body) { super(code || 'http_' + status); this.status = status; this.code = code; this.body = body; } }
 
-/* env: { fetch, ls (getItem/setItem/removeItem), base, now, credentials (navigator.credentials), setTimeout, clearTimeout } */
+/* env: { fetch, ls (localStorage-like), ss (sessionStorage-like, for the Google nonce), base, now, credentials
+   (navigator.credentials), crypto, loc (location-like), setTimeout, clearTimeout } */
 function make(env) {
   const ls = env.ls, now = env.now || (() => Date.now());
   const T = { set: env.setTimeout || root.setTimeout.bind(root), clear: env.clearTimeout || root.clearTimeout.bind(root) };
@@ -67,8 +68,9 @@ function make(env) {
   function status() {
     return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr };
   }
-  function start(tok, user) {
-    A = { token: tok, user, after: 0, ver: {} };
+  function start(tok, user, prev = A) {
+    if (prev && prev.user && prev.user.id !== user.id) { OB = {}; saveOB(); } // another account: the old one's queue is not its
+    A = { token: tok, user, after: 0, ver: {} }; S.full = false; S.lastErr = null;
     saveA(); if (S.onauth) S.onauth(user); changed();
     return user;
   }
@@ -92,23 +94,36 @@ function make(env) {
   /* Signing out keeps this device's history and drops what was still waiting to go up */
   async function signOut() {
     try { if (A) await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
-    A = null; OB = {}; saveA(); saveOB(); T.clear(S.timer); if (S.onauth) S.onauth(null); changed();
+    A = null; OB = {}; S.full = false; saveA(); saveOB(); T.clear(S.timer); if (S.onauth) S.onauth(null); changed();
   }
   /* Google: the API sends back a Google URL; the page goes there and comes back with #acct=<grant> (or #acct-err=,
      #acct-linked=). link: add Google to the signed-in account instead of signing in. */
-  async function config() { try { return await api('GET', '/api/config'); } catch (e) { return { google: false }; } }
-  async function googleUrl(link) { if (link && !A) throw new ApiError(401, 'auth'); return (await api('POST', '/api/auth/google/start', {})).url; }
+  async function config() { try { return await api('GET', '/api/config'); } catch (e) { return null; } }
+  /* A sign-in is bound to this tab: a nonce kept in sessionStorage, its hash sent to start; the grant is paid out only
+     against the nonce itself (so a grant link opened anywhere else signs nobody in) */
+  async function googleUrl(link) {
+    if (link && !A) throw new ApiError(401, 'auth');
+    const ret = env.loc && /^\/[A-Za-z0-9_./-]{0,200}$/.test(env.loc.pathname) ? env.loc.pathname : '/';
+    if (link) return (await api('POST', '/api/auth/google/start', { ret })).url;
+    const nonce = b64u(env.crypto.getRandomValues(new Uint8Array(32)));
+    const nh = b64u(await env.crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce)));
+    env.ss.setItem('pdt-gnonce', nonce);
+    const saved = A; A = null; // signing in, not linking: no token on the request
+    try { return (await api('POST', '/api/auth/google/start', { nh, ret })).url; } finally { A = saved; }
+  }
   /* The hash Google's round trip left: { kind: 'in'|'linked'|'error', user?, code? } or null when there is none */
   async function fromHash(hash) {
     const m = /^#?(acct|acct-err|acct-linked)=([A-Za-z0-9_-]{1,80})$/.exec(String(hash || ''));
     if (!m) return null;
     if (m[1] === 'acct-err') return { kind: 'error', code: m[2] };
     if (m[1] === 'acct-linked') return { kind: 'linked', code: m[2] };
+    let nonce = null; try { nonce = env.ss.getItem('pdt-gnonce'); env.ss.removeItem('pdt-gnonce'); } catch (e) { /* none */ }
+    if (!nonce) return { kind: 'error', code: 'nonce' };
     const saved = A; A = null; // the grant names its own account
-    try { const r = await api('POST', '/api/auth/grant', { cid: m[2] }); return { kind: 'in', user: start(r.token, r.user) }; }
+    try { const r = await api('POST', '/api/auth/grant', { cid: m[2], nonce }); return { kind: 'in', user: start(r.token, r.user, saved) }; }
     catch (e) { A = saved; return { kind: 'error', code: e.code || 'grant' }; }
   }
-  async function erase() { await api('DELETE', '/api/me'); A = null; OB = {}; saveA(); saveOB(); if (S.onauth) S.onauth(null); changed(); }
+  async function erase() { await api('DELETE', '/api/me'); A = null; OB = {}; S.full = false; saveA(); saveOB(); if (S.onauth) S.onauth(null); changed(); }
   const me = () => api('GET', '/api/me');
 
   /* ---------- hands and runs ---------- */
@@ -118,31 +133,41 @@ function make(env) {
   }
   function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; n++; } saveOB(); kick(500); return n; }
   function kick(ms) { if (!A || S.busy) return; T.clear(S.timer); S.timer = T.set(flush, Math.max(ms, S.wait)); }
-  /* Send the outbox. Stops on a network error (backoff up to a minute) or a full account. */
+  /* Send the outbox, deletes first (they make room in a full account). Stops on a network error (backoff up to a
+     minute); a full account keeps sending deletes only, and saves resume once a delete lands. */
   async function flush() {
     if (!A || S.busy) return;
     S.busy = true; changed();
     try {
       for (;;) {
-        const ids = Object.keys(OB).slice(0, BATCH);
-        if (!ids.length || S.full) break;
-        const ops = [], sent = {};
+        const all = Object.keys(OB), dels = all.filter(id => OB[id] === 'del');
+        const ids = (dels.length ? dels : S.full ? [] : all).slice(0, BATCH);
+        if (!ids.length) break;
+        const ops = [], sent = {}, done = new Set(ids);
         for (const id of ids) {
           sent[id] = OB[id];
           if (OB[id] === 'del') { ops.push({ id, del: 1 }); continue; }
           const d = S.getDoc ? S.getDoc(id) : null;
-          if (d) ops.push({ id, data: d });
+          if (d) ops.push({ id, data: d }); // gone from this device since: nothing to send
         }
         if (ops.length) {
           try { await api('POST', '/api/docs', { ops }); S.wait = 0; S.lastErr = null; }
           catch (e) {
-            if (e.status === 413 && e.code === 'account_full') { S.full = true; S.lastErr = 'full'; break; }
-            if (e.status === 413 || e.status === 400) { // one bad doc must not block the rest: send one by one, drop what is refused
-              for (const o of ops) { try { await api('POST', '/api/docs', { ops: [o] }); } catch (e2) { if (e2.status !== 413 && e2.status !== 400) throw e2; } }
-            } else throw e;
+            if (e.status !== 413 && e.status !== 400) throw e;
+            if (ops.length === 1 && e.code === 'account_full') { S.full = true; S.lastErr = 'full'; continue; }
+            // one at a time: a malformed doc is dropped, and a full account fills up to its cap; the rest stays queued
+            for (const o of ops) {
+              if (S.full && !o.del) { done.delete(o.id); continue; }
+              try { await api('POST', '/api/docs', { ops: [o] }); }
+              catch (e2) {
+                if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; done.delete(o.id); continue; }
+                if (e2.status !== 413 && e2.status !== 400) throw e2;
+              }
+            }
           }
         }
-        for (const id of ids) if (OB[id] === sent[id]) delete OB[id]; // changed again while sending: send again
+        if (dels.length && S.full) { S.full = false; S.lastErr = null; } // room was made
+        for (const id of ids) if (done.has(id) && OB[id] === sent[id]) delete OB[id]; // changed again while sending: send again
         saveOB(); changed();
       }
     } catch (e) {

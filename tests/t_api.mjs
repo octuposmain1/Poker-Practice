@@ -37,7 +37,7 @@ const gsrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c)
   const body = code === 'bad' || !ok2 ? { error: 'invalid_grant' } : { id_token: jwt({ iss: 'https://accounts.google.com', aud: code === 'aud' ? 'other' : GCID, sub: 'g-' + code, given_name: 'Gina', exp: Date.now() / 1000 + 600 }) };
   r.writeHead(body.error ? 400 : 200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(body)); }); }).listen(GPORT);
 process.on('exit', () => gsrv.close());
-const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: true });
+const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: true });
 procs.push(wd); let wlog = ''; wd.stdout.on('data', d => wlog += d); wd.stderr.on('data', d => wlog += d);
 if (!await waitUrl(BASE + '/api/health')) { console.log(wlog); console.log('FAIL the local Worker did not start'); process.exit(1); }
 
@@ -60,41 +60,52 @@ const call = (method, p, body, h = {}) => fetch(BASE + p, { method, headers: { '
   ok((await call('POST', '/api/auth/register/verify', { cid: o.j.cid, response: { id: 'x', rawId: 'x', type: 'public-key', response: {} } })).j.error === 'passkey', '1 a forged passkey is refused');
   ok((await call('POST', '/api/auth/register/verify', { cid: o.j.cid, response: {} })).j.error === 'challenge', '1 a challenge works once');
   ok((await call('GET', '/api/config')).j.google === true, '1 config says Google is on');
-  ok((await call('POST', '/api/auth/grant', { cid: 'nope' })).j.error === 'challenge', '1 an unknown grant is refused');
+  ok((await call('POST', '/api/auth/grant', { cid: 'nope', nonce: 'x' })).j.error === 'challenge', '1 an unknown grant is refused');
   const cb = await fetch(BASE + '/api/auth/google/callback?state=nope&code=x', { redirect: 'manual' });
   ok(cb.status === 400, '1 Google callback with an unknown state is refused');
   ok((await call('GET', '/api/nope', undefined)).s === 401 && (await call('POST', '/api/auth/nope', {})).s === 401, '1 unknown routes behind the token');
 }
 
 /* ---------- Google round trip (the stand-in token endpoint) ---------- */
-async function google(code, auth) {
-  const st = await call('POST', '/api/auth/google/start', {}, auth || {});
+import { createHash, randomBytes } from 'node:crypto';
+const nonceNew = () => { const n = randomBytes(32).toString('base64url'); return { n, nh: createHash('sha256').update(n).digest('base64url') }; };
+async function google(code, auth, ret) {
+  const nn = nonceNew();
+  const st = await call('POST', '/api/auth/google/start', auth ? { ret } : { nh: nn.nh, ret }, auth || {});
   const u = new URL(st.j.url), state = u.searchParams.get('state');
   const cb = await fetch(BASE + `/api/auth/google/callback?state=${state}&code=${code}`, { redirect: 'manual' });
-  return { u, loc: cb.headers.get('location') || '', s: cb.status };
+  const loc = cb.headers.get('location') || '';
+  return { u, loc, s: cb.status, nonce: nn.n, gid: loc.split('#acct=')[1] };
 }
+const grantOf = (g, nonce) => call('POST', '/api/auth/grant', { cid: g.gid, nonce: nonce === undefined ? g.nonce : nonce });
 {
   const g = await google('alice');
   ok(g.u.origin === 'https://accounts.google.com' && g.u.searchParams.get('code_challenge_method') === 'S256' && g.u.searchParams.get('client_id') === GCID && g.u.searchParams.get('redirect_uri') === BASE + '/api/auth/google/callback', '1g start: Google URL with PKCE and our callback');
   ok(g.s === 302 && g.loc.startsWith(ORIGIN + '/#acct='), '1g callback sends the browser back with a grant');
-  const gid = g.loc.split('=')[1];
-  ok((await call('POST', '/api/auth/grant', { cid: gid }, { Origin: 'https://evil.example' })).s === 403, '1g a grant from another site refused');
-  const gr = await call('POST', '/api/auth/grant', { cid: gid });
-  ok(gr.s === 200 && gr.j.user.name === 'Gina' && gr.j.token, '1g the grant gives a session; the name comes from Google');
-  ok((await call('POST', '/api/auth/grant', { cid: gid })).s === 400, '1g a grant works once');
-  const g2 = await google('alice'), gr2 = await call('POST', '/api/auth/grant', { cid: g2.loc.split('=')[1] });
+  ok((await call('POST', '/api/auth/google/start', {})).j.error === 'nonce', '1g a sign-in start without a nonce hash is refused');
+  ok((await call('POST', '/api/auth/grant', { cid: g.gid, nonce: g.nonce }, { Origin: 'https://evil.example' })).s === 403, '1g a grant from another site refused');
+  ok((await grantOf(g, nonceNew().n)).j.error === 'nonce', '1g a grant with another tab\'s nonce is refused (login CSRF)');
+  const gx = await google('alice');
+  ok((await grantOf(gx, null)).j.error === 'nonce', '1g a grant without the nonce is refused');
+  ok((await grantOf(g)).s === 400, '1g a refused grant is used up');
+  const g1 = await google('alice'), gr = await grantOf(g1);
+  ok(gr.s === 200 && gr.j.user.name === 'Gina' && gr.j.token, '1g the grant with its own nonce gives a session; the name comes from Google');
+  ok((await grantOf(g1)).s === 400, '1g a grant works once');
+  ok((await google('alice', null, '/app/')).loc.startsWith(ORIGIN + '/app/#acct='), '1g back to the page path it started on');
+  ok((await google('alice', null, '//evil.example/')).loc.startsWith(ORIGIN + '/#acct='), '1g a path that leaves the site falls back to /');
+  const g2 = await google('alice'), gr2 = await grantOf(g2);
   ok(gr2.j.user.id === gr.j.user.id, '1g the same Google account signs in to the same account');
   ok((await google('bad')).loc.endsWith('#acct-err=google'), '1g a refused code returns an error hash');
   ok((await google('aud')).loc.endsWith('#acct-err=google'), '1g a token for another client is refused');
-  const cancel = await call('POST', '/api/auth/google/start', {});
+  const cancel = await call('POST', '/api/auth/google/start', { nh: nonceNew().nh });
   const cl = await fetch(BASE + `/api/auth/google/callback?state=${new URL(cancel.j.url).searchParams.get('state')}&error=access_denied`, { redirect: 'manual' });
   ok((cl.headers.get('location') || '').endsWith('#acct-err=cancelled'), '1g cancelling on Google returns #acct-err=cancelled');
   // linking: Google "bob" onto Gina's account, then "alice" (already Gina's own) and "bob" again
   const T = { Authorization: 'Bearer ' + gr.j.token };
   ok((await google('bob', T)).loc.endsWith('#acct-linked=google'), '1g link Google to the signed-in account');
-  const gb = await google('bob'), gbr = await call('POST', '/api/auth/grant', { cid: gb.loc.split('=')[1] });
+  const gb = await google('bob'), gbr = await grantOf(gb);
   ok(gbr.j.user.id === gr.j.user.id, '1g the linked Google signs in to that account');
-  const other = await google('carol'), oc = await call('POST', '/api/auth/grant', { cid: other.loc.split('=')[1] });
+  const other = await google('carol'), oc = await grantOf(other);
   ok((await google('bob', { Authorization: 'Bearer ' + oc.j.token })).loc.endsWith('#acct-err=google_taken'), '1g a Google account on another account cannot be linked');
   ok((await call('GET', '/api/me', undefined, T)).j.google === true, '1g /api/me says Google is linked');
 }
@@ -136,6 +147,16 @@ async function rawToken(user) {
   ok((await call('GET', '/api/meta', undefined, A)).j.elo.v.a === 3, '2 read it back');
   ok((await call('PUT', '/api/meta/secret', { v: 1, ver: 0 }, A)).s === 404, '2 unknown ledger refused');
   ok((await call('PUT', '/api/meta/elo', { v: 1, ver: -1 }, A)).s === 400, '2 a negative version refused');
+  // pages of 500, and the per-account cap (600 here via MAX_DOCS)
+  const C = await rawToken('uC');
+  for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => ({ id: `c${i * 50 + j}`, data: { id: `c${i * 50 + j}`, t: j } })) }, C);
+  let p1 = await call('GET', '/api/docs?after=0', undefined, C), p2 = await call('GET', '/api/docs?after=' + p1.j.next, undefined, C);
+  ok(p1.j.docs.length === 500 && p1.j.more && p2.j.docs.length === 100 && !p2.j.more, '2 a pull comes in pages of 500');
+  const full = await call('POST', '/api/docs', { ops: [{ id: 'c999', data: { id: 'c999' } }] }, C);
+  ok(full.s === 413 && full.j.error === 'account_full', '2 a full account refuses a new doc');
+  ok((await call('POST', '/api/docs', { ops: [{ id: 'c1', data: { id: 'c1', t: 9 } }] }, C)).s === 200, '2 but still takes an edit');
+  ok((await call('POST', '/api/docs', { ops: [{ id: 'c2', del: 1 }, { id: 'c999', data: { id: 'c999' } }] }, C)).s === 200, '2 and a delete makes room in the same batch');
+  ok((await call('POST', '/api/auth/logout', {}, C)).s === 200 && (await call('GET', '/api/me', undefined, C)).s === 401, '2 sign-out ends the token on the server');
   // delete the account
   ok((await call('DELETE', '/api/me', undefined, A)).s === 200, '2 delete the account');
   ok((await call('GET', '/api/me', undefined, A)).s === 401 && (await call('GET', '/api/me', undefined, B)).s === 200, '2 its token dies; the other account is untouched');
@@ -189,12 +210,34 @@ if (only !== 'http') {
     ok(await B.p.evaluate(() => HIST.list.some(x => x.id === 'pre1')), '3 device B signs in with the passkey and gets the hand');
     await B.p.waitForFunction(() => DLY.L.days['2026-12-16'], null, { timeout: 15000 }).catch(() => {});
     ok(await B.p.evaluate(() => !!DLY.L.days['2026-12-16']), '3 device B gets the Daily Cup ledger');
+    await B.p.reload(); await B.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 });
+    ok(await B.p.evaluate(() => HIST.list.some(x => x.id === 'pre1') && PDS.mode === 'idb'), '3 a pulled hand is still there after B reloads (IndexedDB)');
+    // ledgers from both devices add up
+    await B.p.evaluate(() => { DLY.L.days['2026-12-17'] = { t: 2, on: 0, done: 0, p: [[1, 0.3, 'Call', 'Fold']].concat(Array(14).fill(null)) }; dlySave(); });
+    await B.p.waitForTimeout(5500);
+    await A.p.evaluate(() => { DLY.L.days['2026-12-18'] = { t: 3, on: 0, done: 0, p: [[0, 0, 'Fold', 'Fold']].concat(Array(14).fill(null)) }; dlySave(); });
+    await A.p.waitForTimeout(5500);
+    await B.p.evaluate(() => cloudSync()); await B.p.waitForTimeout(800);
+    ok(await B.p.evaluate(() => ['2026-12-16', '2026-12-17', '2026-12-18'].every(k => DLY.L.days[k])) && await A.p.evaluate(() => ['2026-12-16', '2026-12-17', '2026-12-18'].every(k => DLY.L.days[k])), '3 Daily Cup days played on two devices end up on both');
     // B deletes the hand; after the undo window A's next sync drops it
     await B.p.evaluate(() => { const id = 'pre1'; HIST.list = HIST.list.filter(x => x.id !== id); storeHands(); dbDel(id); });
     await B.p.waitForFunction(() => !PDEL.size && CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 30000 });
     await A.p.evaluate(() => cloudSync());
     await A.p.waitForFunction(() => !HIST.list.some(x => x.id === 'pre1'), null, { timeout: 10000 }).catch(() => {});
     ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre1')), '3 a delete on B reaches A');
+    await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 }); await A.p.waitForTimeout(500);
+    ok(await A.p.evaluate(() => !HIST.list.some(x => x.id === 'pre1')), '3 and stays deleted after A reloads');
+    // a third device with an older copy of an edited hand and a copy of the deleted one signs in
+    await A.p.evaluate(() => { const r = BK.hand({ id: 'pre2', t: Date.now() - 9000, ed: Date.now(), note: 'new', mode: 'random', dec: [{ st: 0, v: 'best', loss: 0, ch: 'Fold', best: 'Fold', ctx: {} }], net: 0, n: 6 }); saveHand(r); });
+    await A.p.waitForFunction(() => CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 15000 });
+    // the passkey as B last used it: a copy with an older signature counter is refused as a possible clone
+    const Cd = await device((await B.cdp.send('WebAuthn.getCredentials', { authenticatorId: B.authenticatorId })).credentials[0]);
+    await Cd.p.evaluate(() => { for (const [id, note] of [['pre2', 'old'], ['pre1', 'zombie']]) saveHand(BK.hand({ id, t: Date.now() - 9000, ed: Date.now() - 8000, note, mode: 'random', dec: [{ st: 0, v: 'best', loss: 0, ch: 'Fold', best: 'Fold', ctx: {} }], net: 0, n: 6 })); });
+    await openAcct(Cd.p); await Cd.p.click('#aIn');
+    await Cd.p.waitForFunction(() => CLD.signedIn && !CLM.busy && CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 20000 });
+    ok(await Cd.p.evaluate(() => { const h = HIST.list.find(x => x.id === 'pre2'); return h && h.note === 'new' && !HIST.list.some(x => x.id === 'pre1'); }), '3 signing in pulls first: the newer edit wins and the deleted hand goes');
+    await A.p.evaluate(() => cloudSync()); await A.p.waitForTimeout(800);
+    ok(await A.p.evaluate(() => { const h = HIST.list.find(x => x.id === 'pre2'); return h && h.note === 'new' && !HIST.list.some(x => x.id === 'pre1'); }), '3 and the stale copies never reach the account');
     // offline: changes wait in the outbox and go when the server is back
     await A.ctx.setOffline(true);
     await A.p.evaluate(() => { const r = BK.hand({ id: 'off1', t: Date.now(), mode: 'random', dec: [{ st: 0, v: 'best', loss: 0, ch: 'Fold', best: 'Fold', ctx: {} }], net: 0, n: 6 }); saveHand(r); });
@@ -202,13 +245,16 @@ if (only !== 'http') {
     const off = await A.p.evaluate(() => CLD.status());
     ok(off.pending === 1 && off.error === 'network', '3 offline: the change waits in the outbox');
     await A.ctx.setOffline(false);
+    await A.p.route(BASE + '/**', r => r.abort()); // the server stays unreachable across a reload
+    await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 }); await A.p.waitForTimeout(800);
+    ok(await A.p.evaluate(() => CLD.status().pending === 1 && HIST.list.some(x => x.id === 'off1')), '3 the waiting change survives a reload');
+    await A.p.unroute(BASE + '/**');
     await A.p.evaluate(() => CLD.flush());
     await A.p.waitForFunction(() => CLD.status().pending === 0, null, { timeout: 15000 }).catch(() => {});
     ok(await A.p.evaluate(() => CLD.status().pending) === 0, '3 back online: sent');
     await B.p.evaluate(() => cloudSync());
     await B.p.waitForFunction(() => HIST.list.some(x => x.id === 'off1'), null, { timeout: 10000 }).catch(() => {});
     ok(await B.p.evaluate(() => HIST.list.some(x => x.id === 'off1')), '3 and reaches B');
-    // the outbox survives a reload
     await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 });
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Tester'), '3 still signed in after a reload');
     await openAcct(A.p);
@@ -216,15 +262,29 @@ if (only !== 'http') {
     await A.p.click('#aOut');
     await A.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
     ok(await A.p.evaluate(() => HIST.list.some(x => x.id === 'off1') && !localStorage.getItem('pdt-acct')), '3 sign out keeps the device history and drops the token');
-    // back from Google with a grant: signed in as the Google account
-    const gd = await google('dave');
-    await A.p.goto(ORIGIN + '/?g=1' + gd.loc.slice(gd.loc.indexOf('#')));
+    // Google, started from the page (its nonce in sessionStorage), back with a grant: signed in as the Google account
+    const gurl = new URL(await A.p.evaluate(() => CLD.googleUrl(false)));
+    const gcb = await fetch(BASE + `/api/auth/google/callback?state=${gurl.searchParams.get('state')}&code=dave`, { redirect: 'manual' });
+    await A.p.goto(gcb.headers.get('location'));
     await A.p.waitForFunction(() => CLD.signedIn, null, { timeout: 10000 }).catch(() => {});
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Gina' && !/acct/.test(location.hash)), '3 back from Google: signed in, hash cleared');
     await A.p.evaluate(() => CLD.signOut());
+    // a grant link made by someone else signs nobody in (login CSRF)
+    const evil = await google('mallory');
+    await Cd.p.evaluate(() => CLD.signOut());
+    await Cd.p.goto(evil.loc.replace('#', '?x=1#')); await Cd.p.waitForTimeout(1500);
+    ok(await Cd.p.evaluate(() => !CLD.signedIn), '3 a grant link from another browser does not sign this one in');
     // Google round trip comes back with an error hash
     await A.p.goto(ORIGIN + '/#acct-err=cancelled'); await A.p.waitForTimeout(1200);
     ok(!/acct/.test(await A.p.evaluate(() => location.hash)), '3 the #acct-err hash is cleared');
+    // delete the account from Settings: two clicks
+    await openAcct(Cd.p); await Cd.p.click('#aIn'); await Cd.p.waitForFunction(() => CLD.signedIn, null, { timeout: 15000 });
+    await Cd.p.waitForSelector('#aDel', { timeout: 10000 });
+    await Cd.p.click('#aDel');
+    ok(/Click again/.test(await Cd.p.textContent('#aDel')) && await Cd.p.evaluate(() => CLD.signedIn), '3 the first click on Delete account only asks again');
+    await Cd.p.click('#aDel'); await Cd.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
+    await openAcct(B.p); await B.p.evaluate(() => CLD.me().catch(e => e.status));
+    ok(await B.p.evaluate(() => !CLD.signedIn), '3 the second deletes it: other devices are signed out');
     ok(!errs.length, '3 no page errors' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
     await browser.close();
   }

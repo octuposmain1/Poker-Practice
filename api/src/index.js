@@ -6,6 +6,7 @@ import {
 } from '@simplewebauthn/server';
 
 export const LIMITS = {
+  // docs can be lowered with the MAX_DOCS variable (tests)
   body: 1 << 20,          // bytes per request
   doc: 48 * 1024,         // bytes per hand or run
   batch: 50,              // docs per PUT
@@ -17,7 +18,8 @@ export const LIMITS = {
 };
 export const META_KEYS = ['elo', 'ladder', 'daily'];
 const CHALLENGE_MS = 5 * 60 * 1000, SESSION_MS = 180 * 24 * 3600 * 1000;
-const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/, RET_RE = /^\/[A-Za-z0-9_./-]{0,200}$/, NONCE_RE = /^[A-Za-z0-9_-]{43}$/;
+const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOCS) || LIMITS.docs));
 
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
@@ -114,6 +116,7 @@ async function registerVerify(req, env, user) {
   if (!v.verified || !v.registrationInfo) fail(400, 'passkey');
   const cr = v.registrationInfo.credential, now = Date.now();
   if (await env.DB.prepare('SELECT 1 FROM creds WHERE id = ?').bind(cr.id).first()) fail(409, 'passkey_exists');
+  if (user && (await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user = ?').bind(user.user).first()).n >= LIMITS.creds) fail(400, 'too_many_passkeys');
   const st = [];
   if (!user) st.push(env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(c.user, c.name, now));
   st.push(env.DB.prepare('INSERT INTO creds (id, user, pubkey, counter, transports, rp, created) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -153,11 +156,20 @@ const G_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth', G_TOKEN = 'https:
 const G_ISS = ['https://accounts.google.com', 'accounts.google.com'];
 const googleOn = env => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 const cbUrl = req => new URL('/api/auth/google/callback', req.url).href;
+/* nh: SHA-256 (base64url) of a nonce the page keeps in sessionStorage. The grant is only paid out against the nonce
+   itself, so a grant or callback link sent to someone else's browser signs nobody in (login CSRF). ret: page path. */
 async function googleStart(req, env, user) {
   if (!googleOn(env)) fail(404, 'google_off');
-  const s = site(req, env), verifier = rand(48);
+  const s = site(req, env), b = await body(req), verifier = rand(48);
+  const ret = typeof b.ret === 'string' && RET_RE.test(b.ret) && !b.ret.includes('..') && !b.ret.startsWith('//') ? b.ret : '/';
+  if (!user && !(typeof b.nh === 'string' && NONCE_RE.test(b.nh))) fail(400, 'nonce');
   const chal = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-  const state = await putChallenge(env, user ? 'glink' : 'google', verifier, s, user ? user.user : null);
+  const state = rand(16), now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now),
+    env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp, nonce, ret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(state, verifier, user ? 'glink' : 'google', user ? user.user : null, s.rp, s.origin, now + CHALLENGE_MS, user ? null : b.nh, ret),
+  ]);
   const q = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: cbUrl(req), response_type: 'code', scope: 'openid profile',
     state, code_challenge: chal, code_challenge_method: 'S256', prompt: 'select_account' });
   return { url: G_AUTH + '?' + q };
@@ -167,27 +179,27 @@ function jwtBody(t) {
   if (p.length !== 3) fail(400, 'google');
   try { return JSON.parse(new TextDecoder().decode(unb64u(p[1]))); } catch (e) { fail(400, 'google'); }
 }
-const back = (origin, hash) => new Response(null, { status: 302, headers: { Location: origin + '/#' + hash, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+const back = (c, hash) => new Response(null, { status: 302, headers: { Location: c.origin + (c.ret && RET_RE.test(c.ret) ? c.ret : '/') + '#' + hash, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
 async function googleCallback(req, env) {
   const q = new URL(req.url).searchParams, state = q.get('state') || '';
   if (!ID_RE.test(state)) fail(400, 'challenge');
   const c = await env.DB.prepare('DELETE FROM challenges WHERE id = ? RETURNING *').bind(state).first();
   if (!c || (c.kind !== 'google' && c.kind !== 'glink') || c.exp < Date.now()) fail(400, 'challenge');
-  if (!q.get('code')) return back(c.origin, 'acct-err=cancelled');
+  if (!q.get('code')) return back(c, 'acct-err=cancelled');
   // GOOGLE_TOKEN_URL is for tests only
   const r = await fetch(env.GOOGLE_TOKEN_URL || G_TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ code: q.get('code'), client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: cbUrl(req), grant_type: 'authorization_code', code_verifier: c.challenge }) });
   const tj = r.ok ? await r.json() : null;
-  if (!tj || !tj.id_token) return back(c.origin, 'acct-err=google');
+  if (!tj || !tj.id_token) return back(c, 'acct-err=google');
   // straight from Google's token endpoint over TLS, so its signature need not be checked (OIDC Core 3.1.3.7)
   const b = jwtBody(tj.id_token), nowS = Date.now() / 1000;
-  if (!G_ISS.includes(b.iss) || b.aud !== env.GOOGLE_CLIENT_ID || !(b.exp > nowS) || typeof b.sub !== 'string' || !b.sub) return back(c.origin, 'acct-err=google');
+  if (!G_ISS.includes(b.iss) || b.aud !== env.GOOGLE_CLIENT_ID || !(b.exp > nowS) || typeof b.sub !== 'string' || !b.sub) return back(c, 'acct-err=google');
   const known = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(b.sub).first();
   let uid;
   if (c.kind === 'glink') {
-    if (known && known.user !== c.user) return back(c.origin, 'acct-err=google_taken');
+    if (known && known.user !== c.user) return back(c, 'acct-err=google_taken');
     if (!known) await env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(b.sub, c.user, Date.now()).run();
-    return back(c.origin, 'acct-linked=google');
+    return back(c, 'acct-linked=google');
   }
   if (known) uid = known.user;
   else {
@@ -199,12 +211,14 @@ async function googleCallback(req, env) {
     ]);
   }
   const gid = rand(16);
-  await env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(gid, '-', 'grant', uid, c.rp, c.origin, Date.now() + 60000).run();
-  return back(c.origin, 'acct=' + gid);
+  await env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp, nonce) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(gid, '-', 'grant', uid, c.rp, c.origin, Date.now() + 60000, c.nonce).run();
+  return back(c, 'acct=' + gid);
 }
 async function grant(req, env) {
   const s = site(req, env), b = await body(req);
+  if (typeof b.nonce !== 'string' || b.nonce.length > 100) fail(400, 'nonce');
   const c = await takeChallenge(env, b.cid, 'grant', s);
+  if (!c.nonce || c.nonce !== await sha(b.nonce)) fail(400, 'nonce');
   const u = await env.DB.prepare('SELECT id, name, plan FROM users WHERE id = ?').bind(c.user).first();
   if (!u) fail(401, 'auth');
   return { token: await newSession(env, u.id), user: u };
@@ -232,13 +246,12 @@ async function push(req, env, u) {
     if (s.length > LIMITS.doc) fail(413, 'doc_too_large');
     rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s });
   }
-  const adds = rows.filter(r => !r.del).length;
-  if (adds) {
+  const adds = rows.filter(r => !r.del), dels = rows.filter(r => r.del);
+  if (adds.length) {
+    const live = async list => list.length ? (await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0 AND id IN (${list.map(() => '?').join(',')})`).bind(u.user, ...list.map(r => r.id)).first()).n : 0;
     const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first()).n;
-    if (n + adds > LIMITS.docs) {
-      const have = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0 AND id IN (${rows.filter(r => !r.del).map(() => '?').join(',')})`).bind(u.user, ...rows.filter(r => !r.del).map(r => r.id)).first()).n;
-      if (n + adds - have > LIMITS.docs) fail(413, 'account_full');
-    }
+    // edits of live docs take no room; deletes in the same batch make room
+    if (n + adds.length > maxDocs(env) && n + adds.length - await live(adds) - await live(dels) > maxDocs(env)) fail(413, 'account_full');
   }
   const st = [env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
   rows.forEach((r, i) => st.push(env.DB.prepare(
@@ -275,7 +288,7 @@ async function me(req, env, u) {
   const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first();
   const k = (await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user = ?').bind(u.user).first()).n;
   const g = await env.DB.prepare("SELECT 1 FROM idents WHERE user = ? AND provider = 'google'").bind(u.user).first();
-  return { user: { id: u.user, name: u.name, plan: u.plan }, docs: r.n, passkeys: k, google: !!g, limits: { docs: LIMITS.docs } };
+  return { user: { id: u.user, name: u.name, plan: u.plan }, docs: r.n, passkeys: k, google: !!g, limits: { docs: maxDocs(env) } };
 }
 async function logout(req, env, u) { await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(u.hash).run(); return { ok: true }; }
 async function erase(req, env, u) {

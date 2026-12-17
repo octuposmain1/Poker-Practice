@@ -2,7 +2,8 @@
 CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL, plan TEXT NOT NULL DEFAULT 'free');
 CREATE TABLE creds (id TEXT PRIMARY KEY, user TEXT NOT NULL, pubkey TEXT NOT NULL, counter INTEGER NOT NULL, transports TEXT, rp TEXT NOT NULL, created INTEGER NOT NULL, used INTEGER);
 CREATE INDEX creds_user ON creds(user);
-CREATE TABLE challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, user TEXT, name TEXT, rp TEXT NOT NULL, origin TEXT NOT NULL, exp INTEGER NOT NULL);
+-- nonce: SHA-256 of a value only the starting tab holds (Google login is bound to it); ret: the page path to return to
+CREATE TABLE challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, user TEXT, name TEXT, rp TEXT NOT NULL, origin TEXT NOT NULL, exp INTEGER NOT NULL, nonce TEXT, ret TEXT);
 CREATE TABLE sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, exp INTEGER NOT NULL);
 CREATE INDEX sessions_user ON sessions(user);
 -- hands and runs; seq orders changes per user so a device pulls only what is new; del marks a delete

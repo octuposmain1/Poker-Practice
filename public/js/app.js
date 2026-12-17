@@ -1266,7 +1266,7 @@ const UNDO_MS = 8000, HIST_MAX = 3000;
    empty, when an earlier visit already moved them to IndexedDB) and the startup merge below fills them in. */
 /* Account sync (cloud.js); wired up below with the history loader */
 const CLD = PT.CLOUD.make({ fetch: (...a) => fetch(...a), ls: localStorage, base: window.claude && window.claude.use ? '' : PT.CLOUD.apiBase(),
-  credentials: navigator.credentials });
+  credentials: navigator.credentials, ss: sessionStorage, crypto: window.crypto, loc: location });
 const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), col: null, where: 'browser', ready: false };
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
@@ -1444,41 +1444,53 @@ const LEDGER = {
 };
 const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 async function metaSync(k) {
-  const L = LEDGER[k], before = L.get();
+  const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before);
   const v = await CLD.syncMeta(k, before, L.merge, sameJ);
-  if (v !== before && !sameJ(v, L.get())) L.set(v);
+  if (v === before) return;
+  // a hand or regrade changed the ledger while this was out: merge, and send the result again
+  if (L.get() !== before || JSON.stringify(L.get()) !== snap) { const m = L.merge(L.get(), v); if (!sameJ(m, L.get())) L.set(m); cloudMeta(k); return; }
+  if (!sameJ(v, before)) L.set(v);
 }
 /* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
 function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e)), 4000); }
-/* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes */
-async function cloudSync() {
-  if (!CLD.signedIn || CLM.busy) return;
+/* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes. fresh (just signed
+   in): afterwards, queue what this device has that the account lacks or holds an older copy of. */
+async function cloudSync(fresh) {
+  if (!CLD.signedIn) return;
+  if (CLM.busy) { if (fresh) CLM.fresh = true; return; }
   CLM.busy = true; CLM.last = Date.now();
   try {
-    const r = await CLD.pull();
+    const r = await CLD.pull(), remote = new Map();
     if (r && (r.docs.length || r.dels.length)) {
       const gone = new Set(r.dels.filter(id => !LIVE[id]));
       const hById = new Map(HIST.list.map(x => [x.id, x])), rById = new Map(RUNS.list.map(x => [x.id, x])), chg = [];
       for (const raw of r.docs) {
         const x = raw.dec ? BK.hand(raw) : raw.typ === 'run' ? BK.run(raw) : null; // the same checks as a backup import
-        if (!x || PDEL.has(x.id)) continue;
-        if (x.dec) { const l = hById.get(x.id); if (!l) hById.set(x.id, x); else if (stampOf(x) > stampOf(l)) { Object.assign(l, x); chg.push(l); } }
-        else if (x.typ === 'run') { const l = rById.get(x.id); if (!l) rById.set(x.id, x); else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
+        if (!x) continue;
+        remote.set(x.id, x);
+        if (PDEL.has(x.id)) continue;
+        if (x.dec) { const l = hById.get(x.id); if (!l) { hById.set(x.id, x); chg.push(x); } else if (stampOf(x) > stampOf(l)) { Object.assign(l, x); chg.push(l); } }
+        else { const l = rById.get(x.id); if (!l) { rById.set(x.id, x); chg.push(x); } else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
       }
       HIST.list = [...hById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
       RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       storeHands(); storeRuns();
-      for (const x of chg) PDS.put(x);
+      for (const x of chg) if (!gone.has(x.id)) PDS.put(x); // new and changed ones reach IndexedDB too
+      if (gone.size) { PDS.del('hands', [...gone]); PDS.del('runs', [...gone]); }
+    }
+    if (fresh || CLM.fresh) {
+      CLM.fresh = false;
+      const up = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || stampOf(x) > stampOf(y) || (x.typ === 'run' && (x.hands || 0) > (y.hands || 0)); });
+      CLD.queueAll(up.map(x => x.id));
     }
     for (const k of Object.keys(LEDGER)) await metaSync(k);
     CLD.flush();
   } catch (e) { console.warn('Account sync:', e); }
   finally { CLM.busy = false; if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct(); }
 }
-/* Signed in on this device: everything kept here goes up to the account too */
-const cloudUpAll = () => { CLM.fresh = false; CLD.queueAll(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id))); };
-CLD.S.onauth = u => { if (!u) return; if (!HIST.ready) { CLM.fresh = true; return; } cloudUpAll(); cloudSync(); }; // before loading: once loaded
+/* Signed in on this device: pull first, then everything kept here that the account lacks goes up */
+CLD.S.onauth = u => { ACC.info = null; if (!u) return; if (!HIST.ready) { CLM.fresh = true; return; } cloudSync(true); };
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });
@@ -1546,7 +1558,7 @@ async function loadLocal() {
   for (const x of PENDING.values()) if (!PDEL.has(x.id)) dbSet(x);
   PENDING.clear();
   flushDeletes(PDEL_OLD); // deletes from before a reload: their undo window is over
-  if (CLD.signedIn) { if (CLM.fresh) cloudUpAll(); cloudSync(); }
+  if (CLD.signedIn) cloudSync();
   if ([...PDEL].some(id => !PDEL_OLD.has(id))) { clearTimeout(pdelT); pdelT = setTimeout(flushDeletes, Math.max(0, pdelLast + UNDO_MS + 1000 - Date.now())); } // made while loading
   if (typeof refreshView === 'function') refreshView();
 })();

@@ -1,0 +1,165 @@
+/* PT.CLOUD (public/js/cloud.js) against a fake server: outbox order, a full account and its recovery, backoff,
+   a dead token, account switches, the ledger merge loop, the Google nonce. No network, no browser.
+   node tests/t_cloud.js */
+'use strict';
+const path = require('path');
+global.PT = {};
+require(path.join(__dirname, '..', 'public', 'js', 'cloud.js'));
+const C = global.PT.CLOUD;
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) { pass++; console.log('PASS ' + m); } else { fail++; console.log('FAIL ' + m); } };
+const t0 = Date.now();
+
+function mem() { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), m }; }
+/* A fake API: docs by id, a cap, a switch to go offline, and a log of what was sent */
+function server(cap = 1e9) {
+  const S = { docs: new Map(), meta: {}, cap, off: false, log: [], status401: false, seq: 0, feed: [] };
+  S.fetch = async (url, o) => {
+    if (S.off) throw new TypeError('offline');
+    const u = new URL(url), b = o.body ? JSON.parse(o.body) : null, p = u.pathname;
+    const res = (st, j) => ({ ok: st < 300, status: st, json: async () => j });
+    if (S.status401) return res(401, { error: 'auth' });
+    S.log.push(o.method + ' ' + p + (b && b.ops ? ' ' + b.ops.map(x => (x.del ? '-' : '+') + x.id).join(',') : ''));
+    if (p === '/api/docs' && o.method === 'POST') {
+      const adds = b.ops.filter(x => !x.del && !S.docs.has(x.id)).length, dels = b.ops.filter(x => x.del && S.docs.has(x.id)).length;
+      if (S.docs.size + adds - dels > S.cap) return res(413, { error: 'account_full' });
+      if (b.ops.some(x => x.data && x.data.bad)) return res(413, { error: 'doc_too_large' });
+      for (const x of b.ops) { if (x.del) S.docs.delete(x.id); else S.docs.set(x.id, x.data); S.feed.push({ seq: ++S.seq, id: x.id, del: x.del ? 1 : 0, data: x.data }); }
+      return res(200, { ok: true });
+    }
+    if (p === '/api/docs' && o.method === 'GET') {
+      const after = +u.searchParams.get('after'), rows = S.feed.filter(r => r.seq > after), last = new Map();
+      for (const r of rows) last.set(r.id, r);
+      const page = [...last.values()].sort((a, b) => a.seq - b.seq).slice(0, 3); // tiny pages: pagination is exercised
+      const more = [...last.values()].length > 3;
+      return res(200, { docs: page.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: r.data }), next: page.length ? page[page.length - 1].seq : after, more });
+    }
+    if (p === '/api/meta' && o.method === 'GET') return res(200, S.meta);
+    if (p.startsWith('/api/meta/') && o.method === 'PUT') {
+      const k = p.split('/').pop(), cur = S.meta[k] || { v: null, ver: 0 };
+      if (S.metaRace) { S.metaRace--; S.meta[k] = { v: { n: [...(cur.v ? cur.v.n : []), 'other'] }, ver: cur.ver + 1 }; return res(409, { error: 'conflict', cur: S.meta[k] }); }
+      if (b.ver !== cur.ver) return res(409, { error: 'conflict', cur });
+      S.meta[k] = { v: b.v, ver: cur.ver + 1 }; return res(200, { ok: true, ver: cur.ver + 1 });
+    }
+    if (p === '/api/auth/logout') return res(200, { ok: true });
+    if (p === '/api/auth/google/start') { S.lastStart = b; return res(200, { url: 'https://accounts.google.com/x' }); }
+    if (p === '/api/auth/grant') { S.lastGrant = b; return res(200, { token: 'tok2', user: { id: 'u2', name: 'G' } }); }
+    return res(404, { error: 'not_found' });
+  };
+  return S;
+}
+/* Timers run only when asked */
+function clock() { const q = []; return { set: (f, ms) => { q.push(f); return q.length; }, clear: () => {}, run: async () => { while (q.length) await q.shift()(); } }; }
+function dev(S, docs, ls = mem()) {
+  const k = clock();
+  ls.setItem('pdt-acct', JSON.stringify({ token: 'tok', user: { id: 'u1', name: 'A' }, after: 0, ver: {} }));
+  const c = C.make({ fetch: S.fetch, ls, ss: mem(), base: 'https://api.test', setTimeout: k.set, clearTimeout: k.clear, crypto: require('crypto').webcrypto, loc: { pathname: '/app/' } });
+  c.S.getDoc = id => docs.get(id) || null;
+  return { c, k, ls };
+}
+
+(async () => {
+  /* 1 outbox: deletes go first; a doc gone from the device is dropped */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a', t: 1 }], ['b', { id: 'b', t: 2 }]]), { c } = dev(S, docs);
+    c.queue('a', 'set'); c.queue('x', 'del'); c.queue('b', 'set'); c.queue('gone', 'set');
+    await c.flush();
+    ok(S.log[0] === 'POST /api/docs -x', '1 deletes are sent before saves');
+    ok(S.docs.has('a') && S.docs.has('b') && c.status().pending === 0, '1 saves follow; a doc no longer on the device is dropped');
+  }
+  /* 2 a full account: it fills to its cap, then saves stop, deletes still go, and a delete that lands resumes saves */
+  {
+    const S = server(2), docs = new Map(['a', 'b', 'c'].map(id => [id, { id, t: 1 }])), { c } = dev(S, docs);
+    ['a', 'b', 'c'].forEach(id => c.queue(id, 'set'));
+    await c.flush();
+    let st = c.status();
+    ok(st.full && st.pending === 1 && S.docs.size === 2, '2 over the cap: filled to the cap, account full, the rest stays queued');
+    const n = S.log.length; await c.flush();
+    ok(S.log.length === n, '2 while full, saves are not sent again');
+    docs.delete('a'); c.queue('a', 'del'); // the player deletes a hand
+    await c.flush();
+    st = c.status();
+    ok(S.log.includes('POST /api/docs -a') && !S.docs.has('a'), '2 the delete is sent while full');
+    ok(S.docs.has('c') && st.pending === 0 && !st.full, '2 the room it made lets the waiting save go; the flag clears');
+    docs.set('d', { id: 'd' }); docs.set('e', { id: 'e' }); c.queue('d', 'set'); c.queue('e', 'set'); await c.flush();
+    ok(c.status().full && c.status().pending === 2, '2 full again: queued, not lost');
+  }
+  /* 3 per-doc fallback: a malformed doc is dropped, a full account keeps the rest queued */
+  {
+    const S = server(1), docs = new Map([['a', { id: 'a' }], ['bad', { id: 'bad', bad: 1 }], ['c', { id: 'c' }]]), { c } = dev(S, docs);
+    c.queue('bad', 'set'); c.queue('a', 'set'); c.queue('c', 'set');
+    await c.flush();
+    ok(!S.docs.has('bad') && S.docs.size === 1, '3 one oversized doc does not block the batch');
+    ok(c.status().pending === 1 && c.status().full, '3 the doc refused for room stays queued');
+  }
+  /* 4 offline: backoff doubles, the outbox survives a restart */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a' }]]), ls = mem(), { c, k } = dev(S, docs, ls);
+    S.off = true; c.queue('a', 'set'); await c.flush();
+    ok(c.status().error === 'network' && c.status().pending === 1 && c.S.wait === 2000, '4 offline: queued, retry in 2 s');
+    await c.flush(); ok(c.S.wait === 4000, '4 then 4 s');
+    const again = C.make({ fetch: S.fetch, ls, ss: mem(), base: 'https://api.test', setTimeout: k.set, clearTimeout: k.clear });
+    again.S.getDoc = id => docs.get(id);
+    ok(again.status().pending === 1 && again.signedIn, '4 a restart keeps the outbox and the account');
+    S.off = false; await again.flush();
+    ok(S.docs.has('a') && again.status().pending === 0, '4 back online: sent');
+  }
+  /* 5 a dead token signs out without a retry loop */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a' }]]); let auth = 'x'; const { c } = dev(S, docs);
+    c.S.onauth = u => { auth = u; };
+    S.status401 = true; c.queue('a', 'set'); await c.flush();
+    ok(!c.signedIn && auth === null && c.S.wait === 0, '5 401: signed out, no backoff');
+  }
+  /* 6 pull: pages, the outbox wins, deletes reported */
+  {
+    const S = server(), { c } = dev(S, new Map());
+    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) S.feed.push({ seq: ++S.seq, id, del: 0, data: { id } });
+    S.feed.push({ seq: ++S.seq, id: 'p2', del: 1 });
+    c.queue('p4', 'set');
+    const r = await c.pull();
+    ok(r.docs.map(d => d.id).join() === 'p1,p3,p5' && r.dels.join() === 'p2', '6 pull pages through the feed; the outbox copy wins; a delete comes as one');
+    ok((await c.pull()).docs.length === 0, '6 the next pull starts after the last seq');
+  }
+  /* 7 ledgers: merged with the server copy; a racing write is merged again */
+  {
+    const S = server(), { c } = dev(S, new Map());
+    const merge = (a, b) => ({ n: [...new Set([...(a.n || []), ...(b.n || [])])].sort() }), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    S.meta.daily = { v: { n: ['x'] }, ver: 3 };
+    let v = await c.syncMeta('daily', { n: ['y'] }, merge, same);
+    ok(same(v, { n: ['x', 'y'] }) && S.meta.daily.ver === 4 && same(S.meta.daily.v, v), '7 local + server merged and written on the version read');
+    S.metaRace = 1; // another device writes between our read and our write
+    v = await c.syncMeta('daily', { n: ['z'] }, merge, same);
+    ok(same(v, { n: ['other', 'x', 'y', 'z'] }) && same(S.meta.daily.v, v), '7 a 409 merges the other device\'s write and lands');
+    const n = S.log.length; v = await c.syncMeta('daily', v, merge, same);
+    ok(S.log.length === n + 1, '7 nothing new: read only, no write');
+  }
+  /* 8 Google: the nonce stays in this tab; a grant without it signs nobody in */
+  {
+    const S = server(), ss = mem(), ls = mem(), k = clock();
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: k.set, clearTimeout: k.clear, crypto: require('crypto').webcrypto, loc: { pathname: '/app/' } });
+    await c.googleUrl(false);
+    const nonce = ss.getItem('pdt-gnonce');
+    const nh = Buffer.from(require('crypto').createHash('sha256').update(nonce).digest()).toString('base64url');
+    ok(nonce && nonce.length === 43 && S.lastStart.nh === nh && S.lastStart.ret === '/app/', '8 start sends the nonce\'s hash and the page path, keeps the nonce');
+    const r = await c.fromHash('#acct=abcdef');
+    ok(r.kind === 'in' && S.lastGrant.nonce === nonce && !ss.getItem('pdt-gnonce') && c.user.id === 'u2', '8 the grant goes with the nonce, which is used up');
+    const c2 = C.make({ fetch: S.fetch, ls: mem(), ss: mem(), base: 'https://api.test', setTimeout: k.set, clearTimeout: k.clear });
+    S.lastGrant = null;
+    const r2 = await c2.fromHash('#acct=abcdef');
+    ok(r2.kind === 'error' && r2.code === 'nonce' && !S.lastGrant && !c2.signedIn, '8 a grant link opened elsewhere is not even sent');
+  }
+  /* 9 switching accounts drops the old account's queue */
+  {
+    const S = server(), ss = mem(), { c } = dev(S, new Map());
+    c.queue('mine', 'set');
+    const n = require('crypto').randomBytes(32).toString('base64url'); ss.setItem('pdt-gnonce', n);
+    const c3 = C.make({ fetch: S.fetch, ls: (() => { const l = mem(); l.setItem('pdt-acct', JSON.stringify({ token: 't', user: { id: 'u1', name: 'A' } })); l.setItem('pdt-outbox', '{"mine":"set"}'); return l; })(), ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    await c3.fromHash('#acct=abcdef');
+    ok(c3.user.id === 'u2' && c3.status().pending === 0, '9 a sign-in as another account empties the outbox');
+    await c.signOut();
+    ok(!c.signedIn && c.status().pending === 0, '9 sign-out empties it too');
+  }
+  console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+  process.exit(fail ? 1 : 0);
+})();

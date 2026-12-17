@@ -3,6 +3,7 @@
 //   npx wrangler d1 create poker-practice-db   (then paste the printed database_id below)
 //   npm run migrate:remote
 // ORIGINS lists the sites that may call the API; each site's host name is also its passkey domain.
+// For local work, pass the dev site instead: npx wrangler dev --var ORIGINS:http://localhost:8080
 {
   "name": "poker-practice-api",
   "main": "src/index.js",
@@ -12,7 +13,7 @@
     { "binding": "DB", "database_name": "poker-practice-db", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
   "vars": {
-    "ORIGINS": "http://localhost:8080,https://poker-practice.octuposmain1.workers.dev",
+    "ORIGINS": "https://poker-practice.octuposmain1.workers.dev",
     "RP_NAME": "Poker Trainer"
   }
 }

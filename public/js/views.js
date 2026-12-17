@@ -1110,15 +1110,17 @@ const ACCERR = { network: 'Could not reach the account server. Check your connec
   name: 'Enter a name first.', passkey: 'The passkey could not be checked. Try again.', unknown_passkey: 'That passkey does not belong to an account here. Create an account instead.',
   passkey_exists: 'That passkey is already on an account.', too_many_passkeys: 'This account already has 10 passkeys.', cancelled: 'Google sign-in was cancelled.',
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
-  challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.' };
+  challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
+  nonce: 'That sign-in link was started in another tab or browser. Start again here.' };
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {
   const box = $('#sAcct'), el = $('#acctBody');
   if (!box || !el) return;
   box.hidden = !CLD.enabled;
   if (!CLD.enabled) return;
-  if (!ACC.cfgP) ACC.cfgP = CLD.config().then(c => { ACC.cfg = c; paintAcct(); });
+  if (!ACC.cfgP && !ACC.cfg) ACC.cfgP = CLD.config().then(c => { ACC.cfgP = null; if (c) { ACC.cfg = c; paintAcct(); } }); // offline: asked again next time
   if (fresh) { ACC.sure = false; if (CLD.signedIn) CLD.me().then(r => { ACC.info = r; paintAcct(); }).catch(() => {}); }
+  if (ACC.busy) return; // a sign-in is under way: its buttons stay disabled until it ends
   const st = CLD.status(), g = ACC.cfg && ACC.cfg.google, pk = !!(window.PublicKeyCredential && navigator.credentials);
   let h;
   if (!st.signedIn) {
@@ -1133,7 +1135,9 @@ function paintAcct(fresh) {
       <div class="acts"><button class="btn" id="aSync">Sync now</button>${pk ? '<button class="btn ghost" id="aAdd">Add a passkey</button>' : ''}${g && !(i && i.google) ? '<button class="btn ghost" id="aLink">Link Google</button>' : ''}<button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost danger" id="aDel">${ACC.sure ? 'Click again to delete the account' : 'Delete account'}</button></div>
       ${ACC.sure ? '<p class="muted">This deletes the account and everything synced to it. Hands on this device stay here.</p>' : ''}`;
   }
+  const nm = $('#aName'), keep = nm ? { v: nm.value, f: document.activeElement === nm } : null; // a repaint keeps the name being typed
   el.innerHTML = h;
+  if (keep && $('#aName')) { $('#aName').value = keep.v; if (keep.f) $('#aName').focus(); }
   const run = async (fn, ok) => {
     if (ACC.busy) return; ACC.busy = true; el.querySelectorAll('button').forEach(b => b.disabled = true);
     try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); }
