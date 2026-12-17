@@ -1132,7 +1132,7 @@ function paintAcct(fresh) {
       <div class="acts"><label class="fld">Your name<input type="text" id="aName" maxlength="40" autocomplete="nickname" placeholder="Shown only to you"></label><button class="btn" id="aUp" style="align-self:end">Create account</button></div>` : '<p class="muted">This browser has no passkey support.</p>'}`;
   } else {
     const i = ACC.info, why = st.error === 'network' ? ' (offline, will retry)' : st.error && ACCERR[st.error] ? ` (${ACCERR[st.error].replace(/\.$/, '')})` : '';
-    const sync = st.full ? 'Your account is full (20,000 hands and sessions). Delete old hands to sync new ones.' : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${why}.`
+    const sync = st.full ? `Your account is full (${i && i.limits ? i.limits.docs.toLocaleString() : '20,000'} hands and sessions). Delete old hands to sync new ones.` : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${why}.`
       : st.metaError ? `Your Elo, ladder or Daily Cup progress did not sync${why}. It will retry.` : 'Everything is synced.';
     h = `<p>Signed in as <b>${esc(st.user.name)}</b>.${i ? ` ${i.docs.toLocaleString()} hands and sessions in your account · ${i.passkeys} passkey${i.passkeys === 1 ? '' : 's'}${i.google ? ' · Google linked' : ''}.` : ''}</p>
       <p class="muted">${sync}</p>

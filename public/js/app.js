@@ -1271,10 +1271,12 @@ const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), c
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
    replays never touch it. S: its replay (rating, peak, each decision's change) */
-const ELO = { L: PT.ELO.sanitize(load('pdt-elo', null)), S: null };
+const ELO = { L: eloFit(PT.ELO.sanitize(load('pdt-elo', null))), S: null };
 ELO.S = PT.ELO.replay(ELO.L);
+/* Compact past ADR-011's 6,000 entries, and further when the ledger would not fit the account (512 KB per ledger) */
+function eloFit(L) { PT.ELO.compact(L); if (new TextEncoder().encode(JSON.stringify(L)).length > 480000) PT.ELO.compact(L, 2000); return L; }
 function eloSave() {
-  PT.ELO.compact(ELO.L);
+  eloFit(ELO.L);
   if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); }
   ELO.S = PT.ELO.replay(ELO.L);
   paintTopRate();
@@ -1438,13 +1440,19 @@ const stampOf = x => Math.max(x.t || 0, x.ed || 0);
 CLD.S.getDoc = id => HIST.list.find(x => x.id === id) || RUNS.list.find(x => x.id === id) || null;
 CLD.S.ready = () => HIST.ready;
 /* Is copy x ahead of copy y? A run by its progress (as mergeRun takes it), a hand by its edit stamp */
-const docAhead = (x, y) => x.typ === 'run' ? (x.hands || 0) > (y.hands || 0) || (x.status !== 'live' && y.status === 'live') || (!!x.summary && (!y.summary || (x.ed || 0) > (y.ed || 0))) : stampOf(x) > stampOf(y);
+function docAhead(x, y) {
+  if (x.typ !== 'run') return stampOf(x) > stampOf(y);
+  const hx = x.hands || 0, hy = y.hands || 0, lx = x.status === 'live', ly = y.status === 'live';
+  if (hx !== hy) return hx > hy; // played further
+  if (lx !== ly) return !lx;     // finished
+  return !!x.summary && (!y.summary || (x.ed || 0) > (y.ed || 0)); // same progress: a (newer) summary
+}
 /* A pulled copy replaces this device's queued change only when it is ahead; never for a run being played here, or a
    doc this device no longer has (its delete is on the way) */
 CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !!l && !LIVE[d.id] && docAhead(d, l); };
 const CLM = { t: {}, busy: false, last: 0, wait: [] };
 const LEDGER = {
-  elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => { const m = PT.ELO.merge(a, PT.ELO.sanitize(b)); PT.ELO.compact(m); if (JSON.stringify(m).length > 480000) PT.ELO.compact(m, 2000); return m; } }, // compacted before it is sent (512 KB cap)
+  elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => eloFit(PT.ELO.merge(a, PT.ELO.sanitize(b))) }, // compacted before it is sent (512 KB cap)
   ladder: { get: () => LAD.L, set: v => { LAD.L = v; store('pdt-ladder', LAD.L); }, merge: (a, b) => PT.LADDER.merge(a, PT.LADDER.sanitize(b)) },
   daily: { get: () => DLY.L, set: v => { DLY.L = v; store('pdt-daily', DLY.L); }, merge: (a, b) => PT.DAILY.merge(a, PT.DAILY.sanitize(b)) },
 };
@@ -1498,9 +1506,13 @@ async function cloudPass() {
       RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       storeHands(); storeRuns();
       const kept = new Set(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id)));
-      for (const x of chg) if (kept.has(x.id)) PDS.put(x); // new and changed ones reach IndexedDB too (past the history cap: not kept)
-      if (gone.size) { PDS.del('hands', [...gone]); PDS.del('runs', [...gone]); }
+      const w = [];
+      for (const x of chg) if (kept.has(x.id)) w.push(PDS.put(x)); // new and changed ones reach IndexedDB too (past the history cap: not kept)
+      if (gone.size) w.push(PDS.del('hands', [...gone]), PDS.del('runs', [...gone]));
+      await Promise.all(w);
+      if (!same()) return null;
     }
+    r.commit(); // stored: the next pull starts after these
     if (up) {
       const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
       CLD.queueAll(mine.map(x => x.id));
@@ -1511,8 +1523,10 @@ async function cloudPass() {
     if (same()) await CLD.flush();
     const st = CLD.status();
     if (!err && st.error && st.pending) err = { code: st.error };
-  } catch (e) { console.warn('Account sync:', e); err = e; }
-  finally {
+  } catch (e) {
+    console.warn('Account sync:', e); err = e;
+    if (same() && CLD.status().pending) CLD.flush().catch(() => {}); // the pull failed: what waits here still goes (with backoff)
+  } finally {
     CLM.busy = false;
     if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct();
     if (CLM.again) { CLM.again = false; const w = CLM.wait.splice(0); setTimeout(() => cloudSync().then(e => w.forEach(f => f(e))), 0); } // asked for while this one ran

@@ -24,6 +24,7 @@ const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOC
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
 const rand = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
+const bytes = s => new TextEncoder().encode(s).length; // limits are in UTF-8 bytes
 const sha = async s => b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
 
 class HttpError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
@@ -47,7 +48,7 @@ async function body(req) {
   const n = +req.headers.get('Content-Length');
   if (n > LIMITS.body) fail(413, 'too_large');
   const t = await req.text();
-  if (t.length > LIMITS.body) fail(413, 'too_large');
+  if (bytes(t) > LIMITS.body) fail(413, 'too_large');
   try { const v = JSON.parse(t || '{}'); if (!v || typeof v !== 'object' || Array.isArray(v)) fail(400, 'bad_json'); return v; }
   catch (e) { if (e instanceof HttpError) throw e; fail(400, 'bad_json'); }
 }
@@ -268,7 +269,7 @@ async function push(req, env, u) {
     const d = o.data;
     if (!d || typeof d !== 'object' || Array.isArray(d) || d.id !== o.id) fail(400, 'ops');
     const s = JSON.stringify(d);
-    if (s.length > LIMITS.doc) fail(413, 'doc_too_large');
+    if (bytes(s) > LIMITS.doc) fail(413, 'doc_too_large');
     rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s });
   }
   const adds = rows.filter(r => !r.del);
@@ -309,7 +310,7 @@ async function metaPut(req, env, u, k) {
   const b = await body(req), ver = b.ver;
   if (!Number.isInteger(ver) || ver < 0 || !b.v || typeof b.v !== 'object' || Array.isArray(b.v)) fail(400, 'meta');
   const s = JSON.stringify(b.v);
-  if (s.length > LIMITS.meta) fail(413, 'too_large');
+  if (bytes(s) > LIMITS.meta) fail(413, 'too_large');
   const r = ver === 0
     ? await env.DB.prepare('INSERT INTO meta (user, k, v, ver) VALUES (?, ?, ?, 1) ON CONFLICT (user, k) DO NOTHING').bind(u.user, k, s).run()
     : await env.DB.prepare('UPDATE meta SET v = ?, ver = ver + 1 WHERE user = ? AND k = ? AND ver = ?').bind(s, u.user, k, ver).run();

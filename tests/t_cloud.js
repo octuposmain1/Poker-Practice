@@ -128,7 +128,9 @@ function dev(S, docs, ls = mem()) {
     c.queue('p4', 'set');
     const r = await c.pull();
     ok(r.docs.map(d => d.id).join() === 'p1,p3,p5' && r.dels.join() === 'p2', '6 pull pages through the feed; the outbox copy wins; a delete comes as one');
-    ok((await c.pull()).docs.length === 0, '6 the next pull starts after the last seq');
+    ok((await c.pull()).docs.length === 3, '6 until the page commits, the next pull brings them again (nothing is skipped if storing fails)');
+    (await c.pull()).commit();
+    ok((await c.pull()).docs.length === 0, '6 once committed, the next pull starts after the last seq');
   }
   /* 7 ledgers: merged with the server copy; a racing write is merged again */
   {
@@ -286,6 +288,43 @@ function dev(S, docs, ls = mem()) {
     ok(c.status().metaError === 'server' && c.status().pending === 0, '19 one ledger landing does not hide another one failing');
     await c.signOut();
     ok(!c.status().error && !c.status().metaError, '19 signing out clears it');
+  }
+  /* 20 a save queued again while its upload is out is sent again (the newer copy is never taken as sent) */
+  {
+    const S = server(), docs = new Map([['h', { id: 'h', v: 1 }]]), { c } = dev(S, docs);
+    c.queue('h', 'set');
+    S.hook = async () => { docs.set('h', { id: 'h', v: 2 }); c.queue('h', 'set'); };
+    await c.flush();
+    ok(S.docs.get('h').v === 2 && c.status().pending === 0, '20 the re-save during the upload is sent too');
+  }
+  /* 21 a full account whose room keeps shrinking: what was never accepted stays queued */
+  {
+    const S = server(3), docs = new Map(['a', 'b', 'c', 'd'].map(id => [id, { id }])), { c } = dev(S, docs);
+    ['a', 'b', 'c', 'd'].forEach(id => c.queue(id, 'set'));
+    let n = 0;
+    S.hook = (() => { const h = async () => { if (n++ < 3) { S.docs.set('other' + n, {}); S.hook = h; } }; return h; })(); // another device fills a slot before each try
+    await c.flush();
+    const sentIds = ['a', 'b', 'c', 'd'].filter(id => S.docs.has(id));
+    ok(sentIds.length + c.status().pending === 4 && c.status().full, `21 every doc is either on the account or still queued (${sentIds.length} sent, ${c.status().pending} queued)`);
+  }
+  /* 22 an id like a built-in name is just an id */
+  {
+    const S = server(), docs = new Map([['constructor', { id: 'constructor', t: 1 }]]), { c } = dev(S, docs);
+    S.feed.push({ seq: ++S.seq, id: 'toString', del: 0, data: { id: 'toString' } });
+    c.S.keepRemote = () => false;
+    const r = await c.pull();
+    ok(r.docs.some(d => d.id === 'toString') && c.status().pending === 0, '22 "toString" is not taken as queued');
+    c.queue('constructor', 'set'); await c.flush();
+    ok(S.docs.has('constructor') && c.status().pending === 0, '22 "constructor" syncs like any id');
+  }
+  /* 23 a queue left from the last visit is sent without waiting for a pull */
+  {
+    const S = server(), ls = mem(), docs = new Map([['a', { id: 'a' }]]);
+    dev(S, docs, ls).c.queue('a', 'set');
+    const k2 = clock(), c2 = C.make({ fetch: S.fetch, ls, ss: mem(), base: 'https://api.test', setTimeout: k2.set, clearTimeout: k2.clear });
+    c2.S.getDoc = id => docs.get(id) || null;
+    await k2.run();
+    ok(S.docs.has('a') && c2.status().pending === 0, '23 a reload with a waiting queue sends it on its own');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);

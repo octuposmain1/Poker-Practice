@@ -151,6 +151,7 @@ async function rawToken(user) {
   ok((await call('GET', '/api/me', undefined, A)).j.docs === 2, '2 deleted hands do not count');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'h9', data: { id: 'other' } }] }, A)).s === 400, '2 a doc whose id differs is refused');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'h9', data: { id: 'h9', x: 'y'.repeat(50000) } }] }, A)).j.error === 'doc_too_large', '2 an oversized doc is refused');
+  ok((await call('POST', '/api/docs', { ops: [{ id: 'h9', data: { id: 'h9', x: 'é'.repeat(30000) } }] }, A)).j.error === 'doc_too_large', '2 the limit is in UTF-8 bytes (30,000 two-byte characters are too many)');
   ok((await call('POST', '/api/docs', { ops: Array.from({ length: 51 }, (_, i) => ({ id: 'z' + i, del: 1 })) }, A)).s === 400, '2 more than 50 ops refused');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'a b', del: 1 }] }, A)).s === 400, '2 a bad id refused');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'd', del: 1 }, { id: 'd', del: 1 }] }, A)).s === 400, '2 duplicate ids in one batch refused');
@@ -270,9 +271,8 @@ if (only !== 'http') {
     await A.p.reload(); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 }); await A.p.waitForTimeout(800);
     ok(await A.p.evaluate(() => CLD.status().pending === 1 && HIST.list.some(x => x.id === 'off1')), '3 the waiting change survives a reload');
     await A.p.unroute(BASE + '/**');
-    await A.p.evaluate(() => CLD.flush());
-    await A.p.waitForFunction(() => CLD.status().pending === 0, null, { timeout: 15000 }).catch(() => {});
-    ok(await A.p.evaluate(() => CLD.status().pending) === 0, '3 back online: sent');
+    await A.p.waitForFunction(() => CLD.status().pending === 0, null, { timeout: 40000 }).catch(() => {});
+    ok(await A.p.evaluate(() => CLD.status().pending) === 0, '3 back online: sent on its own (retry with backoff)');
     await B.p.evaluate(() => cloudSync());
     await B.p.waitForFunction(() => HIST.list.some(x => x.id === 'off1'), null, { timeout: 10000 }).catch(() => {});
     ok(await B.p.evaluate(() => HIST.list.some(x => x.id === 'off1')), '3 and reaches B');

@@ -47,7 +47,11 @@ function make(env) {
   const base = String(env.base || '').replace(/\/+$/, '');
   let A = read('pdt-acct', null);
   if (!A || typeof A.token !== 'string' || !A.user) A = null;
-  let OB = read('pdt-outbox', {}); if (!OB || typeof OB !== 'object' || Array.isArray(OB)) OB = {};
+  // the outbox: id → 'set' | 'del' (no prototype, so an id like "constructor" is just an id); GEN: id → how many
+  // times it was queued in this tab, so a change queued while an upload is out is never taken as sent
+  const bare = o => Object.assign(Object.create(null), o);
+  let OB = read('pdt-outbox', {}); OB = bare(OB && typeof OB === 'object' && !Array.isArray(OB) ? OB : {});
+  const GEN = new Map(), bump = id => GEN.set(id, (GEN.get(id) || 0) + 1);
   /* ready(): the page's lists are loaded (before that, getDoc cannot tell "not loaded yet" from "gone");
      keepRemote(data): a pulled doc is newer than this device's copy, so it wins over a queued save */
   const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, metaErr: {}, getDoc: null, onchange: null, onauth: null, ready: () => true, keepRemote: null };
@@ -70,7 +74,7 @@ function make(env) {
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
-  function drop() { A = null; OB = {}; S.full = false; S.lastErr = null; S.metaErr = {}; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
+  function drop() { A = null; OB = bare({}); S.full = false; S.lastErr = null; S.metaErr = {}; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
   function status() {
     return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr || Object.values(S.metaErr)[0] || null, metaError: Object.values(S.metaErr)[0] || null };
@@ -78,7 +82,7 @@ function make(env) {
   /* A new session. Its queue starts empty unless it is the same account; up: this device's own history still has to
      be offered to the account (cleared by upDone once that pass has pulled and queued) */
   function start(tok, user, prev = A) {
-    if (!prev || !prev.user || prev.user.id !== user.id) { OB = {}; saveOB(); }
+    if (!prev || !prev.user || prev.user.id !== user.id) { OB = bare({}); saveOB(); }
     A = { token: tok, user, after: 0, up: true }; S.full = false; S.lastErr = null; S.metaErr = {};
     saveA(); auth(user); changed();
     return user;
@@ -139,9 +143,9 @@ function make(env) {
   /* ---------- hands and runs ---------- */
   function queue(id, op) {
     if (!A || typeof id !== 'string') return;
-    OB[id] = op; saveOB(); kick(1500);
+    OB[id] = op; bump(id); saveOB(); kick(1500);
   }
-  function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; n++; } saveOB(); kick(500); return n; }
+  function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; bump(id); n++; } saveOB(); kick(500); return n; }
   function kick(ms) { if (!A || S.busy) return; T.clear(S.timer); S.timer = T.set(flush, Math.max(ms, S.wait)); }
   /* Send the outbox, deletes first (they make room in a full account). Stops on a network error (backoff up to a
      minute). A full account still takes edits of what it holds and as many new docs as fit; the rest wait for room.
@@ -164,33 +168,34 @@ function make(env) {
         const all = Object.keys(OB).filter(id => !skip.has(id)), dels = all.filter(id => OB[id] === 'del');
         const ids = (dels.length ? dels : all).slice(0, BATCH);
         if (!ids.length) break;
-        const ops = [], sent = {}, done = new Set(ids);
+        const ops = [], sent = new Map(), done = new Set(); // done: ids the account took (or that need nothing sent)
         for (const id of ids) {
-          sent[id] = OB[id];
+          sent.set(id, [OB[id], GEN.get(id) || 0]);
           if (OB[id] === 'del') { ops.push({ id, del: 1 }); continue; }
           const d = S.getDoc ? S.getDoc(id) : null;
-          if (d) ops.push({ id, data: d }); // gone from this device since: nothing to send
+          if (d) ops.push({ id, data: d }); else done.add(id); // gone from this device since: nothing to send
         }
         let list = ops, freed = false;
         for (let k = 0; list.length && k < 3; k++) {
-          try { await send(list); S.wait = 0; if (!skip.size) { S.full = false; S.lastErr = null; } break; }
+          try { await send(list); for (const o of list) done.add(o.id); S.wait = 0; if (!skip.size) { S.full = false; S.lastErr = null; } break; }
           catch (e) {
             if (e.code === 'account_full' && e.body) {
               // edits always fit; new docs up to the room left; the rest stay queued for a later pass
               S.full = true; S.lastErr = 'full';
               const live = new Set(Array.isArray(e.body.live) ? e.body.live : []), room = Math.max(0, e.body.room | 0);
               let n = 0; const next = [];
-              for (const o of list) { if (o.del || live.has(o.id) || n++ < room) next.push(o); else { skip.add(o.id); done.delete(o.id); } }
-              if (next.length === list.length) { for (const o of list) { skip.add(o.id); done.delete(o.id); } break; } // no progress: stop
+              for (const o of list) { if (o.del || live.has(o.id) || n++ < room) next.push(o); else skip.add(o.id); }
+              if (next.length === list.length || k === 2) { for (const o of next) skip.add(o.id); break; } // no progress, or out of tries: they wait
               list = next; continue;
             }
             if (e.status !== 413 && e.status !== 400) throw e;
             // a malformed or oversized doc: one at a time, and only that one is dropped (the room it was given is free again)
             for (const o of list) {
-              try { await send([o]); }
+              try { await send([o]); done.add(o.id); }
               catch (e2) {
-                if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; skip.add(o.id); done.delete(o.id); continue; }
+                if (e2.code === 'account_full') { S.full = true; S.lastErr = 'full'; skip.add(o.id); continue; }
                 if (e2.status !== 413 && e2.status !== 400) throw e2;
+                done.add(o.id); // refused as malformed: dropped
                 if (skip.size) freed = true;
               }
             }
@@ -199,7 +204,7 @@ function make(env) {
         }
         if (A !== me) break;
         if ((dels.length && S.full) || freed) { if (!freed) { S.full = false; S.lastErr = null; } skip.clear(); } // room was made
-        for (const id of ids) if (done.has(id) && OB[id] === sent[id]) delete OB[id]; // changed again while sending: send again
+        for (const id of done) { const [op, g] = sent.get(id); if (OB[id] === op && (GEN.get(id) || 0) === g) delete OB[id]; } // queued again while sending: send again
         saveOB(); changed();
       }
     } catch (e) {
@@ -207,19 +212,21 @@ function make(env) {
       if (A === me && e.status !== 401 && e.code !== 'switched') { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
     } finally { S.busy = false; changed(); }
   }
-  /* What other devices changed since the last pull: { docs: [data], dels: [id] }. Docs still waiting in the outbox
-     keep this device's copy. */
+  /* What other devices changed since the last pull: { docs: [data], dels: [id], commit }. Docs still waiting in the
+     outbox keep this device's copy. Call commit() once they are stored, or the next pull brings them again. */
   async function pull() {
     if (!A) return null;
     const me = A, last = new Map(); // id → its latest change across all pages
     let after = A.after || 0, drop = false;
-    for (let i = 0; i < 400; i++) {
-      const r = await api('GET', '/api/docs?after=' + after);
-      if (A !== me) return null; // signed out or into another account meanwhile
-      for (const d of r.docs) { last.delete(d.id); last.set(d.id, d); }
-      after = r.next;
-      if (!r.more) break;
-    }
+    try {
+      for (let i = 0; i < 400; i++) {
+        const r = await api('GET', '/api/docs?after=' + after);
+        if (A !== me) return null; // signed out or into another account meanwhile
+        for (const d of r.docs) { last.delete(d.id); last.set(d.id, d); }
+        after = r.next;
+        if (!r.more) break;
+      }
+    } catch (e) { if (A === me) { S.lastErr = e.code || 'error'; changed(); } throw e; }
     const docs = [], dels = [];
     for (const d of last.values()) {
       if (OB[d.id]) { // a change of this device is waiting: it wins (a delete always), unless the pulled copy is newer
@@ -229,8 +236,8 @@ function make(env) {
       if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data);
     }
     if (drop) saveOB();
-    A.after = after; saveA();
-    return { docs, dels };
+    // commit(): the page has stored these; only then does the cursor move past them
+    return { docs, dels, commit: () => { if (A === me) { A.after = after; saveA(); } } };
   }
 
   /* ---------- ledgers ---------- */
@@ -255,6 +262,7 @@ function make(env) {
     } catch (e) { if (A === me) { S.metaErr[k] = e.code || 'error'; changed(); } throw e; }
   }
 
+  if (A && Object.keys(OB).length) kick(2000); // a queue left from the last visit goes without waiting for a pull
   return { status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
