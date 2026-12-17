@@ -1,5 +1,6 @@
 /* The Daily Cup (Wave 2.1, ADR-014): one identical set of 15 decision spots per calendar day for every player, graded
-   on the device with a fixed, seeded solver budget (BUDGET, seedOf) so a spot grades the same every time it is played,
+   from a build-time pack (public/daily/YYYY-MM-DD.json, tools/build_daily.js: seeded, iteration-only budget) so every
+   device gets the same grades. A day past the pack is graded on the device with the same seed and budget,
    plus Wordle-style points, a shareable grid and a Trophy Case (Daily Crowns, streaks, Monthly Cups) kept apart from Elo.
    Pure logic on PT.DAILY (no DOM). Generating a day seeds PT.rnd from a hashed (date, spot, try) key and puts the
    previous generator state back afterwards, so normal play's random stream is untouched.
@@ -9,16 +10,16 @@
 (function (root) {
 'use strict';
 const PT = root.PT;
-const N = 15, EPOCH = '2026-12-17', DAY = 864e5, PTS = [3, 2, 1, 0], VR = { best: 0, inacc: 1, mistake: 2, blunder: 3 };
+const N = 15, EPOCH = '2026-12-16', DAY = 864e5, PTS = [3, 2, 1, 0], VR = { best: 0, inacc: 1, mistake: 2, blunder: 3 };
 const CUPS = [['gold', 800], ['silver', 500], ['bronze', 250]];
 const GLYPH = ['🟩', '🟨', '🟧', '🟥'];
 /* The grading budget: iteration-bound only (no clock), so a slow device grades a spot exactly like a fast one */
 const BUDGET = { maxMs: 1e9, lockMs: 1e9, maxIter: 300, minIter: 0, lockMinIter: 0 };
 /* Street mix of a day: 6 preflop, 4 flop, 3 turn, 2 river; formats per slot */
 const POOL = {
-  pre: ['rfi', 'rfi', 'vsOpen', 'vsOpen', 'bbDefend', 'bbDefend', 'bvb', 'squeeze', 'vs3bet', 'vs3bet', 'vs4bet'],
-  short: ['pushfold', 'pushfold', 'vsJam'],
-  flop: ['cbetIP', 'cbetIP', 'cbetOOP', 'vsCbet', 'vsCbet', 'vsCheckRaise', 'threeBetPot'],
+  pre: ['rfi', 'vsOpen', 'bbDefend', 'bvb', 'squeeze', 'vs3bet', 'vs4bet'],
+  short: ['pushfold', 'vsJam'],
+  flop: ['cbetIP', 'cbetOOP', 'vsCbet', 'vsCheckRaise', 'threeBetPot'],
   turn: ['turnBarrel', 'vsTurnBet'],
   river: ['riverValue', 'riverCatch']
 };
@@ -110,6 +111,26 @@ function game(spot) {
 }
 /* The solver seed of a spot */
 const seedOf = (k, i) => hash32(`grade|${k}|${i}`);
+/* A spot's fingerprint: a pack's grade is used only for the very spot it was solved for */
+const spotId = sp => hash32(JSON.stringify([sp.sit, sp.fmt, sp.stage, sp.hi, sp.hand])).toString(36);
+/* An evaluation as a pack stores it: what grading and the grade panel read, numbers to 6 significant digits */
+const rnd6 = (k, v) => typeof v === 'number' && !Number.isInteger(v) ? +v.toPrecision(6) : v;
+function packE(E) {
+  const o = {};
+  for (const k of Object.keys(E)) if (!['ctx', 'handoff', 'look', 'lazy', 'where', 'remote', 'rt'].includes(k)) o[k] = E[k];
+  return JSON.parse(JSON.stringify(o, rnd6));
+}
+/* A pack file is used only when it is the day it says, with one evaluation per spot */
+function packOk(p, k) {
+  return !!(p && p.v === 1 && p.key === k && Array.isArray(p.spots) && p.spots.length === N &&
+    p.spots.every((s, i) => s && s.i === i && typeof s.id === 'string' && s.E && Array.isArray(s.E.opts) && s.E.opts.length && s.E.res && Array.isArray(s.E.res.base) && s.E.res.base.length === s.E.opts.length));
+}
+/* The pack's evaluation for a spot, or null (no pack, or the spot it was solved for is not this one) */
+function packFor(p, k, sp) {
+  if (!packOk(p, k) || !sp) return null;
+  const x = p.spots[sp.i];
+  return x.id === spotId(sp) ? JSON.parse(JSON.stringify(x.E)) : null;
+}
 
 /* ---------- Ledger ---------- */
 function empty() { return { v: 1, days: {} }; }
@@ -118,6 +139,7 @@ function answer(L, k, i, d, today, now) {
   if (!keyValid(k) || !(i >= 0 && i < N) || !d || !(d.v in VR)) return null;
   const e = L.days[k] || (L.days[k] = { t: now, on: k === today ? 1 : 0, done: 0, p: Array(N).fill(null) });
   if (e.done || e.p[i]) return e;
+  if (k !== today) e.on = 0; // a cup counts only when every answer comes on its own day
   e.p[i] = [VR[d.v], Math.max(0, +(+d.loss || 0).toFixed(3)), String(d.ch || '').slice(0, 60), String(d.best || '').slice(0, 60)];
   if (e.p.every(Boolean)) e.done = now;
   return e;
@@ -190,14 +212,15 @@ function merge(a, b) {
     if (y.done && x.done) { if (x.done < y.done) a.days[k] = x; continue; }
     if (x.done) { a.days[k] = x; continue; }
     if (y.done) continue;
-    // both unfinished: keep each spot's first answer
+    // both unfinished: keep each spot's first answer. Counts only if both copies do; one finished by merging never counts.
     for (let i = 0; i < N; i++) if (!y.p[i] && x.p[i]) y.p[i] = x.p[i];
-    y.on = y.on || x.on; y.t = Math.min(y.t || Infinity, x.t || Infinity);
-    if (y.p.every(Boolean)) y.done = Date.now();
+    y.on = y.on && x.on ? 1 : 0;
+    const ts = [y.t, x.t].filter(t => t > 0); y.t = ts.length ? Math.min(...ts) : 0;
+    if (y.p.every(Boolean)) { y.done = Date.now(); y.on = 0; }
   }
   return a;
 }
 
-root.PT.DAILY = { N, EPOCH, PTS, GLYPH, CUPS, dayKey, keyValid, addDays, diffDays, cupNo, hash32, slots, generate, game, toHero, BUDGET, seedOf,
+root.PT.DAILY = { N, EPOCH, PTS, GLYPH, CUPS, dayKey, keyValid, addDays, diffDays, cupNo, hash32, slots, generate, game, toHero, BUDGET, seedOf, spotId, packE, packOk, packFor,
   empty, answer, nextSpot, result, streaks, month, cupOf, trophies, shareText, parseLink, sanitize, merge };
 })(typeof window !== 'undefined' ? window : globalThis);

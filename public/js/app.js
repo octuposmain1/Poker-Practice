@@ -420,8 +420,8 @@ function step() {
     // the engine answers from its worker (or, without one, on this thread after "Solving…" has painted); an answer
     // for a decision that is no longer on screen is ignored
     const hh = H, g = G, at = G.history.length;
-    H.timer = setTimeout(() => {
-      // a Daily Cup spot: a fixed seed and an iteration-only budget, so it grades the same every time (no deep grade)
+    const solve = () => {
+      // a Daily Cup spot without a pack: the same fixed seed and iteration-only budget the pack uses (no deep grade)
       const dly = play.kind === 'daily';
       SOLVER.evaluate(G, G.toAct, dly ? { seed: PT.DAILY.seedOf(play.key, play.i), budget: PT.DAILY.BUDGET, mode: 'dcfr' } : { mode: S.engine === 'fast' ? 'fast' : 'dcfr' }).then(E => {
         if (H !== hh || G !== g || G.history.length !== at || !heroTurn()) return;
@@ -432,7 +432,19 @@ function step() {
         if (H !== hh || G !== g || G.history.length !== at) return;
         H.E = null; H.evalErr = true; renderActions();
       });
-    }, SOLVER.mode === 'main' ? 30 : 0);
+    };
+    // a Daily Cup spot is graded from its day's pack when there is one (the same grade on every device)
+    if (play.kind === 'daily') {
+      const pk = play.key, sp = dailySpot(pk, play.i);
+      dailyPack(pk).then(p => {
+        if (H !== hh || G !== g || G.history.length !== at || !heroTurn()) return;
+        const E = PT.DAILY.packFor(p, pk, sp);
+        if (!E) return void (H.timer = setTimeout(solve, SOLVER.mode === 'main' ? 30 : 0));
+        E.where = 'pack'; H.E = E; H.deep = null; renderActions();
+      });
+      return;
+    }
+    H.timer = setTimeout(solve, SOLVER.mode === 'main' ? 30 : 0);
   }
 }
 /* Stop engine work for a decision that is no longer on screen (new hand, tab switch, replay). Deep grades of moves
@@ -654,7 +666,8 @@ function finishHand() {
     const rec = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), mode, fmt: G.cfg.format, n: G.n,
       sit: G.meta.sit || null, label, pos: hero.pos, cards: hero.hand ? hero.hand.map(cardTxt).join('') : '',
-      net: G.over ? +(G.results.net[G.hero] / BB).toFixed(2) : 0, // a Daily Cup spot stops after its decision loss: +decs.loss.toFixed(3), star: false, note: '',
+      net: G.over ? +(G.results.net[G.hero] / BB).toFixed(2) : 0, // 0: a Daily Cup spot stops after its decision
+      loss: +decs.loss.toFixed(3), star: false, note: '',
       hand: PT.handData(G), dec: ds.map(packDec)
     };
     if (G.prizes) rec.icm = 2; // ICM grades from the wager-aware, per-opponent bubble factor (older records: full-stack, max over opponents)
@@ -1238,7 +1251,12 @@ function ladBoss(run) {
   return r;
 }
 /* The Daily Cup ledger (daily.js): one entry per day, the first answer to each spot counts. Kept apart from Elo. */
-const DLY = { L: PT.DAILY.sanitize(load('pdt-daily', null)), cache: new Map() };
+const DLY = { L: PT.DAILY.sanitize(load('pdt-daily', null)), cache: new Map(), packs: new Map() };
+/* A day's grade pack (tools/build_daily.js), fetched once; null when there is none */
+function dailyPack(k) {
+  if (!DLY.packs.has(k)) DLY.packs.set(k, typeof fetch !== 'function' ? Promise.resolve(null) : fetch(`daily/${k}.json`).then(r => r.ok ? r.json() : null).catch(() => null));
+  return DLY.packs.get(k);
+}
 const dlySave = () => store('pdt-daily', DLY.L);
 const dailyToday = () => PT.DAILY.dayKey(new Date());
 /* A day can be played from the first cup to today, never ahead */
@@ -1254,6 +1272,7 @@ function startDaily(k, i) {
   if (!dailyOpen(k)) { G = null; H = null; play = null; return showView('daily'); }
   const e = DLY.L.days[k], nx = i != null && i >= 0 && i < PT.DAILY.N && !(e && e.p[i]) ? i : PT.DAILY.nextSpot(e);
   if (nx < 0) { G = null; H = null; play = null; DV.key = k; return showView('daily'); }
+  dailyPack(k); // fetch the grades while the spot deals
   park(); play = { kind: 'daily', key: k, i: nx, back: { view: 'daily', label: 'Back to the Daily Cup' } };
   nextHand();
 }
@@ -1263,7 +1282,8 @@ function dailyDone(d) {
   finishHand();
   const today = dailyToday(), e = PT.DAILY.answer(DLY.L, play.key, play.i, { v: d.v, loss: d.loss, ch: d.opts[d.idx].label, best: d.opts[d.best].label }, today, Date.now());
   dlySave();
-  if (e && e.done) { const r = PT.DAILY.result(e); setTimeout(() => toast(`Daily Cup #${PT.DAILY.cupNo(play ? play.key : today)} done: ${r.pts} of ${r.max}${r.crown ? '. Daily Crown!' : '.'}`), 300); }
+  const k = play.key;
+  if (e && e.done) { const r = PT.DAILY.result(e); setTimeout(() => toast(`Daily Cup #${PT.DAILY.cupNo(k)} done: ${r.pts} of ${r.max}${r.crown ? '. Daily Crown!' : '.'}`), 300); }
 }
 const PENDING = new Map();
 let pdelT = 0, pdelBusy = false, pdelAgain = false, pdelLast = 0;

@@ -1010,8 +1010,11 @@ async function shareDaily(k) {
   try { if (navigator.share) { await navigator.share({ text: txt }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
   try { await navigator.clipboard.writeText(txt); toast('Copied. Paste it anywhere.'); } catch (err) { prompt('Copy your result:', txt); }
 }
+/* Chips display for a spot's row: cash spots at $1/$2; tournament spots stay in bb (no level to convert at) */
+function dux(i, t) { const sp = dailySpot(DV.key && dailyOpen(DV.key) ? DV.key : dailyToday(), i); return sp && sp.fmt === 'cash' ? PT.ELO.units(t, { unit: S.unit === 'chips' ? 'chips' : 'bb', cash: true, usd: 2, bbc: null }) : t; }
 function renderDaily() {
   const el = $('#daily'), today = dailyToday(), k = DV.key && dailyOpen(DV.key) ? DV.key : today;
+  if (!dailyOpen(k)) { el.innerHTML = `<h1>Daily Cup</h1><p class="lede">The first Daily Cup opens on ${esc(dayName(PT.DAILY.EPOCH))}. Check your device's date if that has passed.</p>`; return; }
   const e = DLY.L.days[k], r = e ? PT.DAILY.result(e) : null, T = PT.DAILY.trophies(DLY.L, today), pr = k !== today;
   const no = PT.DAILY.cupNo(k), nx = PT.DAILY.nextSpot(e);
   let h = `<h1>Daily Cup</h1><p class="lede">Fifteen spots, the same for everyone today: six preflop, four flops, three turns and two rivers. Your first answer to each spot counts. Best line scores 3, an inaccuracy 2, a mistake 1. Finish with no mistakes or blunders for a Daily Crown.</p>`;
@@ -1020,7 +1023,7 @@ function renderDaily() {
   h += `<div class="acts">${!r || !r.done ? `<button class="btn pri" id="dPlay">${r && r.n ? 'Continue' : 'Play'} (spot ${nx + 1})</button>` : `<button class="btn pri" id="dShare">Share</button>`}${pr ? '<button class="btn ghost" id="dToday">Today\'s cup</button>' : ''}</div></div>`;
   h += dailyGrid(r || { grid: Array(PT.DAILY.N).fill(-1) });
   if (r && r.n) {
-    h += `<table class="stack dlist"><thead><tr><th>#</th><th>Spot</th><th>You</th><th>Best</th><th class="n">Lost</th></tr></thead><tbody>${e.p.map((x, i) => x ? `<tr><td>${i + 1}</td><td>${esc(dailySpot(k, i) ? dailySpot(k, i).label : '')}</td><td><span class="dv v${x[0]}">${VLABEL[Object.keys(VRANK)[x[0]]]}</span> ${esc(ux(x[2]))}</td><td>${esc(ux(x[3]))}</td><td class="n">${x[1].toFixed(2)}bb</td></tr>` : '').join('')}</tbody></table>`;
+    h += `<table class="stack dlist"><thead><tr><th>#</th><th>Spot</th><th>You</th><th>Best</th><th class="n">Lost</th></tr></thead><tbody>${e.p.map((x, i) => x ? `<tr><td>${i + 1}</td><td>${esc(dailySpot(k, i) ? dailySpot(k, i).label : '')}</td><td><span class="dv v${x[0]}">${VLABEL[Object.keys(VRANK)[x[0]]]}</span> ${esc(dux(i, x[2]))}</td><td>${esc(dux(i, x[3]))}</td><td class="n">${esc(dux(i, x[1].toFixed(2) + 'bb'))}</td></tr>` : '').join('')}</tbody></table>`;
   }
   h += '</section>';
   const m = T.now;
