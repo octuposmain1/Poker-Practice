@@ -183,13 +183,95 @@ function multiEquity(ro, opps) {
   return n ? sum / n : null;
 }
 
+/* The hero's preflop equity against several opponents at once. Each opponent j is in the pot with chance q (its
+   choices taken as independent), then holding a hand from its class weights w (its calling range, or its whole range
+   when it has no decision left) and adding c chips to the pot; e is its exact heads-up equity against w. Returns the
+   chance that nobody is in plus, over the pots that are contested, the hero's equity weighted by each pot's size:
+     P0 + (1 − P0) · Σ P(S) eq(S) pot(S) / Σ P(S) pot(S)   over the non-empty sets S of opponents in,
+   so that combine()'s share times its expected called pot is the expected pot the hero wins (a share of a three-way
+   pot is smaller and the pot bigger; averaging the two apart would overstate it). Nobody in and exactly one in are
+   exact; two or more in come from deals: a set S drawn given that two or more are in, a hand for each member only
+   (folders' cards stay in the deck), drawn by its weights among the cards not out, and five board cards, ties split.
+   This replaces the product of heads-up equities, which treated beating each opponent as independent although they
+   share one board (T5s against three limpers and three players behind read about 1%). The deals use their own seeded
+   generator (from the hero's cards), so a grade is reproducible, every option sees the same deals, and the game's
+   random stream is untouched. Returns null when no deal can be made (ranges too tight to share out). */
+const PRE_MC = 4000, CLS_COMBOS = [];
+for (let k = 0; k < PT.NC; k++) (CLS_COMBOS[PT.CCL[k]] || (CLS_COMBOS[PT.CCL[k]] = [])).push(k);
+function preMultiEquity(hero, opps, potNow, nDeals) {
+  const k = opps.length, h0 = hero[0], h1 = hero[1], pot0 = potNow > 0 ? potNow : 1; // no pot given: plain equity
+  const cOf = o => o.c || 0;
+  let P0 = 1; for (const o of opps) P0 *= 1 - o.q;
+  let num = 0, den = 0, P1 = 0; // Σ P(S) eq(S) pot(S) and Σ P(S) pot(S), over S non-empty
+  for (let j = 0; j < k; j++) {
+    if (!(opps[j].q > 0)) continue;
+    let p = opps[j].q; for (let i = 0; i < k; i++) if (i !== j) p *= 1 - opps[i].q;
+    P1 += p; num += p * opps[j].e * (pot0 + cOf(opps[j])); den += p * (pot0 + cOf(opps[j]));
+  }
+  const P2 = Math.max(0, 1 - P0 - P1);
+  const live = opps.filter(o => o.q > 0), m = live.length;
+  if (m >= 2 && P2 > 1e-7) {
+    // suffix table: tail[j][n], the chance that n or more of live[j..] are in (n = 0, 1, 2)
+    const tail = new Float64Array((m + 1) * 3); tail[m * 3] = 1;
+    for (let j = m - 1; j >= 0; j--) for (let n = 0; n < 3; n++) { const q = live[j].q; tail[j * 3 + n] = q * tail[(j + 1) * 3 + Math.max(0, n - 1)] + (1 - q) * tail[(j + 1) * 3 + n]; }
+    // class sampling tables, without the hero's cards (each class weighted by its combos left)
+    const tabs = live.map(o => {
+      const cum = new Float64Array(169); let t = 0;
+      for (let c = 0; c < 169; c++) {
+        let n = 0; if (o.w[c] > 0) for (const x of CLS_COMBOS[c]) { const a = PT.CA[x], b = PT.CB[x]; if (a !== h0 && a !== h1 && b !== h0 && b !== h1) n++; }
+        t += o.w[c] * n; cum[c] = t;
+      }
+      return { cum, t };
+    });
+    if (tabs.some(x => !(x.t > 0))) return null;
+    let st = (0x9E3779B1 ^ Math.imul(h0 * 52 + h1 + 1, 2654435761)) >>> 0;
+    const rnd = () => { st = (st + 0x6D2B79F5) >>> 0; let t = st; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const used = new Uint8Array(52), board = [0, 0, 0, 0, 0], inS = [];
+    // fewer deals when two or more callers are unlikely: their part of the result is scaled by P2 anyway
+    const N = nDeals || Math.max(400, Math.min(PRE_MC, Math.round(PRE_MC * Math.sqrt(P2) * 2)));
+    let sEP = 0, sP = 0, n = 0;
+    for (let d = 0; d < N; d++) {
+      // the set, given two or more in
+      inS.length = 0;
+      for (let j = 0, need = 2; j < m; j++) {
+        const q = live[j].q, pin = q * tail[(j + 1) * 3 + Math.max(0, need - 1)] / tail[j * 3 + need];
+        if (rnd() < pin) { inS.push(j); need = Math.max(0, need - 1); }
+      }
+      used.fill(0); used[h0] = used[h1] = 1;
+      let ok = true, pot = pot0;
+      const ha = [], hb = [];
+      for (const j of inS) {
+        const T = tabs[j]; let got = false;
+        for (let tries = 0; tries < 60 && !got; tries++) {
+          const r = rnd() * T.t; let lo = 0, hi = 168; while (lo < hi) { const mid = (lo + hi) >> 1; if (T.cum[mid] > r) hi = mid; else lo = mid + 1; }
+          const L = CLS_COMBOS[lo], x = L[(rnd() * L.length) | 0], a = PT.CA[x], b = PT.CB[x];
+          if (used[a] || used[b]) continue;
+          used[a] = used[b] = 1; ha.push(a); hb.push(b); got = true;
+        }
+        if (!got) { ok = false; break; }
+        pot += cOf(live[j]);
+      }
+      if (!ok) continue;
+      for (let c = 0; c < 5; c++) { let x; do { x = (rnd() * 52) | 0; } while (used[x]); used[x] = 1; board[c] = x; }
+      const hs = PT.eval2b(h0, h1, board);
+      let ties = 0, lost = false;
+      for (let i = 0; i < ha.length && !lost; i++) { const vs = PT.eval2b(ha[i], hb[i], board); if (vs > hs) lost = true; else if (vs === hs) ties++; }
+      sEP += lost ? 0 : pot / (ties + 1); sP += pot; n++;
+    }
+    if (!n) return null;
+    // the deals give E[eq·pot] and E[pot] given two or more in
+    num += P2 * sEP / n; den += P2 * sP / n;
+  }
+  return den > 0 ? P0 + (1 - P0) * num / den : P0;
+}
+
 /* ---------- Opponent response summaries ---------- */
 function villainsPre(c, h, asm, ctx) {
   const V = [], resp = respondersOf(c, h);
   for (const q of c.players) {
     if (q.i === h || q.folded) continue;
     const w = PT.rangeOf(c, q.i, asm);
-    if (!resp.includes(q.i)) { V.push({ q, resp: false, eqAll: PT.eqComboVsRange(ctx.cls, ctx.av, w), callAdd: 0 }); continue; }
+    if (!resp.includes(q.i)) { V.push({ q, resp: false, eqAll: PT.eqComboVsRange(ctx.cls, ctx.av, w), wAll: w, callAdd: 0 }); continue; }
     const pol = PT.policyFor(c, q.i, asm);
     let sf = 0, sc = 0, sr = 0, tot = 0;
     const cw = new Float32Array(169), rw = new Float32Array(169);
@@ -199,7 +281,7 @@ function villainsPre(c, h, asm, ctx) {
       cw[k] = w[k] * pol.p[k * 3 + 1]; rw[k] = w[k] * pol.p[k * 3 + 2];
     }
     tot = tot || 1;
-    V.push({ q, resp: true, pf: sf / tot, pc: sc / tot, pr: sr / tot, eqCall: PT.eqComboVsRange(ctx.cls, ctx.av, cw), eqRaise: PT.eqComboVsRange(ctx.cls, ctx.av, rw), rw, callAdd: Math.min(c.curBet - q.committed, q.stack), raiseTo: pol.raiseTo, order: resp.indexOf(q.i) });
+    V.push({ q, resp: true, pf: sf / tot, pc: sc / tot, pr: sr / tot, eqCall: PT.eqComboVsRange(ctx.cls, ctx.av, cw), eqRaise: PT.eqComboVsRange(ctx.cls, ctx.av, rw), rw, cw, callAdd: Math.min(c.curBet - q.committed, q.stack), raiseTo: pol.raiseTo, order: resp.indexOf(q.i) });
   }
   return V.sort((a, b) => (a.resp ? a.order : -1) - (b.resp ? b.order : -1));
 }
@@ -254,17 +336,20 @@ function combine(G, h, c, A, V, ctx, role) {
   let PnoR = 1; for (const v of V) if (v.resp) PnoR *= 1 - v.pr;
   const h0 = G.players[h].total, capOf = v => v.q.total + (v.resp ? v.callAdd : 0), others = potNow - (hp.total - excess);
   let P0 = 1, Eprod = 1, add = 0, nexp = 0, bfW = 0, bfS = 0;
-  const multi = ctx.ro && V.length >= 2 ? [] : null;
+  const multi = ctx.ro && V.length >= 2 ? [] : null, pre = G.street === 0 && ctx.hand && V.length >= 2 ? [] : null;
   for (const v of V) {
     const den = v.resp ? v.pc + v.pf : 1, qq = v.resp ? (den > 1e-9 ? v.pc / den : 0) : 1, e = v.resp ? v.eqCall : v.eqAll;
     P0 *= 1 - qq; Eprod *= qq * e + 1 - qq; add += qq * callAdd(v); nexp += qq;
     if (ctx.icm && qq > 0) { bfS += qq * ctx.bf(v.q.i, Math.max(0, Math.min(hp.total, capOf(v)) - h0), others + h0 + callAdd(v)); bfW += qq; }
     if (multi) multi.push({ vi: ctx.viOf[v.q.i], w: v.resp ? v.cw : v.wAll, q: qq });
+    if (pre) pre.push({ w: v.resp ? v.cw : v.wAll, e, q: qq, c: callAdd(v) });
   }
   /* Against two or more opponents after the flop: the equity against them together, per runout with ties split (B8),
      in place of the product of heads-up equities (which underestimates it, section 6 of docs/accuracy). Either way it
      includes the chance that nobody calls, P0, as a win. */
   if (multi && multi.every(o => o.vi != null && o.w)) { const e = multiEquity(ctx.ro, multi); if (e != null) Eprod = Math.max(P0, Math.min(1, e)); }
+  // preflop, the same against the ranges by sampling (preMultiEquity)
+  if (pre && pre.every(o => o.w) && pre.filter(o => o.q > 0).length >= 2) { const e = preMultiEquity(ctx.hand, pre, potNow); if (e != null) Eprod = Math.max(P0, Math.min(1, e)); }
   const BFc = bfW > 0 ? bfS / bfW : 1;
   /* ICM: the branches are valued in chips at the called pot's gain per chip (gain / w in bfAt), so the pot taken when
      everybody folds needs its own gain per chip against that one. Prize equity is concave in chips: a small pot is worth
@@ -353,17 +438,39 @@ function jamOverRaise(c, h, q, Y, potNow, A, rw, ctx) {
   if (heroAdd <= 0 || cost <= 0) return -Infinity;
   const pot2 = potNow + (Y - q.committed), potJ = pot2 + heroAdd + cost;
   const eff = callTo / BB, jw = PT.jamWidth(eff, 0, !!c.cfg.ante, true), wh = c.trk.base[h];
-  const tau = eff > 13 ? PT.jamAir(wh, jw, 1, true) : 2e-4, pw = new Float32Array(169);
-  for (let k = 0; k < 169; k++) pw[k] = wh[k] * (PT.softPct(k, jw) + tau);
+  const val = new Float32Array(169); for (let k = 0; k < 169; k++) val[k] = PT.softPct(k, jw);
+  const tau0 = eff > 13 ? PT.jamAir(wh, jw, 1, true) : 2e-4, pw = new Float32Array(169);
   const T = PT.typeFor(c, q.i, ctx.asm), bfV = c.prizes ? PT.bfAt(c, q.i, h, cost, pot2 + heroAdd) : 1;
   // only the classes that carry real weight in the re-raising range need an equity read
   let mx = 0; for (let k = 0; k < 169; k++) { const x = rw[k] * ctx.av[k]; if (x > mx) mx = x; }
   const only = new Uint8Array(169); for (let k = 0; k < 169; k++) if (rw[k] * ctx.av[k] >= mx * 1e-3) only[k] = 1;
-  const need = bfV * cost / (pot2 + heroAdd + bfV * cost), eqv = PT.eqVsRangeAll(pw, only);
-  const cw = new Float32Array(169); let sc = 0, st = 0;
-  for (let k = 0; k < 169; k++) { const x = rw[k] * ctx.av[k]; if (!x || !only[k]) continue; const kc = PT.sig((eqv[k] - need - T.jamAdj) / 0.018); cw[k] = rw[k] * kc; st += x; sc += x * kc; }
-  if (!st) return -Infinity;
-  const pc = sc / st, eq = pc > 1e-6 ? PT.eqComboVsRange(ctx.cls, ctx.av, cw) : 0;
+  const need = bfV * cost / (pot2 + heroAdd + bfV * cost), cw = new Float32Array(169);
+  const callShare = tau => {
+    for (let k = 0; k < 169; k++) pw[k] = wh[k] * (val[k] + tau);
+    const eqv = PT.eqVsRangeAll(pw, only); let sc = 0, st = 0;
+    for (let k = 0; k < 169; k++) { cw[k] = 0; const x = rw[k] * ctx.av[k]; if (!x || !only[k]) continue; const kc = PT.sig((eqv[k] - need - T.jamAdj) / 0.018); cw[k] = rw[k] * kc; st += x; sc += x * kc; }
+    return st ? sc / st : -1;
+  };
+  let pc = callShare(tau0);
+  if (pc < 0) return -Infinity;
+  /* Deep, the read carries at least the air it takes for the re-raiser to stop a pure bluff (PF.airEq equity when
+     called) from profiting, as for the hero's own jams (game.js enoughAir), up to PF.airOpenMax of the jam range:
+     with the fixed share a limp-reraiser folded so often that T5s jamming 100bb over it read as +14bb. Deep (over
+     25bb) and in chip EV only, like the open-jam rule. */
+  if (eff > 25 && !c.prizes) {
+    const eB = PT.PF.airEq, fStar = Math.max(0, (heroAdd - eB * potJ) / (pot2 + heroAdd - eB * potJ));
+    if (1 - pc < fStar - 1e-9 || !(fStar < 1)) { /* folds little enough already */ }
+    else {
+      const capT = PT.airTau(wh, val, PT.PF.airOpenMax);
+      if (capT > tau0 && 1 - callShare(capT) > fStar) pc = callShare(capT);
+      else if (capT > tau0) {
+        let lo = Math.log(tau0), hi = Math.log(capT);
+        for (let it = 0; it < 8; it++) { const m = (lo + hi) / 2; if (1 - callShare(Math.exp(m)) > fStar) lo = m; else hi = m; }
+        pc = callShare(Math.exp(hi));
+      } else pc = callShare(tau0);
+    }
+  }
+  const eq = pc > 1e-6 ? PT.eqComboVsRange(ctx.cls, ctx.av, cw) : 0;
   const bfJ = ctx.icm ? ctx.bf(q.i, A + heroAdd, potJ - A - heroAdd) : 1;
   const rkJ = ctx.rk ? ctx.rk(potJ) : 0; // called, the pot sees a flop
   return (1 - pc) * (pot2 - A) + pc * (eq * (potJ - A - heroAdd - rkJ) - bfJ * (1 - eq) * (A + heroAdd));
@@ -649,7 +756,7 @@ function lookahead(G, h, E) {
   const p = G.players[h], ctx = E.ctx, vis = ctx.vis, opts = E.opts;
   if (G.street === 0) {
     ctx.cls = PT.classOf(p.hand[0], p.hand[1]);
-    ctx.av = PT.availCounts(p.hand[0], p.hand[1]);
+    ctx.av = PT.availCounts(p.hand[0], p.hand[1]); ctx.hand = p.hand;
     ctx.R = (share, spr, nOpp, ip, role) => PT.rPre(ctx.cls, ip, share, spr, nOpp, role);
     ctx.ro = null;
   } else {
@@ -660,10 +767,11 @@ function lookahead(G, h, E) {
   const res = {};
   for (const a of E.asms) res[a] = opts.map(o => evOption(G, h, o, a, ctx));
   /* equity now against the balanced ranges and against the table's real ones (vs. Table): against several opponents
-     after the flop, per runout with ties split (multiEquity); preflop, the product of heads-up equities */
+     after the flop, per runout with ties split (multiEquity); preflop, by sampling (preMultiEquity) */
   const eqVs = key => {
     const rng = j => (key === 'act' && G.trk.act[j]) || G.trk.base[j];
     if (ctx.ro) { const e = multiEquity(ctx.ro, vis.map((j, vi) => ({ vi, w: rng(j), q: 1 }))); if (e != null) return e; }
+    if (G.street === 0 && vis.length >= 2) { const e = preMultiEquity(p.hand, vis.map(j => { const w = rng(j); return { w, e: PT.eqComboVsRange(ctx.cls, ctx.av, w), q: 1 }; })); if (e != null) return e; }
     let e = 1;
     for (const j of vis) {
       const w = (key === 'act' && G.trk.act[j]) || G.trk.base[j];
@@ -736,5 +844,5 @@ function errorType(a, b) {
   return 'Other';
 }
 
-Object.assign(PT, { HERO_SIZES, heroStrategy, evaluate, preflopTableRows, evalCustom, multiEquity, riverRows, streetRows, turnRows, handoffOf, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
+Object.assign(PT, { HERO_SIZES, heroStrategy, evaluate, preflopTableRows, evalCustom, multiEquity, preMultiEquity, riverRows, streetRows, turnRows, handoffOf, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
 })(typeof window !== 'undefined' ? window : globalThis);

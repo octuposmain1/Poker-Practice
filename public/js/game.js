@@ -415,6 +415,12 @@ function jamAir(w, jw, nOpp, facing, wOpen) { // jw: value width, or a per-class
   for (let c = 0; c < 169; c++) { const x = w[c] * PT.classSize(c); tot += x; val += x * (typeof jw === 'number' ? PT.softPct(c, jw) : jw[c]); }
   return tot > 0 ? Math.max(2e-4, val * a / ((1 - a) * tot)) : 2e-4;
 }
+/* The per-class weight that makes air share s of a jam range with value weights val */
+function airTau(w, val, s) {
+  let v = 0, tot = 0;
+  for (let c = 0; c < 169; c++) { const x = w[c] * PT.classSize(c); tot += x; v += x * val[c]; }
+  return tot > 0 ? Math.max(2e-4, v * s / ((1 - s) * tot)) : 2e-4;
+}
 /* The air a hero jam over a raise needs, at most tauMax: the least that still makes the players left call often enough
    that a pure bluff (PF.airEq equity when called) gains nothing. Their answers come from their own policies against
    each candidate read, so a deep jam (a lot risked to win the same pot) or a narrow opener needs less air than the
@@ -479,6 +485,12 @@ function trackOne(G, i, kind, w, asm, to, hint) {
         // a shove over a raise reads as more value-heavy; a 3-bet shove less so against a wide opener
         tau = jamAir(w, val, nOpp, G.nRaises > 0, G.nRaises === 1 && G.aggressor >= 0 ? G.players[G.aggressor].width : 0);
         if (G.nRaises > 0) tau = enoughAir(G, i, w, val, asm, to, tau);
+        /* A deep open- or iso-jam: the fixed air share shrinks with the players left, and against six of them a range
+           of mostly premiums made each fold nearly everything, so 0.991^6 = 95% fold-all let any bluff print (T5s
+           jamming 107bb over three limps graded best). As over a raise, the read carries the air it takes for the players
+           left to stop a pure bluff, here up to PF.airOpenMax of the jam range. Only deep (over 25bb, where the read
+           is no longer the push/fold widths) and in chip EV (ICM spots keep their calibrated reads). */
+        else if (v.eff > 25 && !G.prizes) tau = enoughAir(G, i, w, val, asm, to, airTau(w, val, PT.PF.airOpenMax));
       }
       for (let c = 0; c < 169; c++) w[c] *= val[c] + tau;
     } else if (pol.reg && col === 2) for (let c = 0; c < 169; c++) w[c] *= pol.reg[c] + 2e-4; // a push/fold policy: a raise that isn't a shove
@@ -684,6 +696,6 @@ function buildScript(id, o, n) {
 
 Object.assign(PT, {
   POS, PRIZES, sbIdx, bbIdx, btnIdx, postOrder, potOf, rakeOf, rakeFor, offerHandoff, applyHandoff, handoffKey, HANDOFF_MIX, effPot, createHand, legal, act, dealHoles, settle, payout, rangeOf, typeFor,
-  preView, postView, policyFor, bfAt, icmGainRate, botDecide, jamWidth, jamAir, scriptedAction, SIT, SIT_WEIGHT, sitOptions, buildScript, effStack, sampleFromRange, trackFn: track, trackOne, nextStreet
+  preView, postView, policyFor, bfAt, icmGainRate, botDecide, jamWidth, jamAir, scriptedAction, SIT, SIT_WEIGHT, sitOptions, buildScript, effStack, sampleFromRange, trackFn: track, trackOne, airTau, nextStreet
 });
 })(typeof window !== 'undefined' ? window : globalThis);

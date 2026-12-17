@@ -650,7 +650,9 @@ function spotFacts(h) {
     n: G.n, ante: !!G.cfg.ante, pos: p.pos, cards: p.hand ? p.hand.map(cardTxt).join(' ') : '?', board: G.board.map(cardTxt).join(' '),
     street: STREET[G.street], eff: PT.effStack(G, h).toFixed(1), stack: fb(p.stack + p.committed), pot: fb(PT.potOf(G)),
     log: H.log.filter(l => l.st != null || (l.pos && !l.res)).map(l => l.st != null ? `[${STREET[l.st]}${l.board.length ? ' ' + l.board.map(cardTxt).join(' ') : ''}]` : `${l.who} (${l.pos}) ${l.txt}`).join('; '),
-    opp, sit: G.meta && G.meta.sitLabel
+    opp, sit: G.meta && G.meta.sitLabel,
+    // players who still act after a call from the hero (the price of a call is not final while they can raise)
+    behind: G.players.filter(q => q.i !== h && !q.folded && !q.allIn && (!q.acted || q.committed < G.curBet)).length
   };
 }
 function slimD(d) {
@@ -1158,9 +1160,10 @@ function notes(d) {
   if (d.toCall > 0) {
     out.push(`Calling costs ${d.toCall.toFixed(1)}bb to win a ${d.potBB.toFixed(1)}bb pot, so you need ${pc(d.need)} equity${d.BF > 1.01 ? ` (ICM bubble factor ${d.BF.toFixed(2)} raises the bar)` : ''}.`);
     if (d.potRaw > d.potBB + 0.05) out.push(`The other ${(d.potRaw - d.potBB).toFixed(1)}bb in the middle is more than you can match: it goes back to them or to a side pot you can't win.`);
+    if (d.facts && d.facts.behind > 0) out.push(`That price isn't final: ${d.facts.behind === 1 ? 'one player still acts' : d.facts.behind + ' players still act'} after you and can raise, which the grade counts in.`);
     out.push(`Against ${vsWhat} you have about ${pc(eq)}.`);
   } else out.push(`Your equity against ${vsWhat} is about ${pc(eq)}.`);
-  if (d.facts && d.facts.opp && d.facts.opp.length > 1) out.push('With several opponents, that equity is estimated as the product of your heads-up equities against each of them.');
+  if (d.facts && d.facts.opp && d.facts.opp.length > 1) out.push('With several opponents, that is your share of the pot against all of them at once, on one shared board.');
   if (aggr(best) && best.pf > 0.02) out.push(`${best.label} wins the pot at once ${pc(best.pf)} of the time${best.share > 0 && best.pf < 0.98 ? ` and has ${pc(best.share)} equity when called` : ''}.`);
   else if (!aggr(best) && best.kind !== 'fold' && !beg) out.push(`${best.label} keeps their weaker hands in and avoids a raise.`);
   if (d.idx !== d.best && aggr(ch) && !beg) out.push(`Your ${ch.label.toLowerCase()} folds them out ${pc(ch.pf)} of the time${ch.share > 0 && ch.pf < 0.98 ? `, with ${pc(ch.share)} equity when called` : ''}.`);

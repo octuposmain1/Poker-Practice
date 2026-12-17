@@ -11,6 +11,11 @@
      4 multiway equity (B8, evaluate.js multiEquity): the tie-count recursion against a brute force over every
        combination of the opponents' outcomes (beaten, tied, ahead, or not in the pot), on made-up runouts with three and
        four opponents; and heads-up it is the plain equity, ties counted half
+     5 deep preflop jams and multiway preflop equity: the reported spot (9-max cash, three calling stations limp, CO
+       jams T5s for 107bb with a reg, a nit and a maniac behind) grades the jam below folding in both views, with the
+       players left folding no more than a pure bluff needs; AA still jams for profit, 72o folds; preMultiEquity against
+       an independent brute-force sampler, exact heads-up, finite on ranges too tight to share out, reproducible, and
+       leaving the game's random stream alone
    The re-root threshold has its own measurement, tests/t_reroot.js. Exit code 1 if anything fails. */
 'use strict';
 const path = require('path'), fs = require('fs'), vm = require('vm');
@@ -181,6 +186,79 @@ console.log('\n== 4 multiway equity: multiEquity against a brute force ==');
     }
   }
   ok(worst < 1e-12, `multiEquity against the brute force on ${cases} made-up spots (1, 3 and 4 opponents, some of whom may fold; ${hu} heads-up against the plain equity): worst |Δ| ${worst.toExponential(1)}`);
+}
+
+/* ---------- 5. deep preflop jams and multiway preflop equity ---------- */
+console.log('== 5 deep preflop jams and multiway preflop equity ==');
+{
+  // the reported spot: seats UTG..BB, UTG/UTG+1/LJ calling stations limp, MP and HJ fold, the hero acts in the CO
+  const TYPES = ['station', 'station', 'station', 'station', 'nit', 'hero', 'reg', 'nit', 'maniac'], ST = [160.6, 100, 107.4, 100, 114.3, 107, 112.7, 100, 139.9];
+  const spot = cards => {
+    const G = PT.createHand({ format: 'cash', heroCards: PT.parseCards(cards), rake: null }, TYPES.map((t, i) => ({ name: 'P' + i, type: t, stack: Math.round(ST[i] * 100) })));
+    PT.dealHoles(G);
+    ['call', 'call', 'fold', 'call', 'fold'].forEach((k, i) => PT.act(G, i, k, 0));
+    return G;
+  };
+  const rows = cards => {
+    const G = spot(cards), E = PT.evaluate(G, 5, { mode: 'fast' }), at = k => E.opts.findIndex(o => o.kind === k && (k !== 'raise' || o.to === PT.legal(G, 5).maxTo));
+    return { G, E, fold: at('fold'), call: at('call'), jam: at('raise') };
+  };
+  PT.seed(4242);
+  const T = rows('Td5d'), b = T.E.res.base, a = T.E.res.act;
+  ok(T.G.toAct === 5 && T.E.opts[T.jam].to === 10700, `the spot deals as reported: CO to act, all-in ${T.E.opts[T.jam].to / 100}bb`);
+  ok(b[T.jam].ev < b[T.fold].ev - 1, `T5s: the jam loses against folding, balanced view (${b[T.jam].ev.toFixed(2)}bb, was +0.92)`);
+  ok(a && a[T.jam].ev < a[T.fold].ev - 1, `T5s: the jam loses against folding, vs. Table (${a ? a[T.jam].ev.toFixed(2) : '-'}bb, was +1.52)`);
+  // a pure bluff (PF.airEq equity) jamming 107bb into 4.5bb breaks even when everyone folds f* of the time
+  const risk = 10700, pot0 = 450, potF = pot0 + 2 * risk, eB = PT.PF.airEq, fStar = (risk - eB * potF) / (pot0 + risk - eB * potF);
+  ok(b[T.jam].pAllFold <= fStar + 0.01, `the players left fold to the jam ${(100 * b[T.jam].pAllFold).toFixed(1)}% of the time, at most f* = ${(100 * fStar).toFixed(1)}% (was 95.1%)`);
+  const best = b.reduce((m, r, i) => r.ev > b[m].ev ? i : m, 0);
+  ok(T.E.opts[best].kind !== 'raise' || T.E.opts[best].to !== 10700, `T5s: the best option is no longer the jam (${T.E.opts[best].label})`);
+  ok(T.E.eqNow > 0.09 && T.E.eqNow < 0.2, `T5s: equity against the six players left ${(100 * T.E.eqNow).toFixed(1)}% (was 0.6%: the product of heads-up equities)`);
+  ok(b[T.call].share > 0.12, `T5s: the limp's equity when the pot is contested ${(100 * b[T.call].share).toFixed(1)}% (was 2.3%)`);
+  const AA = rows('AhAs'), J = rows('7h2c');
+  ok(AA.E.res.base[AA.jam].ev > 3, `AA still jams for profit (${AA.E.res.base[AA.jam].ev.toFixed(2)}bb)`);
+  ok(J.E.res.base[J.jam].ev < 0 && J.E.res.base[J.call].ev < 0, `72o: neither the jam (${J.E.res.base[J.jam].ev.toFixed(2)}bb) nor the limp (${J.E.res.base[J.call].ev.toFixed(2)}bb) beats folding (the jam was +0.39)`);
+
+  // preMultiEquity against an independent sampler: every opponent in (q = 1), plain equity, fresh shuffles
+  const G = T.G, hero = G.players[5].hand, cls = PT.classOf(hero[0], hero[1]), av = PT.availCounts(hero[0], hero[1]);
+  const vis = G.players.filter(q => q.i !== 5 && !q.folded).map(q => q.i);
+  const opps = vis.map(j => ({ w: G.trk.base[j], e: PT.eqComboVsRange(cls, av, G.trk.base[j]), q: 1 }));
+  const got = PT.preMultiEquity(hero, opps);
+  let st = 12345; const rnd = () => { st = (Math.imul(st, 1103515245) + 12345) >>> 0; return st / 4294967296; };
+  const combos = [];
+  for (const o of opps) { const l = []; for (let k = 0; k < PT.NC; k++) { const w = o.w[PT.CCL[k]]; if (w > 0) l.push([k, w]); } let t = 0; const cum = l.map(x => (t += x[1])); combos.push({ l, cum, t }); }
+  let sum = 0, n = 0;
+  const N = 40000, used = new Uint8Array(52);
+  while (n < N) {
+    used.fill(0); used[hero[0]] = used[hero[1]] = 1;
+    const hs = []; let okD = true;
+    for (const c of combos) {
+      const r = rnd() * c.t; let lo = 0, hi = c.cum.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (c.cum[m] > r) hi = m; else lo = m + 1; }
+      const k = c.l[lo][0], x = PT.CA[k], y = PT.CB[k];
+      if (used[x] || used[y]) { okD = false; break; } // rejection: start the whole deal over (unbiased)
+      used[x] = used[y] = 1; hs.push([x, y]);
+    }
+    if (!okD) continue;
+    const bd = []; while (bd.length < 5) { const c = (rnd() * 52) | 0; if (!used[c]) { used[c] = 1; bd.push(c); } }
+    const me = PT.eval2b(hero[0], hero[1], bd); let ties = 0, lost = false;
+    for (const [x, y] of hs) { const v = PT.eval2b(x, y, bd); if (v > me) { lost = true; break; } if (v === me) ties++; }
+    sum += lost ? 0 : 1 / (ties + 1); n++;
+  }
+  const ref = sum / n;
+  ok(Math.abs(got - ref) < 0.015, `preMultiEquity, T5s against the six players left: ${(100 * got).toFixed(2)}% against an independent sampler's ${(100 * ref).toFixed(2)}% (${N} deals)`);
+  // heads-up, and with at most one opponent able to be in, it is exact
+  const one = PT.preMultiEquity(hero, [opps[0]]), mix = PT.preMultiEquity(hero, [Object.assign({}, opps[0], { q: 0.3 }), Object.assign({}, opps[1], { q: 0 })]);
+  ok(Math.abs(one - opps[0].e) < 1e-12 && Math.abs(mix - (0.7 + 0.3 * opps[0].e)) < 1e-12, `one opponent: the exact heads-up equity (${(100 * one).toFixed(2)}%), and 0.7 + 0.3·e when only one may call`);
+  // pot weighting: two callers who each add c chips; with q = 1 for both the pot is the same in every deal, so the result is the plain equity
+  const pw = PT.preMultiEquity(hero, opps.slice(0, 2).map(o => Object.assign({}, o, { c: 500 })), 450), pl = PT.preMultiEquity(hero, opps.slice(0, 2));
+  ok(Math.abs(pw - pl) < 1e-12, `a fixed pot weighs nothing: ${(100 * pw).toFixed(3)}% both ways`);
+  // ranges too tight to share out (six opponents on aces with the hero holding one): no hang, null or a number in [0, 1]
+  const aces = new Float32Array(169); aces[0] = 1;
+  const t0 = Date.now(), tight = PT.preMultiEquity(hero, Array.from({ length: 6 }, () => ({ w: aces, e: 0.2, q: 0.5, c: 100 })), 450);
+  ok((tight === null || (tight >= 0 && tight <= 1)) && Date.now() - t0 < 2000, `six opponents on aces only: ${tight === null ? 'null' : tight.toFixed(3)} in ${Date.now() - t0} ms`);
+  // reproducible, and the game's random stream is untouched
+  PT.seed(99); const r0 = PT.rngState(), e1 = PT.preMultiEquity(hero, opps), r1 = PT.rngState(), e2 = PT.preMultiEquity(hero, opps);
+  ok(e1 === e2 && r0 === r1, 'the same deals every time, and PT.rnd() is not drawn from');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
