@@ -5,7 +5,7 @@
 'use strict';
 const path = require('path'), fs = require('fs'), vm = require('vm');
 const D = path.join(__dirname, '..', 'public');
-['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs', 'elo', 'pools', 'ladder', 'daily'].forEach(f => require(path.join(D, 'js', f + '.js')));
+['core', 'eqdata', 'strategy', 'game', 'river_cfr', 'street_cfr', 'cfvn_leaf', 'pushfold_cfr', 'preflop_data', 'evaluate', 'table_br', 'session', 'runs', 'elo', 'pools', 'ladder', 'daily', 'solver'].forEach(f => require(path.join(D, 'js', f + '.js')));
 const PT = globalThis.PT; PT.initStrategy();
 const DY = PT.DAILY, J = x => JSON.stringify(x);
 let pass = 0, fail = 0; const failed = [];
@@ -78,6 +78,12 @@ let day;
   ok(DY.packFor(p, K, other) === null && DY.packFor(null, K, day.spots[0]) === null && DY.packFor(p, DY.addDays(K, 1), day.spots[0]) === null, '3b a pack is never used for another spot or day');
   const bad = JSON.parse(JSON.stringify(p)); bad.spots[2].E.res.base.pop();
   ok(!DY.packOk(bad, K), '3b a damaged pack is refused');
+  let allOk = true, nP = 0;
+  for (const f of fs.readdirSync(path.join(D, 'daily')).filter(f => f.endsWith('.json'))) {
+    const k = f.slice(0, 10), q = JSON.parse(fs.readFileSync(path.join(D, 'daily', f), 'utf8')), dd = DY.generate(k); nP++;
+    if (!DY.packOk(q, k) || q.iters !== DY.BUDGET.maxIter || !dd.spots.every(sp => q.spots[sp.i].id === DY.spotId(sp))) { allOk = false; console.log('  bad pack', f); }
+  }
+  ok(allOk, `3b every shipped pack is whole and solved for its day's spots (${nP} packs)`);
   const dir = fs.readdirSync(path.join(D, 'daily')).filter(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
   ok(dir[0] === DY.EPOCH + '.json' && dir.length >= 60, `3b packs from the first cup on (${dir.length} days, to ${dir[dir.length - 1]})`);
 }
@@ -100,6 +106,7 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(L3.days[K].on === 0, '4 a day started after its date is practice');
   const L4 = DY.empty(); DY.answer(L4, K, 0, dec('best'), K, now);
   for (let i = 1; i < 15; i++) DY.answer(L4, K, i, dec('best'), DY.addDays(K, 1), now);
+  ok(!DY.result(L4.days[K]).crown && DY.result(L4.days[K]).clean, '4 a clean day that does not count is no crown');
   ok(L4.days[K].done && L4.days[K].on === 0 && DY.trophies(L4, DY.addDays(K, 1)).days === 0, '4 a day started on time but finished the next day never counts');
 }
 
@@ -112,6 +119,8 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(DY.streaks(L, '2026-12-23').cur === 2 && DY.streaks(L, '2026-12-24').cur === 0, '5 a streak lives until a full day is missed');
   const m = DY.month(L, '2026-12');
   ok(m.days === 5 && m.pts === 4 * 45 + 15 && m.crowns === 4 && m.cup === null && m.next[0] === 'bronze', '5 a month sums its counted days');
+  const L9 = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(L9, '2026-12-20', i, dec('best'), '2026-12-20', 1e12);
+  ok(DY.streaks(L9, '2026-12-19').cur === 0 && DY.streaks(L9, '2026-12-19').best === 0, '5 a counted day ahead of today (another time zone) is ignored');
   ok(DY.cupOf(250) === 'bronze' && DY.cupOf(500) === 'silver' && DY.cupOf(800) === 'gold' && DY.cupOf(249) === null, '5 Monthly Cup thresholds');
   const T = DY.trophies(L, '2026-12-22');
   ok(T.crowns === 4 && T.days === 5 && T.best.pts === 45 && T.now.ym === '2026-12' && T.months.length === 1, '5 the Trophy Case');
@@ -134,6 +143,9 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(J(back) === J(L), '7 sanitize keeps a real ledger as it is');
   ok(J(DY.sanitize({ v: 2 })) === J(DY.empty()) && J(DY.sanitize(null)) === J(DY.empty()), '7 a wrong version or junk gives an empty ledger');
   const bad = JSON.parse(J(L)); bad.days['2026-12-18'].p[1] = [7, 1, 'x', 'y']; bad.days['2026-99-01'] = bad.days[K]; bad.days[K].p.length = 14;
+  const z = JSON.parse(J(L)); z.days[K].done = 0; z.days[K].t = 0;
+  const zs = DY.sanitize(z).days[K];
+  ok(zs.done > 0 && zs.t === 0 && DY.nextSpot(zs) === -1 && DY.result(zs).done, '7 a full day without a finish time is finished, never stuck');
   const sb = DY.sanitize(bad);
   ok(!sb.days[K] && !sb.days['2026-99-01'] && sb.days['2026-12-18'].p[1] === null, '7 sanitize drops bad days and bad answers');
   const A = DY.empty(); DY.answer(A, '2026-12-18', 1, dec('best'), '2026-12-18', 1e12);
@@ -161,6 +173,8 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(/pdt-daily/.test(app) && /daily: DLY\.L \}\)/.test(views) && /PT\.DAILY\.merge\(DLY\.L, dlyIn\)/.test(views), '8 ledger stored and in backups');
   ok(!/PT\.evaluate\(/.test(app + views), '8 page scripts never call PT.evaluate directly');
   ok(/\n\s+loss: \+decs\.loss\.toFixed\(3\), star: false, note: '',/.test(app), '8 saved hands keep loss, star and note');
+  ok(/replay: !!\(e && e\.p\[nx\]\)/.test(app) && /if \(play\.replay\) return;/.test(app), '8 an answered spot opens again as practice and its first answer stands');
+  ok(/net: G\.over && play\.kind !== 'daily'/.test(app), '8 a Daily Cup hand stores no chip result');
   ok(/dailyPack\(pk\)\.then/.test(app) && /PT\.DAILY\.packFor\(p, pk, sp\)/.test(app), '8 a daily spot is graded from its pack when there is one');
   // backups: BK (extracted as t_sanity does) keeps a Daily Cup hand
   const grab = (src, re) => (src.match(re) || [''])[0], end = 'return { hand, run };\n})();', i0 = views.indexOf('const BK = (() => {'), i1 = views.indexOf(end);
@@ -170,5 +184,22 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   ok(b && b.mode === 'daily' && b.loss === 0.5 && b.dec.length === 1 && b.hand, '8 a Daily Cup hand survives a backup round trip');
 }
 
+/* ---------- 9. The page's fallback path: SOLVER.evaluate on the main thread (no pack) ---------- */
+(async () => {
+  const SV = PT.SOLVER_make ? PT.SOLVER_make({ forceMain: true, PT }) : globalThis.SOLVER_make({ forceMain: true, PT });
+  const p = JSON.parse(fs.readFileSync(path.join(D, 'daily', K + '.json'), 'utf8'));
+  let same = true;
+  for (const i of [0, 5, 7, 11, 14]) {
+    const sp = day.spots[i], G = DY.game(sp), Ep = DY.packFor(p, K, sp);
+    PT.seed(12345); PT.rnd();
+    const E = await SV.evaluate(G, G.hero, { seed: DY.seedOf(K, i), budget: DY.BUDGET, mode: 'dcfr' });
+    for (const o of E.opts) { const a = PT.grade(G, G.hero, E, o), b = PT.grade(G, G.hero, Ep, o); if (a.idx !== b.idx || a.bestI !== b.bestI || Math.abs(a.loss - b.loss) > 1e-4) same = false; }
+  }
+  ok(same, '9 SOLVER.evaluate with the seed and budget grades like the pack, whatever the random state before');
+  ok(/st = dly && SOLVER\.mode === 'main' \? PT\.rngState\(\) : null/.test(app) && (app.match(/if \(st\) PT\.seed\(st\);/g) || []).length === 2, "9 the main-thread fallback puts play's random stream back");
+  finish();
+})();
+function finish() {
 console.log(`\n${pass} passed, ${fail} failed (${((Date.now() - T0) / 1000).toFixed(1)}s)`);
 if (fail) { console.log('Failed:\n  ' + failed.join('\n  ')); process.exit(1); }
+}

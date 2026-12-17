@@ -422,11 +422,13 @@ function step() {
     const hh = H, g = G, at = G.history.length;
     const solve = () => {
       // a Daily Cup spot without a pack: the same fixed seed and iteration-only budget the pack uses (no deep grade)
-      const dly = play.kind === 'daily';
+      const dly = play.kind === 'daily', st = dly && SOLVER.mode === 'main' ? PT.rngState() : null; // the seeded solve on this thread must not move play's random stream
       SOLVER.evaluate(G, G.toAct, dly ? { seed: PT.DAILY.seedOf(play.key, play.i), budget: PT.DAILY.BUDGET, mode: 'dcfr' } : { mode: S.engine === 'fast' ? 'fast' : 'dcfr' }).then(E => {
+        if (st) PT.seed(st);
         if (H !== hh || G !== g || G.history.length !== at || !heroTurn()) return;
         H.E = E; H.deep = dly ? null : startDeep(E, []); renderActions();
       }, err => {
+        if (st) PT.seed(st);
         if (err && err.name === 'StaleError') return;
         console.error(err);
         if (H !== hh || G !== g || G.history.length !== at) return;
@@ -666,7 +668,7 @@ function finishHand() {
     const rec = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), mode, fmt: G.cfg.format, n: G.n,
       sit: G.meta.sit || null, label, pos: hero.pos, cards: hero.hand ? hero.hand.map(cardTxt).join('') : '',
-      net: G.over ? +(G.results.net[G.hero] / BB).toFixed(2) : 0, // 0: a Daily Cup spot stops after its decision
+      net: G.over && play.kind !== 'daily' ? +(G.results.net[G.hero] / BB).toFixed(2) : 0, // 0: a Daily Cup spot stops after its decision
       loss: +decs.loss.toFixed(3), star: false, note: '',
       hand: PT.handData(G), dec: ds.map(packDec)
     };
@@ -1270,20 +1272,22 @@ function dailySpot(k, i) { const d = dailyDay(k); return d && d.spots[i] || null
 function startDaily(k, i) {
   if (H) clearTimeout(H.timer);
   if (!dailyOpen(k)) { G = null; H = null; play = null; return showView('daily'); }
-  const e = DLY.L.days[k], nx = i != null && i >= 0 && i < PT.DAILY.N && !(e && e.p[i]) ? i : PT.DAILY.nextSpot(e);
+  // a spot asked for by number (link, Replay) opens even when answered: then it is practice and its result stands
+  const e = DLY.L.days[k], ask = i != null && i >= 0 && i < PT.DAILY.N, nx = ask ? i : PT.DAILY.nextSpot(e);
   if (nx < 0) { G = null; H = null; play = null; DV.key = k; return showView('daily'); }
   dailyPack(k); // fetch the grades while the spot deals
-  park(); play = { kind: 'daily', key: k, i: nx, back: { view: 'daily', label: 'Back to the Daily Cup' } };
+  park(); play = { kind: 'daily', key: k, i: nx, replay: !!(e && e.p[nx]), back: { view: 'daily', label: 'Back to the Daily Cup' } };
   nextHand();
 }
 /* After the answer: save the hand (history, Blunder Queue) and the day's ledger */
 function dailyDone(d) {
   H.dailyDone = true;
   finishHand();
-  const today = dailyToday(), e = PT.DAILY.answer(DLY.L, play.key, play.i, { v: d.v, loss: d.loss, ch: d.opts[d.idx].label, best: d.opts[d.best].label }, today, Date.now());
+  if (play.replay) return; // an answered spot played again: practice, the first answer stands
+  const today = dailyToday(), k = play.key, was = !!(DLY.L.days[k] && DLY.L.days[k].done);
+  const e = PT.DAILY.answer(DLY.L, k, play.i, { v: d.v, loss: d.loss, ch: d.opts[d.idx].label, best: d.opts[d.best].label }, today, Date.now());
   dlySave();
-  const k = play.key;
-  if (e && e.done) { const r = PT.DAILY.result(e); setTimeout(() => toast(`Daily Cup #${PT.DAILY.cupNo(k)} done: ${r.pts} of ${r.max}${r.crown ? '. Daily Crown!' : '.'}`), 300); }
+  if (e && e.done && !was) { const r = PT.DAILY.result(e); setTimeout(() => toast(`Daily Cup #${PT.DAILY.cupNo(k)} done: ${r.pts} of ${r.max}${r.crown ? '. Daily Crown!' : '.'}`), 300); }
 }
 const PENDING = new Map();
 let pdelT = 0, pdelBusy = false, pdelAgain = false, pdelLast = 0;

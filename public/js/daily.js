@@ -148,12 +148,12 @@ const nextSpot = e => e ? e.p.findIndex(x => !x) : 0;
 function result(e) {
   if (!e) return null;
   const ps = e.p.filter(Boolean), pts = ps.reduce((s, x) => s + PTS[x[0]], 0), loss = ps.reduce((s, x) => s + x[1], 0);
-  return { n: ps.length, pts, max: N * 3, loss, done: !!e.done, crown: !!e.done && ps.every(x => x[0] <= 1), on: !!e.on, grid: e.p.map(x => x ? x[0] : -1) };
+  return { n: ps.length, pts, max: N * 3, loss, done: !!e.done, clean: !!e.done && ps.every(x => x[0] <= 1), crown: !!e.done && !!e.on && ps.every(x => x[0] <= 1), on: !!e.on, grid: e.p.map(x => x ? x[0] : -1) };
 }
 /* Trophies count days finished and started on their own day */
 const counts = e => !!(e && e.done && e.on);
 function streaks(L, today) {
-  const ks = Object.keys(L.days).filter(k => counts(L.days[k])).sort();
+  const ks = Object.keys(L.days).filter(k => k <= today && counts(L.days[k])).sort(); // a day ahead of today (another time zone) never counts yet
   let best = 0, run = 0, prev = null;
   for (const k of ks) { run = prev && diffDays(k, prev) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = k; }
   // the current streak is alive if the last counted day is today or yesterday
@@ -199,7 +199,8 @@ function sanitize(x) {
     if (!keyValid(k) || !e || typeof e !== 'object' || !Array.isArray(e.p) || e.p.length !== N) continue;
     const p = e.p.map(a => Array.isArray(a) && [0, 1, 2, 3].includes(a[0]) && fin(a[1]) && a[1] >= 0 && a[1] < 1e4 ? [a[0], a[1], String(a[2] || '').slice(0, 60), String(a[3] || '').slice(0, 60)] : null);
     const all = p.every(Boolean);
-    L.days[k] = { t: fin(e.t) ? e.t : 0, on: e.on === 1 ? 1 : 0, done: all && fin(e.done) && e.done > 0 ? e.done : all ? (fin(e.t) ? e.t : 1) : 0, p };
+    const t = fin(e.t) && e.t > 0 ? e.t : 0;
+    L.days[k] = { t, on: e.on === 1 ? 1 : 0, done: all ? (fin(e.done) && e.done > 0 ? e.done : t || 1) : 0, p };
   }
   return L;
 }
