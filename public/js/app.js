@@ -422,6 +422,7 @@ function step() {
     // for a decision that is no longer on screen is ignored
     const hh = H, g = G, at = G.history.length;
     const solve = () => {
+      if (H !== hh || G !== g || !play) return;
       // a Daily Cup spot without a pack: the same fixed seed and iteration-only budget the pack uses (no deep grade)
       const dly = play.kind === 'daily', st = dly && SOLVER.mode === 'main' ? PT.rngState() : null; // the seeded solve on this thread must not move play's random stream
       SOLVER.evaluate(G, G.toAct, dly ? { seed: PT.DAILY.seedOf(play.key, play.i), budget: PT.DAILY.BUDGET, mode: 'dcfr' } : { mode: S.engine === 'fast' ? 'fast' : 'dcfr' }).then(E => {
@@ -848,7 +849,7 @@ function renderActions() {
     el.innerHTML = `<span class="status">${p ? esc(p.name) + ' is thinking…' : 'Dealing…'}</span>`;
     return;
   }
-  if (play.kind === 'daily' && H.evalErr && !H.E) { el.innerHTML = '<span class="status">Could not grade this spot.</span> <button class="btn" id="aRetry">Try again</button>'; $('#aRetry').onclick = () => { H.evalErr = false; step(); }; return; }
+  if (play.kind === 'daily' && H.evalErr && !H.E) { el.innerHTML = '<span class="status">Could not grade this spot.</span> <button class="btn" id="aRetry">Try again</button>'; $('#aRetry').onclick = () => { H.evalErr = false; renderActions(); step(); }; return; }
   if ((!H.E && !H.evalErr) || H.solving) { el.innerHTML = '<span class="status" role="status">Your turn. <span class="solving">Solving…</span></span>'; return; }
   const L = PT.legal(G, G.hero);
   const opts = H.E ? H.E.opts.filter(o => !o.custom) : [{ kind: L.toCall ? 'fold' : 'check', label: L.toCall ? 'Fold' : 'Check' }, ...(L.toCall ? [{ kind: 'call', label: 'Call ' + fb(L.callAmt) }] : [])];

@@ -83,6 +83,7 @@ let day;
   ok(DY.packFor(p, K, other) === null && DY.packFor(null, K, day.spots[0]) === null && DY.packFor(p, DY.addDays(K, 1), day.spots[0]) === null, '3b a pack is never used for another spot or day');
   const bad = JSON.parse(JSON.stringify(p)); bad.spots[2].E.res.base.pop();
   ok(!DY.packOk(bad, K), '3b a damaged pack is refused');
+  ok(DY.packFor(p, K, Object.assign({}, day.spots[0], { i: 99 })) === null, '3b a spot outside the pack gets no grade (no crash)');
   let allOk = true, nP = 0, mixOk = true, actFree = true;
   for (const f of fs.readdirSync(path.join(D, 'daily')).filter(f => f.endsWith('.json'))) {
     const k = f.slice(0, 10), q = JSON.parse(fs.readFileSync(path.join(D, 'daily', f), 'utf8')), dd = DY.generate(k); nP++;
@@ -180,6 +181,9 @@ const dec = (v, loss = 0) => ({ v, loss, ch: 'Fold', best: 'Call 2bb' });
   const B = DY.empty(); for (let i = 0; i < 15; i++) DY.answer(B, K, i, dec('blunder', 5), K, 2e12);
   DY.merge(B, L);
   ok(B.days[K].p[0][0] === 0, '7 merge: of two finished days the earlier finish stays');
+  const U = JSON.parse(J(L)); U.days[K].done = 0; U.days[K].t = 0; U.days[K].p[0] = [3, 9, 'x', 'y'];
+  const R = JSON.parse(J(L)); DY.merge(R, U);
+  ok(R.days[K].p[0][0] === 0 && R.days[K].done > 1, '7 merge: an undated finished day never replaces a real finish');
   const half = (from, to, on, t) => { const x = DY.empty(); for (let i = from; i < to; i++) DY.answer(x, K, i, dec('best'), on ? K : DY.addDays(K, 1), t); return x; };
   const M1 = half(0, 7, true, 0); M1.days[K].t = 0; const M2 = half(7, 15, true, 0); M2.days[K].t = 0;
   DY.merge(M1, M2);

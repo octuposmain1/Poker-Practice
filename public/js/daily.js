@@ -100,7 +100,7 @@ function generate(k) {
       // a situation that can't be dealt falls back to a dependable one of the same street (new deals, chip stage),
       // and as a last resort to a cash open: a day never has a hole
       const sp = makeSpot(k, s) || makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], stage: 'chip' }), 'f', 40) ||
-        makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], fmt: 'cash', stage: 'chip' }), 'c', 40) || makeSpot(k, Object.assign({}, s, { sit: 'rfi', fmt: 'cash', stage: 'chip' }), 'z', 400);
+        (s.g === 'short' ? null : makeSpot(k, Object.assign({}, s, { sit: FALLBACK[s.g], fmt: 'cash', stage: 'chip' }), 'c', 40)) || makeSpot(k, Object.assign({}, s, { sit: 'rfi', fmt: 'cash', stage: 'chip' }), 'z', 400);
       if (!sp) throw new Error('daily: no spot for ' + k + ' #' + s.i);
       spots.push(sp);
     }
@@ -133,7 +133,7 @@ function packOk(p, k) {
 function packFor(p, k, sp) {
   if (!packOk(p, k) || !sp) return null;
   const x = p.spots[sp.i];
-  return x.id === spotId(sp) ? JSON.parse(JSON.stringify(x.E)) : null;
+  return x && x.id === spotId(sp) ? JSON.parse(JSON.stringify(x.E)) : null;
 }
 
 /* ---------- Ledger ---------- */
@@ -215,7 +215,7 @@ function merge(a, b) {
   for (const k of Object.keys(b.days)) {
     const x = b.days[k], y = a.days[k];
     if (!y) { a.days[k] = x; continue; }
-    if (y.done && x.done) { if (x.done < y.done) a.days[k] = x; continue; }
+    if (y.done && x.done) { if (x.done > 1 && (y.done <= 1 || x.done < y.done)) a.days[k] = x; continue; } // an undated finish (1) never beats a real one
     if (x.done) { a.days[k] = x; continue; }
     if (y.done) continue;
     // both unfinished: keep each spot's first answer. Counts only if both copies do; one finished by merging never counts.

@@ -1108,7 +1108,7 @@ PT.initStrategy();
 function openDailyLink() {
   const l = PT.DAILY.parseLink(location.hash);
   if (!l) return false;
-  history.replaceState(null, '', location.pathname + location.search);
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* sandboxed page: the hash stays */ }
   DV.key = dailyOpen(l.key) ? l.key : null;
   setTab('daily', { fresh: true, keepDay: true });
   if (l.s != null && DV.key) startDaily(DV.key, l.s);
