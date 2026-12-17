@@ -387,6 +387,44 @@ function soleOpponent(G, h) {
   const vis = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
   return vis.length === 1 ? vis[0] : -1;
 }
+/* The hero's whole-range strategy at the decision from a solver decision D, for the Ranges tab: per action (named
+   like the hero's options), each starting-hand class's mix weighted by how often the hero gets here with each of its
+   combos, and every reached combo's own mix. null when the solve can't give it. Plain typed arrays, so it crosses
+   from the worker. */
+function heroStrategy(D, opts, at) {
+  try {
+    const sp = D.spec, sn = D.snap; // the exact turn solve is freed before the grade: it hands over a snapshot of the decision
+    const s = sn ? { strategyAt: id => id === sn.node ? sn.St : null, reachAt: id => id === sn.node ? sn.R : null } : D.sol;
+    if (!s || !s.strategyAt || !s.reachAt || !sp.combos || D.node == null || D.node < 0) return null;
+    const St = s.strategyAt(D.node), R = s.reachAt(D.node)[sp.hp], ca = sp.combos.a, cb = sp.combos.b;
+    if (!St || !R || !ca || !cb) return null;
+    const N = R.length, k = D.v.acts.length;
+    if (St.length !== k * N || ca.length < N || cb.length < N) return null;
+    // only a per-combo strategy (each combo's mix sums to 1) with finite reach: bucketed solves give neither
+    let Rmx = 0; for (let i = 0; i < N; i++) { if (!Number.isFinite(R[i]) || R[i] < 0) return null; if (R[i] > Rmx) Rmx = R[i]; }
+    if (!(Rmx > 0)) return null;
+    const live = i => R[i] / Rmx > 1e-3; // hands under 0.1% of the most reached one are left off the grid (the same cutoff for checking and building)
+    for (let i = 0; i < N; i++) { if (!live(i)) continue; let t = 0; for (let a = 0; a < k; a++) { const x = St[a * N + i]; if (!(x >= -1e-6 && x <= 1 + 1e-6)) return null; t += x; } if (Math.abs(t - 1) > 1e-3) return null; }
+    const sz = a => Number.isFinite(a.to) && a.to > 0 ? ' ' + (a.to / BB).toFixed(1) + 'bb' : '';
+    const labels = D.v.acts.map((a, j) => { const i = at.indexOf(j); return i >= 0 ? opts[i].label : a.kind === 'fold' ? 'Fold' : a.kind === 'check' ? 'Check' : a.kind === 'call' ? 'Call' : a.kind === 'allin' ? 'All-in' : a.kind === 'raise' ? 'Raise to' + sz(a) : 'Bet' + sz(a); });
+    const kinds = D.v.acts.map(a => a.kind);
+    const g = new Float64Array(169 * k), m = new Float64Array(169), nc = new Float64Array(169), ids = [], cs = [];
+    for (let i = 0; i < N; i++) {
+      const c = PT.classOf(ca[i], cb[i]); nc[c]++; // combos of the class the board leaves
+      if (!live(i)) continue;
+      const r = R[i] / Rmx; m[c] += r; ids.push(PT.CIDX[ca[i] * 52 + cb[i]]);
+      for (let a = 0; a < k; a++) { const x = Math.min(1, Math.max(0, St[a * N + i])); g[a * 169 + c] += r * x; cs.push(x); } // clamp solver round-off
+    }
+    let mx = 0; for (let c = 0; c < 169; c++) { if (m[c] > 0) for (let a = 0; a < k; a++) g[a * 169 + c] /= m[c]; if (m[c] > mx) mx = m[c]; }
+    if (!ids.length) return null;
+    /* m: each class's share of the range (weights the overall mix); b: how often one of its hands gets here (reach per
+       combo, so pairs and suited hands aren't dimmed for having fewer combos), 1 = the most reached */
+    const b = new Float64Array(169); let bx = 0;
+    for (let c = 0; c < 169; c++) { b[c] = nc[c] > 0 ? m[c] / nc[c] : 0; if (b[c] > bx) bx = b[c]; }
+    for (let c = 0; c < 169; c++) { m[c] = mx > 0 && Number.isFinite(mx) ? m[c] / mx : 0; b[c] = bx > 0 && Number.isFinite(bx) ? b[c] / bx : 0; }
+    return { labels, kinds, k, g: Float32Array.from(g), m: Float32Array.from(m), b: Float32Array.from(b), ids: Int16Array.from(ids), cs: Float32Array.from(cs) };
+  } catch (e) { if (typeof console !== 'undefined') console.warn('heroStrategy:', e && e.message); return null; } // the grade still shows without the grid
+}
 /* Rows for the hero's options from a solver decision D (riverDecision or streetDecision), or null when an option has
    no action on the solver's tree. EVs are big blinds from this point with folding worth 0; the act rows best-respond
    to the opponent's style locked into its equilibrium strategy. */
@@ -410,7 +448,7 @@ function rowsFromDecision(G, h, opts, D, asmsLook, v, b, extra) {
   const info = Object.assign({ iters: D.sol.iters, bestAt: D.sol.bestAt, stop: D.sol.stop, N: D.sol.N, nodes: D.sol.nodes, rerooted: D.rerooted, lineShare: D.share == null ? null : D.share, ms: D.sol.ms + (D.lockSol ? D.lockSol.ms : 0),
     engine: D.sol.engine || 'js',
     lock: D.lockSol ? { type: G.players[v].type, iters: D.lockSol.iters, expl: D.lockSol.exploitPct } : null,
-    prizeTotal: D.spec.icm ? D.spec.icm.total : null }, extra || {});
+    prizeTotal: D.spec.icm ? D.spec.icm.total : null, hero: extra && extra.buckets ? null : heroStrategy(D, opts, at) }, extra || {}); // the street solver's combos are bucketed: no per-hand strategy
   return { res, asms: Object.keys(res), expl: D.sol.exploitPct, eq: D.v.eq, eqAct: D.lv ? D.lv.eq : null, info, budget: b };
 }
 /* The vs. Table rows of a heads-up turn or river from the exact best response to the opponent as the game plays it
@@ -698,5 +736,5 @@ function errorType(a, b) {
   return 'Other';
 }
 
-Object.assign(PT, { HERO_SIZES, evaluate, preflopTableRows, evalCustom, multiEquity, riverRows, streetRows, turnRows, handoffOf, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
+Object.assign(PT, { HERO_SIZES, heroStrategy, evaluate, preflopTableRows, evalCustom, multiEquity, riverRows, streetRows, turnRows, handoffOf, RIVER_BUDGET, DEEP_BUDGET, SOLVED_METHODS: SOLVED, grade, heroOptions, coverTo, raiseLabel, fmtBB, decisionContext: context, errorType, hypoAct });
 })(typeof window !== 'undefined' ? window : globalThis);
