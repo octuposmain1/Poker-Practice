@@ -1453,15 +1453,20 @@ async function metaSync(k) {
 }
 /* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
 function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e)), 4000); }
-/* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes. fresh (just signed
-   in): afterwards, queue what this device has that the account lacks or holds an older copy of. */
-async function cloudSync(fresh) {
-  if (!CLD.signedIn) return;
-  if (CLM.busy) { if (fresh) CLM.fresh = true; return; }
+/* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes. Right after a
+   sign-in (CLD.needsUp, kept until done so a failed first pass is retried): afterwards, queue what this device has that
+   the account lacks or holds an older copy of. Every step checks that the account is still the one it started with.
+   Returns the error that stopped it, if any. */
+async function cloudSync() {
+  if (!CLD.signedIn) return null;
+  if (CLM.busy) { CLM.again = true; return null; }
   CLM.busy = true; CLM.last = Date.now();
+  const uid = CLD.user.id, same = () => CLD.signedIn && CLD.user.id === uid;
+  let err = null;
   try {
-    const r = await CLD.pull(), remote = new Map();
-    if (r && (r.docs.length || r.dels.length)) {
+    const up = CLD.needsUp(), r = await CLD.pull(), remote = new Map();
+    if (!r || !same()) return null;
+    if (r.docs.length || r.dels.length) {
       const gone = new Set(r.dels.filter(id => !LIVE[id]));
       const hById = new Map(HIST.list.map(x => [x.id, x])), rById = new Map(RUNS.list.map(x => [x.id, x])), chg = [];
       for (const raw of r.docs) {
@@ -1469,8 +1474,11 @@ async function cloudSync(fresh) {
         if (!x) continue;
         remote.set(x.id, x);
         if (PDEL.has(x.id)) continue;
-        if (x.dec) { const l = hById.get(x.id); if (!l) { hById.set(x.id, x); chg.push(x); } else if (stampOf(x) > stampOf(l)) { Object.assign(l, x); chg.push(l); } }
-        else { const l = rById.get(x.id); if (!l) { rById.set(x.id, x); chg.push(x); } else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
+        if (x.dec) {
+          const l = hById.get(x.id);
+          if (!l) { hById.set(x.id, x); chg.push(x); }
+          else if (stampOf(x) > stampOf(l)) { for (const k of Object.keys(l)) if (!(k in x)) delete l[k]; Object.assign(l, x); chg.push(l); } // a cleared note or star clears here too
+        } else { const l = rById.get(x.id); if (!l) { rById.set(x.id, x); chg.push(x); } else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
       }
       HIST.list = [...hById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
       if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
@@ -1479,18 +1487,25 @@ async function cloudSync(fresh) {
       for (const x of chg) if (!gone.has(x.id)) PDS.put(x); // new and changed ones reach IndexedDB too
       if (gone.size) { PDS.del('hands', [...gone]); PDS.del('runs', [...gone]); }
     }
-    if (fresh || CLM.fresh) {
-      CLM.fresh = false;
-      const up = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || stampOf(x) > stampOf(y) || (x.typ === 'run' && (x.hands || 0) > (y.hands || 0)); });
-      CLD.queueAll(up.map(x => x.id));
+    if (up) {
+      const mine = HIST.list.concat(RUNS.list).filter(x => { const y = remote.get(x.id); return !y || stampOf(x) > stampOf(y) || (x.typ === 'run' && (x.hands || 0) > (y.hands || 0)); });
+      CLD.queueAll(mine.map(x => x.id));
+      CLD.upDone(uid);
     }
-    for (const k of Object.keys(LEDGER)) await metaSync(k);
-    CLD.flush();
-  } catch (e) { console.warn('Account sync:', e); }
-  finally { CLM.busy = false; if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct(); }
+    for (const k of Object.keys(LEDGER)) { if (!same()) return null; await metaSync(k); }
+    if (same()) await CLD.flush();
+    const st = CLD.status();
+    if (st.error && st.pending) err = { code: st.error };
+  } catch (e) { console.warn('Account sync:', e); err = e; }
+  finally {
+    CLM.busy = false;
+    if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct();
+    if (CLM.again) { CLM.again = false; setTimeout(cloudSync, 0); } // asked for while this one ran (or another account)
+  }
+  return err;
 }
 /* Signed in on this device: pull first, then everything kept here that the account lacks goes up */
-CLD.S.onauth = u => { ACC.info = null; if (!u) return; if (!HIST.ready) { CLM.fresh = true; return; } cloudSync(true); };
+CLD.S.onauth = u => { ACC.info = null; if (u && HIST.ready) cloudSync(); };
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });

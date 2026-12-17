@@ -162,13 +162,13 @@ async function googleStart(req, env, user) {
   if (!googleOn(env)) fail(404, 'google_off');
   const s = site(req, env), b = await body(req), verifier = rand(48);
   const ret = typeof b.ret === 'string' && RET_RE.test(b.ret) && !b.ret.includes('..') && !b.ret.startsWith('//') ? b.ret : '/';
-  if (!user && !(typeof b.nh === 'string' && NONCE_RE.test(b.nh))) fail(400, 'nonce');
+  if (!(typeof b.nh === 'string' && NONCE_RE.test(b.nh))) fail(400, 'nonce'); // linking too: bound to the tab that asked
   const chal = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = rand(16), now = Date.now();
   await env.DB.batch([
     env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now),
     env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp, nonce, ret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(state, verifier, user ? 'glink' : 'google', user ? user.user : null, s.rp, s.origin, now + CHALLENGE_MS, user ? null : b.nh, ret),
+      .bind(state, verifier, user ? 'glink' : 'google', user ? user.user : null, s.rp, s.origin, now + CHALLENGE_MS, b.nh, ret),
   ]);
   const q = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: cbUrl(req), response_type: 'code', scope: 'openid profile',
     state, code_challenge: chal, code_challenge_method: 'S256', prompt: 'select_account' });
@@ -198,8 +198,10 @@ async function googleCallback(req, env) {
   let uid;
   if (c.kind === 'glink') {
     if (known && known.user !== c.user) return back(c, 'acct-err=google_taken');
-    if (!known) await env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(b.sub, c.user, Date.now()).run();
-    return back(c, 'acct-linked=google');
+    // nothing is linked here: the page finishes it with its token and its nonce (POST /api/auth/google/link)
+    const lid = rand(16);
+    await env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, name, rp, origin, exp, nonce) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(lid, '-', 'linkgrant', c.user, b.sub, c.rp, c.origin, Date.now() + 60000, c.nonce).run();
+    return back(c, 'acct-link=' + lid);
   }
   if (known) uid = known.user;
   else {
@@ -213,6 +215,16 @@ async function googleCallback(req, env) {
   const gid = rand(16);
   await env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp, nonce) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(gid, '-', 'grant', uid, c.rp, c.origin, Date.now() + 60000, c.nonce).run();
   return back(c, 'acct=' + gid);
+}
+async function googleLink(req, env, u) {
+  const s = site(req, env), b = await body(req);
+  if (typeof b.nonce !== 'string' || b.nonce.length > 100) fail(400, 'nonce');
+  const c = await takeChallenge(env, b.cid, 'linkgrant', s);
+  if (c.user !== u.user || !c.nonce || c.nonce !== await sha(b.nonce)) fail(400, 'nonce');
+  const known = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(c.name).first();
+  if (known && known.user !== u.user) fail(409, 'google_taken');
+  if (!known) await env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(c.name, u.user, Date.now()).run();
+  return { ok: true };
 }
 async function grant(req, env) {
   const s = site(req, env), b = await body(req);
@@ -235,7 +247,8 @@ async function pull(req, env, u) {
 async function push(req, env, u) {
   const b = await body(req), ops = b.ops;
   if (!Array.isArray(ops) || !ops.length || ops.length > LIMITS.batch) fail(400, 'ops');
-  const seen = new Set(), rows = [];
+  const seen = new Set();
+  let rows = [];
   for (const o of ops) {
     if (!o || typeof o.id !== 'string' || !ID_RE.test(o.id) || seen.has(o.id)) fail(400, 'ops');
     seen.add(o.id);
@@ -246,7 +259,14 @@ async function push(req, env, u) {
     if (s.length > LIMITS.doc) fail(413, 'doc_too_large');
     rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s });
   }
-  const adds = rows.filter(r => !r.del), dels = rows.filter(r => r.del);
+  const adds = rows.filter(r => !r.del);
+  let dels = rows.filter(r => r.del);
+  if (dels.length) { // a delete of something never synced leaves no tombstone
+    const have = new Set((await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND id IN (${dels.map(() => '?').join(',')})`).bind(u.user, ...dels.map(r => r.id)).all()).results.map(r => r.id));
+    dels = dels.filter(r => have.has(r.id));
+    rows = adds.concat(dels);
+    if (!rows.length) return { ok: true, n: 0 };
+  }
   if (adds.length) {
     const live = async list => list.length ? (await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0 AND id IN (${list.map(() => '?').join(',')})`).bind(u.user, ...list.map(r => r.id)).first()).n : 0;
     const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first()).n;
@@ -312,6 +332,7 @@ async function route(req, env) {
   if (m === 'POST' && p === '/api/auth/passkey/options') return registerOptions(req, env, u);
   if (m === 'POST' && p === '/api/auth/passkey/verify') return registerVerify(req, env, u);
   if (m === 'POST' && p === '/api/auth/google/start') return googleStart(req, env, u);
+  if (m === 'POST' && p === '/api/auth/google/link') return googleLink(req, env, u);
   if (m === 'POST' && p === '/api/auth/logout') return logout(req, env, u);
   if (m === 'GET' && p === '/api/me') return me(req, env, u);
   if (m === 'DELETE' && p === '/api/me') return erase(req, env, u);

@@ -71,11 +71,11 @@ import { createHash, randomBytes } from 'node:crypto';
 const nonceNew = () => { const n = randomBytes(32).toString('base64url'); return { n, nh: createHash('sha256').update(n).digest('base64url') }; };
 async function google(code, auth, ret) {
   const nn = nonceNew();
-  const st = await call('POST', '/api/auth/google/start', auth ? { ret } : { nh: nn.nh, ret }, auth || {});
+  const st = await call('POST', '/api/auth/google/start', { nh: nn.nh, ret }, auth || {});
   const u = new URL(st.j.url), state = u.searchParams.get('state');
   const cb = await fetch(BASE + `/api/auth/google/callback?state=${state}&code=${code}`, { redirect: 'manual' });
   const loc = cb.headers.get('location') || '';
-  return { u, loc, s: cb.status, nonce: nn.n, gid: loc.split('#acct=')[1] };
+  return { u, loc, s: cb.status, nonce: nn.n, gid: loc.split('#acct=')[1], lid: loc.split('#acct-link=')[1] };
 }
 const grantOf = (g, nonce) => call('POST', '/api/auth/grant', { cid: g.gid, nonce: nonce === undefined ? g.nonce : nonce });
 {
@@ -102,7 +102,19 @@ const grantOf = (g, nonce) => call('POST', '/api/auth/grant', { cid: g.gid, nonc
   ok((cl.headers.get('location') || '').endsWith('#acct-err=cancelled'), '1g cancelling on Google returns #acct-err=cancelled');
   // linking: Google "bob" onto Gina's account, then "alice" (already Gina's own) and "bob" again
   const T = { Authorization: 'Bearer ' + gr.j.token };
-  ok((await google('bob', T)).loc.endsWith('#acct-linked=google'), '1g link Google to the signed-in account');
+  const link = (g, tok, nonce) => call('POST', '/api/auth/google/link', { cid: g.lid, nonce: nonce === undefined ? g.nonce : nonce }, tok);
+  ok((await call('POST', '/api/auth/google/start', {}, T)).j.error === 'nonce', '1g a link start without a nonce hash is refused');
+  const gl = await google('bob', T);
+  ok(gl.lid && gl.loc.includes('#acct-link='), '1g the callback only hands out a link grant to finish with the token');
+  // link CSRF: someone else's link grant (their token, their nonce) redeemed by this account, or with the wrong nonce
+  const eve = await grantOf(await google('eve-own'));
+  const evil = await google('bob', { Authorization: 'Bearer ' + eve.j.token });
+  ok((await link(evil, T, evil.nonce)).j.error === 'nonce', '1g a link grant made for another account cannot be redeemed here');
+  ok((await link(gl, T, nonceNew().n)).j.error === 'nonce', '1g a link grant without its nonce is refused');
+  const gl2 = await google('bob', T);
+  ok((await link(gl2, {})).s === 401, '1g finishing a link needs the token');
+  const gl3 = await google('bob', T);
+  ok((await link(gl3, T)).j.ok === true, '1g link Google to the signed-in account (token + nonce)');
   const gb = await google('bob'), gbr = await grantOf(gb);
   ok(gbr.j.user.id === gr.j.user.id, '1g the linked Google signs in to that account');
   const other = await google('carol'), oc = await grantOf(other);
@@ -139,6 +151,9 @@ async function rawToken(user) {
   ok((await call('POST', '/api/docs', { ops: Array.from({ length: 51 }, (_, i) => ({ id: 'z' + i, del: 1 })) }, A)).s === 400, '2 more than 50 ops refused');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'a b', del: 1 }] }, A)).s === 400, '2 a bad id refused');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'd', del: 1 }, { id: 'd', del: 1 }] }, A)).s === 400, '2 duplicate ids in one batch refused');
+  const before = (await call('GET', '/api/docs?after=0', undefined, A)).j.next;
+  await call('POST', '/api/docs', { ops: [{ id: 'never1', del: 1 }, { id: 'never2', del: 1 }] }, A);
+  ok((await call('GET', '/api/docs?after=0', undefined, A)).j.next === before, '2 deleting what was never synced leaves no tombstone');
   // ledgers
   ok((await call('PUT', '/api/meta/elo', { v: { a: 1 }, ver: 0 }, A)).j.ver === 1, '2 first ledger write gets version 1');
   const c = await call('PUT', '/api/meta/elo', { v: { a: 2 }, ver: 0 }, A);
@@ -259,6 +274,23 @@ if (only !== 'http') {
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Tester'), '3 still signed in after a reload');
     await openAcct(A.p);
     ok(/Signed in as/.test(await A.p.textContent('#acctBody')), '3 Settings shows the account');
+    // a cleared note on A clears on B too
+    await A.p.evaluate(() => { const h = HIST.list.find(x => x.id === 'pre2'); delete h.note; h.ed = Date.now(); persistHand(h); });
+    await A.p.waitForFunction(() => CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 15000 });
+    await B.p.evaluate(() => cloudSync()); await B.p.waitForTimeout(800);
+    ok(await B.p.evaluate(() => { const h = HIST.list.find(x => x.id === 'pre2'); return h && !h.note; }), '3 a note cleared on one device is cleared on the other');
+    // a second passkey from Settings (an authenticator that does not hold this account's first one, as on a new device)
+    for (const c of (await A.cdp.send('WebAuthn.getCredentials', { authenticatorId: A.authenticatorId })).credentials) await A.cdp.send('WebAuthn.removeCredential', { authenticatorId: A.authenticatorId, credentialId: c.credentialId });
+    await A.p.click('#aAdd');
+    for (let i = 0; i < 20 && await A.p.evaluate(async () => (await CLD.me()).passkeys) !== 2; i++) await sleep(500);
+    ok(await A.p.evaluate(async () => (await CLD.me()).passkeys) === 2, '3 Add a passkey: the account has two');
+    // link Google from the page (token + this tab's nonce), then that Google signs in to this account
+    const lurl = new URL(await A.p.evaluate(() => CLD.googleUrl(true)));
+    const lcb = await fetch(BASE + `/api/auth/google/callback?state=${lurl.searchParams.get('state')}&code=tester-g`, { redirect: 'manual' });
+    await A.p.goto(lcb.headers.get('location').replace('/#', '/?l=1#'));
+    for (let i = 0; i < 20 && !await A.p.evaluate(async () => CLD.signedIn && (await CLD.me()).google); i++) await sleep(500);
+    ok(await A.p.evaluate(async () => CLD.signedIn && CLD.user.name === 'Tester' && (await CLD.me()).google && !/acct/.test(location.hash)), '3 Link Google: linked to the signed-in account, hash cleared');
+    await openAcct(A.p);
     await A.p.click('#aOut');
     await A.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
     ok(await A.p.evaluate(() => HIST.list.some(x => x.id === 'off1') && !localStorage.getItem('pdt-acct')), '3 sign out keeps the device history and drops the token');
@@ -285,6 +317,8 @@ if (only !== 'http') {
     await Cd.p.click('#aDel'); await Cd.p.waitForFunction(() => !CLD.signedIn, null, { timeout: 10000 });
     await openAcct(B.p); await B.p.evaluate(() => CLD.me().catch(e => e.status));
     ok(await B.p.evaluate(() => !CLD.signedIn), '3 the second deletes it: other devices are signed out');
+    await openAcct(B.p); await B.p.click('#aIn'); await B.p.waitForTimeout(2500);
+    ok(await B.p.evaluate(() => !CLD.signedIn), '3 the deleted account\'s passkey no longer signs in');
     ok(!errs.length, '3 no page errors' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
     await browser.close();
   }

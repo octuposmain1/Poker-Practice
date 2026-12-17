@@ -5,7 +5,8 @@
    - the Elo, ladder and Daily Cup ledgers: one versioned copy each on the server, merged with each module's own merge()
      on read and on a version conflict, so progress from two devices adds up and nothing is lost.
    Off until an API address is set: <meta name="pt-api" content="https://…"> or localStorage "pdt-api".
-   Stored in localStorage: "pdt-acct" { token, user, after, ver: { elo, ladder, daily } } and "pdt-outbox" { id: 'set'|'del' }. */
+   Stored in localStorage: "pdt-acct" { token, user, after (last pulled seq), up (history not yet offered) } and
+   "pdt-outbox" { id: 'set'|'del' }. */
 (function (root) {
 'use strict';
 const PT = root.PT;
@@ -52,38 +53,45 @@ function make(env) {
   const saveOB = () => write('pdt-outbox', OB);
   const changed = () => { if (S.onchange) try { S.onchange(status()); } catch (e) { /* the page's problem */ } };
 
-  async function api(method, path, body) {
+  /* auth false: no token on the request (sign-in steps). A 401 ends the session only if it answers the token still
+     in use, and takes its queue with it, so nothing queued for one account can reach the next. */
+  async function api(method, path, body, auth = true) {
     if (!base) throw new ApiError(0, 'off');
-    const h = { 'Content-Type': 'application/json' };
-    if (A) h.Authorization = 'Bearer ' + A.token;
+    const h = { 'Content-Type': 'application/json' }, sent = auth && A ? A.token : null;
+    if (sent) h.Authorization = 'Bearer ' + sent;
     let r;
     try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit' }); }
     catch (e) { throw new ApiError(0, 'network'); }
     let j = null; try { j = await r.json(); } catch (e) { /* empty */ }
-    if (r.status === 401 && A && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) { A = null; saveA(); if (S.onauth) S.onauth(null); changed(); }
+    if (r.status === 401 && sent && A && A.token === sent) drop();
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
     return j;
   }
+  function drop() { A = null; OB = {}; S.full = false; S.lastErr = null; T.clear(S.timer); saveA(); saveOB(); if (S.onauth) S.onauth(null); changed(); }
 
   function status() {
     return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr };
   }
+  /* A new session. Its queue starts empty unless it is the same account; up: this device's own history still has to
+     be offered to the account (cleared by upDone once that pass has pulled and queued) */
   function start(tok, user, prev = A) {
-    if (prev && prev.user && prev.user.id !== user.id) { OB = {}; saveOB(); } // another account: the old one's queue is not its
-    A = { token: tok, user, after: 0, ver: {} }; S.full = false; S.lastErr = null;
+    if (!prev || !prev.user || prev.user.id !== user.id) { OB = {}; saveOB(); }
+    A = { token: tok, user, after: 0, up: true }; S.full = false; S.lastErr = null;
     saveA(); if (S.onauth) S.onauth(user); changed();
     return user;
   }
+  const needsUp = () => !!(A && A.up);
+  function upDone(uid) { if (A && A.user.id === uid && A.up) { A.up = false; saveA(); } }
   async function signUp(name) {
-    const o = await api('POST', '/api/auth/register/options', { name });
+    const o = await api('POST', '/api/auth/register/options', { name }, false);
     const c = await env.credentials.create({ publicKey: createOpts(o.options) });
-    const r = await api('POST', '/api/auth/register/verify', { cid: o.cid, response: credJSON(c) });
+    const r = await api('POST', '/api/auth/register/verify', { cid: o.cid, response: credJSON(c) }, false);
     return start(r.token, r.user);
   }
   async function signIn() {
-    const o = await api('POST', '/api/auth/login/options', {});
+    const o = await api('POST', '/api/auth/login/options', {}, false);
     const c = await env.credentials.get({ publicKey: getOpts(o.options), mediation: 'optional' });
-    const r = await api('POST', '/api/auth/login/verify', { cid: o.cid, response: credJSON(c) });
+    const r = await api('POST', '/api/auth/login/verify', { cid: o.cid, response: credJSON(c) }, false);
     return start(r.token, r.user);
   }
   async function addPasskey() {
@@ -94,36 +102,35 @@ function make(env) {
   /* Signing out keeps this device's history and drops what was still waiting to go up */
   async function signOut() {
     try { if (A) await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
-    A = null; OB = {}; S.full = false; saveA(); saveOB(); T.clear(S.timer); if (S.onauth) S.onauth(null); changed();
+    if (A) drop();
   }
-  /* Google: the API sends back a Google URL; the page goes there and comes back with #acct=<grant> (or #acct-err=,
-     #acct-linked=). link: add Google to the signed-in account instead of signing in. */
-  async function config() { try { return await api('GET', '/api/config'); } catch (e) { return null; } }
-  /* A sign-in is bound to this tab: a nonce kept in sessionStorage, its hash sent to start; the grant is paid out only
-     against the nonce itself (so a grant link opened anywhere else signs nobody in) */
+  /* Google: the API sends back a Google URL; the page goes there and comes back with #acct=<grant> (sign-in),
+     #acct-link=<grant> (link to the signed-in account) or #acct-err=<code>. Both are bound to this tab: a nonce kept
+     in sessionStorage, its hash sent to start; a grant is paid out only against the nonce itself, so a link made in
+     someone else's browser does nothing here. */
+  async function config() { try { return await api('GET', '/api/config', undefined, false); } catch (e) { return null; } }
   async function googleUrl(link) {
     if (link && !A) throw new ApiError(401, 'auth');
     const ret = env.loc && /^\/[A-Za-z0-9_./-]{0,200}$/.test(env.loc.pathname) ? env.loc.pathname : '/';
-    if (link) return (await api('POST', '/api/auth/google/start', { ret })).url;
     const nonce = b64u(env.crypto.getRandomValues(new Uint8Array(32)));
     const nh = b64u(await env.crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce)));
     env.ss.setItem('pdt-gnonce', nonce);
-    const saved = A; A = null; // signing in, not linking: no token on the request
-    try { return (await api('POST', '/api/auth/google/start', { nh, ret })).url; } finally { A = saved; }
+    return (await api('POST', '/api/auth/google/start', { nh, ret }, !!link)).url;
   }
   /* The hash Google's round trip left: { kind: 'in'|'linked'|'error', user?, code? } or null when there is none */
   async function fromHash(hash) {
-    const m = /^#?(acct|acct-err|acct-linked)=([A-Za-z0-9_-]{1,80})$/.exec(String(hash || ''));
+    const m = /^#?(acct|acct-err|acct-link)=([A-Za-z0-9_-]{1,80})$/.exec(String(hash || ''));
     if (!m) return null;
     if (m[1] === 'acct-err') return { kind: 'error', code: m[2] };
-    if (m[1] === 'acct-linked') return { kind: 'linked', code: m[2] };
     let nonce = null; try { nonce = env.ss.getItem('pdt-gnonce'); env.ss.removeItem('pdt-gnonce'); } catch (e) { /* none */ }
     if (!nonce) return { kind: 'error', code: 'nonce' };
-    const saved = A; A = null; // the grant names its own account
-    try { const r = await api('POST', '/api/auth/grant', { cid: m[2], nonce }); return { kind: 'in', user: start(r.token, r.user, saved) }; }
-    catch (e) { A = saved; return { kind: 'error', code: e.code || 'grant' }; }
+    try {
+      if (m[1] === 'acct-link') { if (!A) return { kind: 'error', code: 'auth' }; await api('POST', '/api/auth/google/link', { cid: m[2], nonce }); return { kind: 'linked' }; }
+      const r = await api('POST', '/api/auth/grant', { cid: m[2], nonce }, false);
+      return { kind: 'in', user: start(r.token, r.user) };
+    } catch (e) { return { kind: 'error', code: e.code || 'grant' }; }
   }
-  async function erase() { await api('DELETE', '/api/me'); A = null; OB = {}; S.full = false; saveA(); saveOB(); if (S.onauth) S.onauth(null); changed(); }
+  async function erase() { await api('DELETE', '/api/me'); if (A) drop(); }
   const me = () => api('GET', '/api/me');
 
   /* ---------- hands and runs ---------- */
@@ -179,15 +186,16 @@ function make(env) {
      keep this device's copy. */
   async function pull() {
     if (!A) return null;
-    const docs = [], dels = [];
+    const me = A, docs = [], dels = [];
     let after = A.after || 0;
     for (let i = 0; i < 400; i++) {
       const r = await api('GET', '/api/docs?after=' + after);
+      if (A !== me) return null; // signed out or into another account meanwhile
       for (const d of r.docs) { if (OB[d.id]) continue; if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data); }
       after = r.next;
       if (!r.more) break;
     }
-    if (A) { A.after = after; saveA(); }
+    A.after = after; saveA();
     return { docs, dels };
   }
 
@@ -202,14 +210,14 @@ function make(env) {
     let mine = local;
     for (let i = 0; i < 3; i++) {
       mine = cur.v ? merge(mine, cur.v) : mine;
-      if (cur.v && same && same(mine, cur.v)) { A.ver[k] = cur.ver; saveA(); return mine; }
-      try { const r = await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); if (A) { A.ver[k] = r.ver; saveA(); } return mine; }
+      if (cur.v && same && same(mine, cur.v)) return mine;
+      try { await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); return mine; }
       catch (e) { if (e.status === 409 && e.body && e.body.cur) { cur = e.body.cur; continue; } return mine; }
     }
     return mine;
   }
 
-  return { status, signUp, signIn, config, googleUrl, fromHash, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  return { status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

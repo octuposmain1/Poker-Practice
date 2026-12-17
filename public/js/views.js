@@ -1111,6 +1111,7 @@ const ACCERR = { network: 'Could not reach the account server. Check your connec
   passkey_exists: 'That passkey is already on an account.', too_many_passkeys: 'This account already has 10 passkeys.', cancelled: 'Google sign-in was cancelled.',
   google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
+  full: 'Your account is full. Delete old hands to sync new ones.', auth: 'Sign in first, then link Google.', 'http_500': 'The account server had a problem. Try again later.',
   nonce: 'That sign-in link was started in another tab or browser. Start again here.' };
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {
@@ -1150,13 +1151,13 @@ function paintAcct(fresh) {
   on('aG', () => run(async () => { location.assign(await CLD.googleUrl(false)); }));
   on('aLink', () => run(async () => { location.assign(await CLD.googleUrl(true)); }));
   on('aAdd', () => run(() => CLD.addPasskey(), 'Passkey added.'));
-  on('aSync', () => run(() => cloudSync(), null));
+  on('aSync', () => run(async () => { const e = await cloudSync(); if (e) throw e; }, 'Synced.'));
   on('aOut', () => run(() => CLD.signOut(), 'Signed out. Your history stays on this device.'));
   on('aDel', () => { if (!ACC.sure) { ACC.sure = true; paintAcct(); return; } run(() => CLD.erase(), 'Account deleted.'); });
 }
-/* Back from Google: #acct=<grant>, #acct-linked=google or #acct-err=<code> */
+/* Back from Google: #acct=<grant> (sign in), #acct-link=<grant> (link) or #acct-err=<code> */
 async function acctHash() {
-  if (!/^#acct(-err|-linked)?=/.test(location.hash) || !CLD.enabled) return false;
+  if (!/^#acct(-err|-link)?=/.test(location.hash) || !CLD.enabled) return false;
   const h = location.hash;
   try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* the hash stays */ }
   const r = await CLD.fromHash(h);

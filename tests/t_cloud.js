@@ -18,7 +18,8 @@ function server(cap = 1e9) {
     if (S.off) throw new TypeError('offline');
     const u = new URL(url), b = o.body ? JSON.parse(o.body) : null, p = u.pathname;
     const res = (st, j) => ({ ok: st < 300, status: st, json: async () => j });
-    if (S.status401) return res(401, { error: 'auth' });
+    S.lastAuth = o.headers.Authorization || null;
+    if (S.status401 && (S.status401 === true || S.status401 === S.lastAuth)) return res(401, { error: 'auth' });
     S.log.push(o.method + ' ' + p + (b && b.ops ? ' ' + b.ops.map(x => (x.del ? '-' : '+') + x.id).join(',') : ''));
     if (p === '/api/docs' && o.method === 'POST') {
       const adds = b.ops.filter(x => !x.del && !S.docs.has(x.id)).length, dels = b.ops.filter(x => x.del && S.docs.has(x.id)).length;
@@ -44,6 +45,8 @@ function server(cap = 1e9) {
     if (p === '/api/auth/logout') return res(200, { ok: true });
     if (p === '/api/auth/google/start') { S.lastStart = b; return res(200, { url: 'https://accounts.google.com/x' }); }
     if (p === '/api/auth/grant') { S.lastGrant = b; return res(200, { token: 'tok2', user: { id: 'u2', name: 'G' } }); }
+    if (p === '/api/auth/google/link') { S.lastLink = { b, auth: S.lastAuth }; return res(200, { ok: true }); }
+    if (p === '/api/me') { await new Promise(r => setTimeout(r, 20)); return S.slow401 ? res(401, { error: 'auth' }) : res(200, {}); }
     return res(404, { error: 'not_found' });
   };
   return S;
@@ -159,6 +162,45 @@ function dev(S, docs, ls = mem()) {
     ok(c3.user.id === 'u2' && c3.status().pending === 0, '9 a sign-in as another account empties the outbox');
     await c.signOut();
     ok(!c.signedIn && c.status().pending === 0, '9 sign-out empties it too');
+  }
+  /* 10 a 401 ends the session with its queue; a late 401 for an old token leaves the new session alone */
+  {
+    const S = server(), docs = new Map([['a', { id: 'a' }]]), { c } = dev(S, docs);
+    c.queue('a', 'set'); S.status401 = true; await c.flush();
+    ok(!c.signedIn && c.status().pending === 0, '10 401: signed out and the queue is gone');
+    S.status401 = false;
+    const ss = mem(); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    const ls = mem(); ls.setItem('pdt-acct', JSON.stringify({ token: 'old', user: { id: 'u1', name: 'A' } }));
+    const c4 = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    S.slow401 = true;
+    const late = c4.me().catch(e => e.status); // sent with the old token
+    await c4.fromHash('#acct=abcdef');          // meanwhile: a new session (u2, tok2)
+    ok(await late === 401 && c4.signedIn && c4.user.id === 'u2', '10 a 401 that answers the old token does not end the new session');
+  }
+  /* 11 the first upload pass survives a failed attempt and a restart */
+  {
+    const S = server(), ls = mem(), ss = mem(); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    const c5 = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    await c5.fromHash('#acct=abcdef');
+    ok(c5.needsUp(), '11 a new sign-in still has this device\'s history to offer');
+    const c6 = C.make({ fetch: S.fetch, ls, ss: mem(), base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    ok(c6.needsUp(), '11 still after a restart (the first pass failed)');
+    c6.upDone('other'); ok(c6.needsUp(), '11 done for another account does not count');
+    c6.upDone('u2'); ok(!c6.needsUp(), '11 done once that pass has run');
+  }
+  /* 12 Google: sign-in starts without a token, linking with one; the link grant goes with the nonce and the token */
+  {
+    const S = server(), ss = mem(), { c } = dev(S, new Map());
+    const cc = C.make({ fetch: S.fetch, ls: (() => { const l = mem(); l.setItem('pdt-acct', JSON.stringify({ token: 'tok', user: { id: 'u1', name: 'A' } })); return l; })(), ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {}, crypto: require('crypto').webcrypto });
+    await cc.googleUrl(false);
+    ok(S.lastAuth === null && cc.signedIn, '12 a sign-in start carries no token and leaves the session as it was');
+    await cc.googleUrl(true);
+    ok(S.lastAuth === 'Bearer tok' && /^[A-Za-z0-9_-]{43}$/.test(S.lastStart.nh), '12 a link start carries the token and a nonce hash');
+    const n = ss.getItem('pdt-gnonce');
+    const r = await cc.fromHash('#acct-link=abcdef');
+    ok(r.kind === 'linked' && S.lastLink.b.nonce === n && S.lastLink.auth === 'Bearer tok', '12 the link is finished with the nonce and the token');
+    const r2 = await cc.fromHash('#acct-link=abcdef');
+    ok(r2.kind === 'error' && r2.code === 'nonce', '12 a link grant opened without the nonce does nothing');
   }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);
