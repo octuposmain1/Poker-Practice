@@ -81,6 +81,7 @@ $('#bSettings').onclick = () => {
   syncCoachFields(); paintRuntime(); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
 };
 $('#sDone').onclick = () => saveSettings();
+$('#sCancel').onclick = () => { closeSheet('#setSheet'); markTabs(); }; // leave without saving
 function saveSettings() { S.level = $('#sLevel').value; S.speed = $('#sSpeed').value; S.auto = $('#sAuto').checked; S.autoNext = $('#sNext').checked; S.fourColor = $('#sFour').checked; S.hideTypes = $('#sHideT').checked;
   S.solveBadge = $('#sBadge').checked; S.engine = $('#sEngine').value === 'fast' ? 'fast' : 'dcfr'; S.deep = $('#sDeep').checked;
   S.unit = $('#sUnit').value === 'chips' ? 'chips' : 'bb';
@@ -486,8 +487,10 @@ function applyDeep(job) {
     d.solve.deep = job.dropped || job.fail === 'skipped' ? 'skip' : 'fail'; d.solve.deepWhy = Ed ? 'your move is not on the exact tree' : job.fail;
     return deepShown(d, false);
   }
-  const was = { loss: d.loss, v: d.v, best: d.opts[d.best].label };
+  const was = { loss: d.loss, v: d.v, best: d.opts[d.best].label }, hadHs = !!d.hs;
   Object.assign(d, gradeOf(Ed, g, d.solve));
+  // reading an opponent's range when the exact solve brings "Your strategy": stay on that range
+  if (!hadHs && d.hs && GT.d === d && GT.tab === 'ranges' && RNG.sel === -1 && d.rng && d.rng.length) RNG.sel = d.rng[0].i;
   d.solve.deep = 'done';
   const changed = d.v !== was.v || d.opts[d.best].label !== was.best || Math.abs(d.loss - was.loss) >= 0.05;
   // an explanation written for the quick grade quotes its numbers: drop it (and stop one being written)
@@ -532,7 +535,8 @@ function gradeOf(E, g, solve) {
     solve: Object.assign({}, solve || {}, { m: E.method || 'Lookahead', ms: E.ms, where: E.where || 'main', expl: E.expl == null ? null : E.expl, prizes: E.cfr && E.cfr.prizeTotal || null, engine: E.cfr && E.cfr.engine || null, sizes: E.cfr && E.cfr.sizes || null,
       share: E.cfr && E.cfr.lineShare != null ? E.cfr.lineShare : null, rerooted: !!(E.cfr && E.cfr.rerooted) }),
     err: v === 'best' ? null : PT.errorType(chosen, best),
-    exploit: g.exploit ? { label: E.opts[g.exploit.idx].label, gain: g.exploit.gain, lossAct: g.exploit.lossAct } : null
+    exploit: g.exploit ? { label: E.opts[g.exploit.idx].label, gain: g.exploit.gain, lossAct: g.exploit.lossAct } : null,
+    hs: E.cfr && E.cfr.hero || null // the hero's whole-range strategy (Ranges tab), in memory only
   };
 }
 function verdictOf(loss, potBB) {
@@ -989,12 +993,17 @@ function renderGrade() {
   // Beginner reads "wins on average"; the other levels read EV (the same number)
   const beg = S.level === 'beginner', evW = beg ? 'wins on average' : 'EV';
   if (!d.rng && play && play.kind === 'replay' && play.step === d.hi && G && !G.over) d.rng = rangeSnap(G.hero); // replays rebuild it from the replayed hand
-  if (GT.d !== d) { GT.d = d; GT.tab = 'grade'; } // each new decision opens on its grade
-  const hasRng = !beg && !!(d.rng && d.rng.length), onRng = hasRng && GT.tab === 'ranges';
+  if (GT.d !== d) { GT.d = d; GT.tab = 'grade'; RNG.sel = -1; RNG.cell = -1; } // each new decision opens on its grade, then on Your strategy
+  const hasRng = !beg && (!!(d.rng && d.rng.length) || !!d.hs), onRng = hasRng && GT.tab === 'ranges';
   let h = hasRng ? `<div class="gtabs" role="tablist" aria-label="Grade panel"><button role="tab" data-gt="grade" aria-selected="${!onRng}">Grade</button><button role="tab" data-gt="ranges" aria-selected="${onRng}">Ranges</button></div>` : '';
   h += '<div class="gbody">';
   const evSeg = hasAct ? `<div class="seg evpill" role="group" aria-label="${onRng ? 'Read the range against' : 'Show EV against'}"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>` : '';
-  if (onRng) h += evSeg + rangeHTML(d, hideT);
+  if (onRng) {
+    const nR = d.rng ? d.rng.length : 0, me = !!d.hs && (RNG.sel === 'me' || RNG.sel === -1 || !nR); // "Your strategy" comes first, so it opens first
+    const who = [d.hs ? `<button data-rv="me" aria-pressed="${!!me}">Your strategy</button>` : '', ...(d.rng || []).map((x, j) => `<button data-rv="${x.i}" aria-pressed="${!me && ((d.rng.find(y => y.i === RNG.sel) || d.rng[0]) === x)}">${esc(x.name)}'s range</button>`)].join('');
+    if ((d.hs ? 1 : 0) + nR > 1) h += `<div class="seg rsel" role="group" aria-label="Whose range">${who}</div>`;
+    h += me ? heroHTML(d) : evSeg + rangeHTML(d, hideT);
+  }
   else {
     const gl0 = PT.ELO.glyph(d), gl = hideT && gl0 === PT.ELO.GLYPH.exploit ? PT.ELO.GLYPH.best : gl0; // !! would give the styles away
     const vc = gl.cls === 'exploit' ? 'exploit' : d.v;
@@ -1030,7 +1039,7 @@ function renderGrade() {
   box.querySelectorAll('[data-gt]').forEach(b => b.onclick = () => { GT.tab = b.dataset.gt; renderGrade(); });
   const od = box.querySelector('#optD');
   if (od) od.ontoggle = () => { GT.opts = od.open; od.querySelector('summary').textContent = od.open ? 'Hide the options' : `Show all ${list.length} options`; };
-  box.querySelectorAll('[data-rv]').forEach(b => b.onclick = () => { RNG.sel = +b.dataset.rv; RNG.cell = -1; renderGrade(); });
+  box.querySelectorAll('[data-rv]').forEach(b => b.onclick = () => { RNG.sel = b.dataset.rv === 'me' ? 'me' : +b.dataset.rv; RNG.cell = -1; renderGrade(); });
   const rg = box.querySelector('.rgrid');
   if (rg) {
     rg.onclick = e => { const c = e.target.closest('[data-c]'); if (!c) return; RNG.cell = +c.dataset.c; renderGrade(); $('#grade .rgrid').focus(); };
@@ -1044,6 +1053,43 @@ function renderGrade() {
   box.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => { S.evView = b.dataset.ev; store('pdt-settings', S); renderGrade(); });
   if (!onRng) paintCoach(d);
 }
+/* "Your strategy": the solver's whole-range strategy for you at this decision. Each square splits into its actions'
+   shares (classes you never reach here are struck out); your hand is outlined; a square lists its combos by suit. */
+const HSCOL = k => k === 'fold' ? '#5b6678' : k === 'check' || k === 'call' ? '#4a78b5' : null;
+const BETCOL = ['#e0a040', '#d9803a', '#c95f36', '#b04545', '#943150', '#78204a', '#5a1640']; // smallest bet to all-in (all-in always takes the last)
+function heroHTML(d) {
+  const S0 = d.hs, k = S0.k, cols = [];
+  let nb = 0; for (let a = 0; a < k; a++) cols.push(HSCOL(S0.kinds[a]) || (/^All-in/.test(S0.labels[a]) ? BETCOL[BETCOL.length - 1] : BETCOL[Math.min(BETCOL.length - 2, nb++)]));
+  const hh = G && G.players[G.hero].hand, mine = hh && hh.length === 2 ? PT.classOf(hh[0], hh[1]) : -1;
+  const mineIn = mine >= 0 && S0.ids.indexOf(PT.CIDX[hh[0] * 52 + hh[1]]) >= 0; // your two cards themselves, not just their class
+  const br = c => S0.b ? S0.b[c] : S0.m[c];
+  // aggregate mix over the whole range
+  const tot = new Float64Array(k); let all = 0;
+  for (let c = 0; c < 169; c++) { const m = S0.m[c]; if (!(m > 0)) continue; all += m; for (let a = 0; a < k; a++) tot[a] += m * S0.g[a * 169 + c]; }
+  const agg = `<div class="mixbar" style="height:10px;margin:6px 0">${cols.map((c, a) => `<i style="width:${all ? 100 * tot[a] / all : 0}%;background:${c}"></i>`).join('')}</div><div class="hleg">${S0.labels.map((l, a) => `<span><i style="background:${cols[a]}"></i>${esc(l)} <b>${all ? Math.round(100 * tot[a] / all) : 0}%</b></span>`).join('')}</div>`;
+  let cells = '';
+  for (let c = 0; c < 169; c++) {
+    const nm = PT.className(c), on = (c === RNG.cell ? ' on' : '') + (c === mine ? ' mine' : '');
+    if (!(S0.m[c] > 0)) { cells += `<span class="x${on}" data-c="${c}" title="${nm}: (almost) never in your range here">${nm}</span>`; continue; }
+    let x = 0; const stops = [];
+    for (let a = 0; a < k; a++) { const f = S0.g[a * 169 + c] * 100; if (f <= 0) continue; stops.push([cols[a], x, x + f]); x += f; }
+    const bg = stops.length === 1 ? stops[0][0] : `linear-gradient(90deg,${stops.map(t => `${t[0]} ${t[1]}% ${t[2]}%`).join(',')})`; // one action: a plain colour
+    cells += `<span class="${on.trim()}" data-c="${c}" style="background:${bg};opacity:${(0.45 + 0.55 * br(c)).toFixed(2)}" title="${nm}: ${S0.labels.map((l, a) => `${esc(ux(l))} ${Math.round(S0.g[a * 169 + c] * 100)}%`).join(', ')}">${nm}</span>`;
+  }
+  let sel = 'Click a square, or use the arrow keys, to see how the solver plays that hand.';
+  if (RNG.cell >= 0) {
+    const c = RNG.cell;
+    if (!(S0.m[c] > 0)) sel = `<b>${PT.className(c)}</b>: (almost) never in your range here.`;
+    else {
+      const mixTxt = (j0, get) => S0.labels.map((l, a) => [l, get(a)]).filter(x => x[1] >= 0.01).sort((p, q) => q[1] - p[1]).map(x => `${Math.round(x[1] * 100)}% ${esc(x[0])}`).join(' · ');
+      sel = `<b>${PT.className(c)}</b>: ${mixTxt(0, a => S0.g[a * 169 + c])}`;
+      const ct = x => PT.RANKS[x >> 2] + SUITCH[x & 3], rows = [];
+      for (let i = 0; i < S0.ids.length; i++) { const id = S0.ids[i]; if (PT.CCL[id] !== c) continue; rows.push(`<span class="cb cbw"><b class="s${PT.CA[id] & 3}">${ct(PT.CA[id])}</b><b class="s${PT.CB[id] & 3}">${ct(PT.CB[id])}</b> ${mixTxt(0, a => S0.cs[i * k + a])}</span>`); }
+      if (rows.length) sel += `<span class="combos">${rows.join('')}</span>`;
+    }
+  }
+  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.${mine >= 0 && !mineIn ? ` Your ${hh.map(cardTxt).join('')} almost never gets here in the range the solver gives you for this line, so it's left off${S0.m[mine] > 0 ? ` (other ${PT.className(mine)} combos are shown)` : ''}.` : ''}</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
+}
 /* the grade panel's open tab (Grade | Ranges) and whether the full option table is open; both stay across decisions */
 const GT = { tab: 'grade', opts: false, d: null };
 const RNG = { sel: -1, cell: -1 };
@@ -1053,7 +1099,7 @@ function rangeHTML(d, hideT) {
   const v = d.rng.find(x => x.i === RNG.sel) || d.rng[0];
   const act = !hideT && S.evView === 'act' && v.act, R = act ? v.act : v.base;
   if (!R) return '<p class="muted">No range to show for this decision.</p>';
-  const who = d.rng.length > 1 ? `<div class="seg rsel" role="group" aria-label="Whose range">${d.rng.map(x => `<button data-rv="${x.i}" aria-pressed="${x === v}">${esc(x.name)}</button>`).join('')}</div>` : '';
+  const who = '';
   const how = act ? `as a ${esc(typeOf(v.type).label.toLowerCase())} plays it` : 'read as a balanced player';
   let cells = '';
   for (let c = 0; c < 169; c++) {

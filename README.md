@@ -87,12 +87,12 @@ Without isolation the app still works: it uses the single-threaded bundle.
    ```
 
 2. In the browser's developer console on the deployed page, `crossOriginIsolated` should be `true`.
-3. In the app, Settings shows a runtime line. On an isolated page it ends with "river solver in WebAssembly (N
+3. In the app, Settings → Advanced shows a runtime line. On an isolated page it ends with "river solver in WebAssembly (N
    threads, SIMD)", or "(single thread, SIMD)" when isolation or `SharedArrayBuffer` is missing.
 
 ## AI coach (optional)
 
-Settings → AI coach offers Claude (inside claude.ai), your own coach proxy, or an OpenAI-compatible API called from
+Settings → Advanced → AI coach offers Claude (inside claude.ai), your own coach proxy, or an OpenAI-compatible API called from
 the browser. A proxy keeps the API key on a server. `examples/coach-proxy.js` is a zero-dependency example. It
 forwards `{ prompt, level }` to an OpenAI-compatible Chat Completions API and streams the answer back as server-sent
 events.
@@ -113,7 +113,7 @@ events.
   COACH_BASE_URL=... COACH_MODEL=... COACH_API_KEY=... COACH_ORIGIN=https://your-site.example node examples/coach-proxy.js
   ```
 
-  It listens on `COACH_PORT` (default 8787). In Settings, set the proxy URL to its address, for example
+  It listens on `COACH_PORT` (default 8787). In Settings → Advanced, set the proxy URL to its address, for example
   `https://coach.your-site.example/api/coach`.
 
 ## Rebuilding the WebAssembly solver

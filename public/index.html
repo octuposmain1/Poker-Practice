@@ -347,7 +347,9 @@ body{padding-left:80px}
 .optt .tt{color:#57d3ff;font-size:11px;font-weight:700;margin-left:6px}
 .rgrid{max-width:none}.rgrid span{font-size:10px;cursor:pointer}.rgrid span.on{outline:2px solid var(--inacc);outline-offset:-2px}
 .rcell{min-height:22px;font-size:14px;margin:4px 0 0}
-.combos{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:6px}.cb{font:500 12px var(--mono);padding:2px 6px;border-radius:6px;background:var(--panel2);white-space:nowrap}.cb.x{opacity:.45}.cb b{font-weight:700}.cb .s1,.cb .s2{color:#ff7a88}.four-color .cb .s2{color:#6fa3ff}.four-color .cb .s3{color:#4fd18b}
+.rgrid.hs span{color:#fff;text-shadow:0 0 2px #000,0 1px 1px #000}.rgrid.hs span.x{color:#4a5668;text-shadow:none}.rgrid span.mine{box-shadow:inset 0 0 0 2px #fff,inset 0 0 0 3px #000}.rgrid span.mine.on{box-shadow:inset 0 0 0 2px #fff,inset 0 0 0 3px #000,inset 0 0 0 5px var(--inacc)}
+.hleg{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--mute);margin-bottom:6px}.hleg span{display:flex;align-items:center;gap:5px}.hleg i{width:10px;height:10px;border-radius:2px;display:block}.hleg b{color:var(--ink);font-family:var(--mono)}
+.combos{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:6px}.cb{font:500 12px var(--mono);padding:2px 6px;border-radius:6px;background:var(--panel2);white-space:nowrap}.cb.x{opacity:.45}.cb.cbw{white-space:normal;max-width:100%}.cb b{font-weight:700}.cb .s1,.cb .s2{color:#ff7a88}.four-color .cb .s2{color:#6fa3ff}.four-color .cb .s3{color:#4fd18b}
 .rlegend{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)}.rlegend i{display:block;width:120px;height:8px;border-radius:4px;background:linear-gradient(90deg,#121821,#4cc9f0)}
 /* Review: accuracy card */
 .accrow{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;margin:12px 0 18px;align-items:stretch}
@@ -461,7 +463,7 @@ body{padding-left:80px}
   <div class="foot"><button class="btn pri" id="copyDone">Done</button></div>
 </div></div>
 <div class="sheet page" id="setSheet" hidden><div class="in" role="dialog" aria-labelledby="setT">
-  <div class="pghead"><h2 id="setT">Settings</h2><button class="btn pri" id="sDone">Save and close</button></div>
+  <div class="pghead"><h2 id="setT">Settings</h2><span class="acts"><button class="btn ghost" id="sCancel">Discard changes</button><button class="btn pri" id="sDone">Save and close</button></span></div>
   <section class="sgrp"><h3>Gameplay</h3>
   <div class="form">
     <label class="fld">Your level<select id="sLevel" aria-describedby="sLevelH"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label>

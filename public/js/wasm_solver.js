@@ -545,6 +545,9 @@ function turnDecision(G, h, asm, sizes, opt) {
   let node = sol.nodeAt(spec.tree.line), rerooted = false, v = node >= 0 ? read(spec, sol, node) : null, fig = figures(spec, sol);
   const reach = v && node > 0 ? sol.reachAt(node) : null;
   let lines = node >= 0 ? linesOf(spec, sol, node) : null;
+  // the decision's strategy and reach, kept before the solve is freed (the grade's "Your strategy" grid, evaluate.js heroStrategy)
+  const snapOf = (s, at) => { try { const St = s.strategyAt(at), R = s.reachAt(at); return St && R ? { node: at, St: Float64Array.from(St), R: [Float64Array.from(R[0]), Float64Array.from(R[1])] } : null; } catch (e) { return null; } };
+  let snap = node >= 0 ? snapOf(sol, node) : null;
   sol.free();
   let rootMass = 0; for (const x of spec.w[1 - spec.hp]) rootMass += x;
   const share = v && rootMass > 0 && Number.isFinite(v.oppMass) ? v.oppMass / rootMass : 0;
@@ -553,7 +556,7 @@ function turnDecision(G, h, asm, sizes, opt) {
     const again = run(true);
     if (again.fail) return again;
     spec = again.spec; sol = again.sol; fellBack = again.fellBack;
-    node = 0; rerooted = true; v = read(spec, sol, 0); fig = figures(spec, sol); lines = linesOf(spec, sol, 0);
+    node = 0; rerooted = true; v = read(spec, sol, 0); fig = figures(spec, sol); lines = linesOf(spec, sol, 0); snap = snapOf(sol, 0);
     sol.free();
     if (!v || v.vals.some(x => !Number.isFinite(x))) return { fail: 'no values at the decision' };
   } else if (reach && share < (opt.resolveShare == null ? RESOLVE_SHARE : opt.resolveShare) && opt.resolveMs !== 0 && fig.exploitPct <= keep) {
@@ -569,12 +572,12 @@ function turnDecision(G, h, asm, sizes, opt) {
       const est = turnBytes(rs);
       const rsol = est.bytes <= maxBytes ? solve(rs) : null;
       if (rsol) {
-        const rv = read(rs, rsol, 0), rfig = figures(rs, rsol), rlines = linesOf(rs, rsol, 0);
+        const rv = read(rs, rsol, 0), rfig = figures(rs, rsol), rlines = linesOf(rs, rsol, 0), rsnap = snapOf(rsol, 0);
         rsol.free();
         resolved = { used: false, iters: rfig.iters, exploitPct: rfig.exploitPct, ms: rfig.ms, nodes: rfig.nodes };
         // used only with every action of the whole-street decision on its root (the grade maps the options onto them)
         if (rv && !rv.vals.some(x => !Number.isFinite(x)) && rfig.exploitPct <= keep && v.acts.every(a => rv.acts.some(b => sameAct(a, b)))) {
-          resolved.used = true; spec = rs; v = rv; node = 0; lines = rlines;
+          resolved.used = true; spec = rs; v = rv; node = 0; lines = rlines; snap = rsnap;
         }
       }
     }
@@ -582,7 +585,7 @@ function turnDecision(G, h, asm, sizes, opt) {
   if (!(fig.exploitPct <= keep)) return { fail: `not converged (${(fig.exploitPct * 100).toFixed(2)}% pot)`, sol: Object.assign(fig, { fellBack }) };
   const ch = v.c[spec.hp];
   const toBB = vals => vals.map(x => PT.cfrToBB(spec, G, h, x, ch, v.c));
-  return { spec, sol: Object.assign(fig, { fellBack }), node, v, rerooted, resolved, share, toBB, lockSol: null, lv: null, lines, ms: now() - t0 };
+  return { spec, sol: Object.assign(fig, { fellBack }), node, v, rerooted, resolved, share, toBB, lockSol: null, lv: null, lines, snap, ms: now() - t0 };
 }
 
 Object.assign(PT, { wasmLoad: load, wasmUse: use, wasmStatus: status, wasmRiver: river, wasmWarm: warm, wasmTurnGame: turnGame, wasmTurn: turnSolve, wasmTurnRestore: turnRestore, wasmTurnSpec: turnSpec, WASM_TURN_TREES: TURN_TREES, wasmFlatTree: flatTree, wasmRunLoop: runLoop, _wasm: W,
