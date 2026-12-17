@@ -997,9 +997,9 @@ function renderGrade() {
   h += '<div class="gbody">';
   const evSeg = hasAct ? `<div class="seg evpill" role="group" aria-label="${onRng ? 'Read the range against' : 'Show EV against'}"><button data-ev="base" aria-pressed="${view === 'base'}">Balanced</button><button data-ev="act" aria-pressed="${view === 'act'}">vs. Table</button></div>` : '';
   if (onRng) {
-    const me = d.hs && (RNG.sel === 'me' || !(d.rng && d.rng.length));
+    const nR = d.rng ? d.rng.length : 0, me = !!d.hs && (RNG.sel === 'me' || RNG.sel === -1 || !nR); // "Your strategy" comes first, so it opens first
     const who = [d.hs ? `<button data-rv="me" aria-pressed="${!!me}">Your strategy</button>` : '', ...(d.rng || []).map((x, j) => `<button data-rv="${x.i}" aria-pressed="${!me && ((d.rng.find(y => y.i === RNG.sel) || d.rng[0]) === x)}">${esc(x.name)}'s range</button>`)].join('');
-    h += `<div class="seg rsel" role="group" aria-label="Whose range">${who}</div>`;
+    if ((d.hs ? 1 : 0) + nR > 1) h += `<div class="seg rsel" role="group" aria-label="Whose range">${who}</div>`;
     h += me ? heroHTML(d) : evSeg + rangeHTML(d, hideT);
   }
   else {
@@ -1069,7 +1069,7 @@ function heroHTML(d) {
     if (!(S0.m[c] > 0)) { cells += `<span class="x${on}" data-c="${c}" title="${nm}: not in your range here">${nm}</span>`; continue; }
     let x = 0; const stops = [];
     for (let a = 0; a < k; a++) { const f = S0.g[a * 169 + c] * 100; if (f <= 0) continue; stops.push(`${cols[a]} ${x}% ${x + f}%`); x += f; }
-    cells += `<span class="${on.trim()}" data-c="${c}" style="background:linear-gradient(90deg,${stops.join(',')});opacity:${(0.45 + 0.55 * S0.m[c]).toFixed(2)}" title="${nm}: ${S0.labels.map((l, a) => `${l} ${Math.round(S0.g[a * 169 + c] * 100)}%`).join(', ')}">${nm}</span>`;
+    cells += `<span class="${on.trim()}" data-c="${c}" style="background:linear-gradient(90deg,${stops.join(',')});opacity:${(0.45 + 0.55 * S0.m[c]).toFixed(2)}" title="${nm}: ${S0.labels.map((l, a) => `${esc(ux(l))} ${Math.round(S0.g[a * 169 + c] * 100)}%`).join(', ')}">${nm}</span>`;
   }
   let sel = 'Click a square, or use the arrow keys, to see how the solver plays that hand.';
   if (RNG.cell >= 0) {
@@ -1083,7 +1083,7 @@ function heroHTML(d) {
       if (rows.length) sel += `<span class="combos">${rows.join('')}</span>`;
     }
   }
-  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
+  return `<p class="muted">How the balanced strategy plays every hand you can hold here. Brighter squares reach this spot more often; your hand is outlined.${mine >= 0 && !(S0.m[mine] > 0) ? ` Your ${PT.className(mine)} is outside the range the solver gives you for this line, so its square is empty.` : ''}</p>${agg}<div class="rgrid hs" tabindex="0" role="group" aria-describedby="rcell" aria-label="Your strategy for every hand in your range. Arrow keys move between hands">${cells}</div><p class="rcell" id="rcell" aria-live="polite">${sel}</p>`;
 }
 /* the grade panel's open tab (Grade | Ranges) and whether the full option table is open; both stay across decisions */
 const GT = { tab: 'grade', opts: false, d: null };
