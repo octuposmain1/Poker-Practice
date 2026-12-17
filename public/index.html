@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Poker Decision Trainer</title>
+<title>Calculated · poker decision trainer</title>
 <style>
 /* Direction E: a solver-lab workspace with a chess-style coach.
    LAYOUT: left rail (Play, Train, Review, Settings; a bottom tab bar on phones), a top bar with the section's tabs
@@ -172,8 +172,13 @@ td.n,th.n{text-align:right;white-space:nowrap}
 .row .trk{grid-column:1/-1;height:8px;border-radius:4px;background:#1d2633}.row .trk i{display:block;height:100%;border-radius:4px;background:var(--bad)}
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
 .sheet[hidden]{display:none}
-.sheet .in{background:var(--panel);border:1px solid var(--line);border-radius:16px;width:min(760px,100%);max-height:calc(100vh - 24px);overflow:auto;padding:18px}
+.sheet .in{background:var(--panel);border:1px solid var(--line);border-radius:16px;width:min(760px,100%);max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:auto;padding:18px}
 .sheet h2{margin:0 0 10px;font-size:22px}
+#pickSheet .shead{position:sticky;top:-18px;z-index:1;margin:-18px -18px 0;padding:18px 18px 0;background:var(--panel)}
+.shead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.shead h2{margin-bottom:10px}
+.xbtn{flex:none;width:44px;height:44px;margin:-8px -8px 0 0;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:20px;line-height:1;cursor:pointer}.xbtn:hover{background:var(--panel3)}
+#pickSheet .foot{position:sticky;bottom:-18px;z-index:1;margin:12px -18px -18px;padding:10px 18px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+@media (max-width:500px){#pickSheet .foot{flex-wrap:nowrap;gap:6px}#pickSheet .foot .btn{flex:1 1 auto;padding-left:8px;padding-right:8px;font-size:14px;white-space:nowrap}}
 .sheet h3.sub{margin:18px 0 8px;font-size:17px;border-top:1px solid var(--line);padding-top:14px}
 .runtime{font-size:13px;border-top:1px solid var(--line);padding-top:10px;margin-top:14px}
 .mix{font-size:13px;margin:8px 0 0}
@@ -404,7 +409,7 @@ body{padding-left:80px}
 </nav>
 <div class="main">
 <header class="top">
-  <h1 class="brand">Poker Decision Trainer</h1><span class="crumb" aria-hidden="true">/</span><span class="here" id="here">Play</span>
+  <h1 class="brand">Calculated</h1><span class="crumb" aria-hidden="true">/</span><span class="here" id="here">Play</span>
   <nav class="tabs" role="tablist" aria-label="Mode">
     <button class="tab" role="tab" data-mode="random" data-grp="play" aria-selected="true">Random spots</button>
     <button class="tab" role="tab" data-mode="pick" data-grp="play" aria-selected="false">Pick a spot</button>
@@ -446,7 +451,7 @@ body{padding-left:80px}
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div class="sheet" id="pickSheet" hidden><div class="in" role="dialog" aria-modal="true" aria-labelledby="pickT">
-  <h2 id="pickT">Pick a spot</h2>
+  <div class="shead"><h2 id="pickT">Pick a spot</h2><button class="xbtn" id="pX" aria-label="Close Pick a spot">✕</button></div>
   <p class="muted">Format, table size, stacks and opponents come from the bar at the top. Leave anything on Any to randomise it.</p>
   <div class="form">
     <label class="fld">Situation<select id="pSit"></select></label>

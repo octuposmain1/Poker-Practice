@@ -1,4 +1,4 @@
-# Poker decision trainer (standalone)
+# Calculated: poker decision trainer (standalone)
 
 A static web app: everything it serves is in `public/`. The engine, the CFR solvers and the WebAssembly solver run
 in the browser. Nothing is loaded from another origin.

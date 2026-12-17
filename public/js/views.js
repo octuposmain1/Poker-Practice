@@ -196,7 +196,8 @@ function renderRunbar() {
   if (play.kind === 'run') {
     const r = play.run, live = r.status === 'live';
     if (r.kind === 'cash') {
-      info.push(`Hand <b>${Math.max(1, r.hands + (G && !G.over ? 1 : 0))}</b>${r.cfg.hands ? ' of ' + r.cfg.hands : ''}`, `Net <b class="${r.heroNet >= 0 ? 'pos' : 'neg'}">${f1(r.heroNet)}bb</b>`);
+      const pm = r.cfg.postMin || 0, on = pm && r.cfg.hands && (r.hands > r.cfg.hands || (r.hands === r.cfg.hands && live && (r.stats.post || 0) < pm));
+      info.push(`Hand <b>${Math.max(1, r.hands + (G && !G.over ? 1 : 0))}</b>${r.cfg.hands ? ' of ' + r.cfg.hands + (on ? ` + extra, ${r.stats.post || 0} of ${pm} decisions after the flop` : '') : ''}`, `Net <b class="${r.heroNet >= 0 ? 'pos' : 'neg'}">${f1(r.heroNet)}bb</b>`);
     } else {
       const bb = PT.bbOf(r), left = live ? PT.remaining(r) : 0;
       info.push(`Level <b>${r.level + 1}</b> · ${bb / 2}/${bb}${PT.anteOn(r) ? ' + ante' : ''}`);
@@ -883,13 +884,14 @@ const BK = (() => {
     if (Number.isInteger(c.boss) && PT.LADDER && PT.LADDER.tierOf(c.boss)) cfg.boss = c.boss; // a Mastery Ladder boss run (tier 1-5)
     if (cash) {
       cfg.depth = int(c.depth, 10, 1000, 100); cfg.hands = int(c.hands, 0, 1e5, 0);
+      if (Number.isInteger(c.postMin) && c.postMin > 0 && c.postMin <= 1000) cfg.postMin = c.postMin; // a boss run's decisions-after-the-flop minimum
       // the same bounds as a saved hand's cfg.rake (cap in big blinds); kept only when valid, so an unraked run stays as it was
       if (c.rake && typeof c.rake === 'object' && +c.rake.pct > 0) cfg.rake = { pct: Math.min(0.1, +c.rake.pct), cap: Number.isFinite(+c.rake.cap) ? Math.max(0, Math.min(50, +c.rake.cap)) : 3 };
     } else cfg.struct = one(c.struct, Object.keys(PT.STRUCT), 'turbo');
     const r = {
       typ: 'run', id: x.id, kind: k, cfg, t0: num(x.t0, Date.now()), t: num(x.t, Date.now()), status: one(x.status, ['live', 'done', 'ended'], 'ended'),
       hands: int(x.hands, 0, 1e5, 0), level: int(x.level, 0, PT.LEVELS.length - 1, 0), hil: int(x.hil, 0, 99, 0), heroNet: num(x.heroNet), bought: num(x.bought),
-      stats: { nDec: int(x.stats && x.stats.nDec, 0, 1e6, 0), loss: Math.max(0, num(x.stats && x.stats.loss)), good: int(x.stats && x.stats.good, 0, 1e6, 0) },
+      stats: { nDec: int(x.stats && x.stats.nDec, 0, 1e6, 0), loss: Math.max(0, num(x.stats && x.stats.loss)), good: int(x.stats && x.stats.good, 0, 1e6, 0), post: int(x.stats && x.stats.post, 0, 1e6, 0) },
       graph: series(x.graph), events: list(x.events, e => e && typeof e === 'object' ? { h: int(e.h, 0, 1e5, 0), e: str(e.e, 200) } : null, 150),
       payouts: nums(x.payouts, 200).map(v => Math.max(0, Math.min(1, v))), place: x.place == null ? null : int(x.place, 1, 1000, 1), prize: Math.max(0, Math.min(1, num(x.prize))),
       players: list(x.players, p => p && typeof p === 'object' ? { pid: int(p.pid, 0, 999, 0), name: str(p.name, 24) || 'Player', type: one(p.type, TY.concat('hero'), 'reg'), chips: int(p.chips, 0, 1e9, 0), out: int(p.out, 0, 1000, 0), prize: Math.max(0, Math.min(1, num(p.prize))) } : null, 1000),
@@ -921,7 +923,7 @@ async function importBackup(file) {
   try { data = JSON.parse(await file.text()); } catch (e) { toast('That file is not valid JSON.'); return; }
   const rawH = Array.isArray(data) ? data.filter(x => x && x.dec) : data && Array.isArray(data.hands) ? data.hands : null;
   const rawR = Array.isArray(data) ? data.filter(x => x && x.typ === 'run') : data && Array.isArray(data.runs) ? data.runs : [];
-  if (!rawH) { toast('That file is not a Poker Decision Trainer backup.'); return; }
+  if (!rawH) { toast('That file is not a Calculated backup.'); return; }
   const hands = rawH.slice(0, 5000).map(BK.hand).filter(Boolean), runsIn = rawR.slice(0, 500).map(BK.run).filter(Boolean);
   const eloIn = data && !Array.isArray(data) && data.elo ? PT.ELO.sanitize(data.elo) : null, nElo = eloIn ? Object.keys(eloIn.e).length + eloIn.base.n : 0;
   const ladIn = data && !Array.isArray(data) && data.ladder ? PT.LADDER.sanitize(data.ladder) : null;
@@ -964,9 +966,12 @@ async function importBackup(file) {
 const lessonFor = sit => { if (!sit) return null; for (const T of PT.LADDER.TIERS) { const i = T.les.findIndex(x => x.sits.includes(sit)); if (i >= 0) return PT.LADDER.lid(T.t, i + 1); } return null; };
 function bossBanner(run, items) {
   const r = PT.LADDER.bossEval(run, items.map(x => x.d)); if (!r) return '';
+  // a run judged by the old rule (bb lost per decision; its record has no accuracy) keeps the verdict it got then
+  const old = LAD.L.boss[r.t] && LAD.L.boss[r.t].runs[run.id];
+  if (old && old.length === 6) { r.pass = old[0] === 1; r.why = r.pass ? '' : `It was judged by the earlier rule: ${run.status === 'ended' ? 'the run ended before its last hand.' : old[2] < r.minDec ? `it had ${old[2]} graded decision${old[2] === 1 ? '' : 's'}, and ${r.minDec} were needed.` : old[3] > r.maxBl ? `it had ${old[3]} blunders, and ${r.maxBl} is the most allowed.` : `${old[1].toFixed(2)}bb lost per decision, more than that rule allowed.`}`; if (r.pass) r.oldTxt = `Passed under the earlier rule, at ${old[1].toFixed(2)}bb lost per decision.`; }
   const worst = items.filter(x => x.d.loss > 0.05).sort((a, b) => b.d.loss - a.d.loss).slice(0, 3);
   let h = `<div class="bossban ${r.pass ? 'pass' : 'fail'}"><h2>${r.pass ? `Boss Run ${r.t} passed` : `Boss Run ${r.t} not passed yet`}</h2>`;
-  h += `<p>${r.pass ? `You lost ${r.perDec.toFixed(2)}bb per decision over ${r.nDec} decisions (the bar is ${r.bar.toFixed(2)}bb) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
+  h += `<p>${r.pass && r.oldTxt ? esc(r.oldTxt) : r.pass ? `Your accuracy was ${r.acc.toFixed(1)} over ${r.nDec} decisions (the bar is ${r.bar}) with ${r.bl} blunder${r.bl === 1 ? '' : 's'}.${r.t < PT.LADDER.TIERS.length ? ` Tier ${r.t + 1} is open.` : ' You have finished the ladder.'}` : esc(r.why)} Only your decisions count, never the chips you won or lost.</p>`;
   if (worst.length) h += `<p class="muted">Your costliest decisions:</p><div class="acts">${worst.map(x => `<button class="mini" data-bretry="${x.r.id}:${x.k}">Retry: ${STREET[x.d.st]}, ${esc(String(x.d.ch).toLowerCase())} (−${x.d.loss.toFixed(2)}bb)</button>`).join('')}</div>`;
   return h + `<div class="acts"><button class="btn" data-boss="${r.t}">${r.pass ? 'Play it again' : 'Try again'}</button><button class="btn ghost" data-goto="train">Back to Train</button></div></div>`;
 }
@@ -987,7 +992,7 @@ function renderTrain() {
     const pool = PT.POOLS.get(T.boss.pool), bl = T.bossPassed ? 'Boss passed' : T.lessonsDone ? 'Boss Run' : T.unlocked ? 'Boss Run (skip the lessons)' : 'Skip ahead: challenge the boss';
     return `<article class="tier${T.unlocked ? '' : ' locked'}"><h3>Tier ${T.t}: ${esc(T.name)} ${st}</h3><p class="muted" style="margin:0">${esc(T.blurb)} A lesson passes when ${pc(PT.LADDER.GOOD_MIN)} of your latest ${PT.LADDER.WINDOW} decisions are on the best line or an inaccuracy, with at most ${PT.LADDER.LES_BL} blunder.</p>
       <div class="lessons">${les}</div>
-      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass at ${T.boss.bar.toFixed(2)}bb per decision or less, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}, best ${T.bestPerDec.toFixed(2)}bb` : ''}</span></div></article>`;
+      <div class="acts"><button class="btn${T.unlocked && T.lessonsDone && !T.bossPassed ? ' pri' : ' ghost'}" data-boss="${T.t}">${bl}</button><span class="muted">${esc(pool ? pool.name : '')}${T.boss.hands && pool && pool.kind === 'cash' ? `, ${T.boss.hands} hands` : ''} · exam and rated · pass with accuracy ${T.boss.acc} or more${T.boss.post ? `, at least ${T.boss.post} decisions after the flop` : ''}, ${PT.LADDER.MAX_BL} blunders at most${T.tries ? ` · ${T.tries} tr${T.tries === 1 ? 'y' : 'ies'}${T.bestAcc != null ? `, best ${T.bestAcc.toFixed(1)}` : ''}` : ''}</span></div></article>`;
   }).join('') + '</div>';
   el.innerHTML = h;
   if ($('#qGo')) $('#qGo').onclick = () => startReview();

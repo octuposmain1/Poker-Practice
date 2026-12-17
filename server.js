@@ -64,5 +64,5 @@ module.exports = { createServer, handler, resolvePath, HEADERS, MIME, ROOT };
 
 if (require.main === module) {
   const port = +process.env.PORT || 8080, host = process.env.HOST || '127.0.0.1';
-  createServer().listen(port, host, () => console.log(`Poker Decision Trainer: http://${host}:${port}/  (serving ${ROOT})`));
+  createServer().listen(port, host, () => console.log(`Calculated: http://${host}:${port}/  (serving ${ROOT})`));
 }
