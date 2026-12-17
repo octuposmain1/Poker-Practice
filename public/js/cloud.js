@@ -1,0 +1,198 @@
+/* Accounts and cross-device sync (Wave 2.2, ADR-015). Sign-in is by passkey against the API in api/ (a Worker of its
+   own); the page keeps working offline and the account follows:
+   - hands and runs: every save or delete goes into an outbox in localStorage (ids only, the data is read at send time)
+     that is sent in batches of 50 with backoff; a pull brings what other devices changed since the last pull (seq).
+   - the Elo, ladder and Daily Cup ledgers: one versioned copy each on the server, merged with each module's own merge()
+     on read and on a version conflict, so progress from two devices adds up and nothing is lost.
+   Off until an API address is set: <meta name="pt-api" content="https://…"> or localStorage "pdt-api".
+   Stored in localStorage: "pdt-acct" { token, user, after, ver: { elo, ladder, daily } } and "pdt-outbox" { id: 'set'|'del' }. */
+(function (root) {
+'use strict';
+const PT = root.PT;
+const BATCH = 50, META = ['elo', 'ladder', 'daily'];
+
+const b64u = buf => { let s = ''; for (const c of new Uint8Array(buf)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = s => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(s).length + 3) % 4)), c => c.charCodeAt(0));
+
+/* WebAuthn JSON <-> the browser's binary options and responses (the native helpers where the browser has them) */
+function createOpts(o) {
+  const P = root.PublicKeyCredential;
+  if (P && typeof P.parseCreationOptionsFromJSON === 'function') return P.parseCreationOptionsFromJSON(o);
+  return { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
+    excludeCredentials: (o.excludeCredentials || []).map(c => ({ ...c, id: unb64u(c.id) })) };
+}
+function getOpts(o) {
+  const P = root.PublicKeyCredential;
+  if (P && typeof P.parseRequestOptionsFromJSON === 'function') return P.parseRequestOptionsFromJSON(o);
+  return { ...o, challenge: unb64u(o.challenge), allowCredentials: (o.allowCredentials || []).map(c => ({ ...c, id: unb64u(c.id) })) };
+}
+function credJSON(c) {
+  if (typeof c.toJSON === 'function') { try { return c.toJSON(); } catch (e) { /* below */ } }
+  const r = c.response, out = { id: c.id, rawId: b64u(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {}, authenticatorAttachment: c.authenticatorAttachment || undefined };
+  if (r.attestationObject) out.response = { clientDataJSON: b64u(r.clientDataJSON), attestationObject: b64u(r.attestationObject), transports: r.getTransports ? r.getTransports() : undefined };
+  else out.response = { clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : undefined };
+  return out;
+}
+
+class ApiError extends Error { constructor(status, code, body) { super(code || 'http_' + status); this.status = status; this.code = code; this.body = body; } }
+
+/* env: { fetch, ls (getItem/setItem/removeItem), base, now, credentials (navigator.credentials), setTimeout, clearTimeout } */
+function make(env) {
+  const ls = env.ls, now = env.now || (() => Date.now());
+  const T = { set: env.setTimeout || root.setTimeout.bind(root), clear: env.clearTimeout || root.clearTimeout.bind(root) };
+  const read = (k, d) => { try { const v = JSON.parse(ls.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+  const write = (k, v) => { try { ls.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+  const base = String(env.base || '').replace(/\/+$/, '');
+  let A = read('pdt-acct', null);
+  if (!A || typeof A.token !== 'string' || !A.user) A = null;
+  let OB = read('pdt-outbox', {}); if (!OB || typeof OB !== 'object' || Array.isArray(OB)) OB = {};
+  const S = { busy: false, timer: 0, wait: 0, full: false, lastErr: null, getDoc: null, onchange: null, onauth: null };
+  const saveA = () => { if (A) write('pdt-acct', A); else ls.removeItem('pdt-acct'); };
+  const saveOB = () => write('pdt-outbox', OB);
+  const changed = () => { if (S.onchange) try { S.onchange(status()); } catch (e) { /* the page's problem */ } };
+
+  async function api(method, path, body) {
+    if (!base) throw new ApiError(0, 'off');
+    const h = { 'Content-Type': 'application/json' };
+    if (A) h.Authorization = 'Bearer ' + A.token;
+    let r;
+    try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit' }); }
+    catch (e) { throw new ApiError(0, 'network'); }
+    let j = null; try { j = await r.json(); } catch (e) { /* empty */ }
+    if (r.status === 401 && A && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) { A = null; saveA(); if (S.onauth) S.onauth(null); changed(); }
+    if (!r.ok) throw new ApiError(r.status, j && j.error, j);
+    return j;
+  }
+
+  function status() {
+    return { enabled: !!base, signedIn: !!A, user: A ? A.user : null, pending: Object.keys(OB).length, busy: S.busy, full: S.full, error: S.lastErr };
+  }
+  function start(tok, user) {
+    A = { token: tok, user, after: 0, ver: {} };
+    saveA(); if (S.onauth) S.onauth(user); changed();
+    return user;
+  }
+  async function signUp(name) {
+    const o = await api('POST', '/api/auth/register/options', { name });
+    const c = await env.credentials.create({ publicKey: createOpts(o.options) });
+    const r = await api('POST', '/api/auth/register/verify', { cid: o.cid, response: credJSON(c) });
+    return start(r.token, r.user);
+  }
+  async function signIn() {
+    const o = await api('POST', '/api/auth/login/options', {});
+    const c = await env.credentials.get({ publicKey: getOpts(o.options), mediation: 'optional' });
+    const r = await api('POST', '/api/auth/login/verify', { cid: o.cid, response: credJSON(c) });
+    return start(r.token, r.user);
+  }
+  async function addPasskey() {
+    const o = await api('POST', '/api/auth/passkey/options', {});
+    const c = await env.credentials.create({ publicKey: createOpts(o.options) });
+    return api('POST', '/api/auth/passkey/verify', { cid: o.cid, response: credJSON(c) });
+  }
+  /* Signing out keeps this device's history and drops what was still waiting to go up */
+  async function signOut() {
+    try { if (A) await api('POST', '/api/auth/logout', {}); } catch (e) { /* the token goes either way */ }
+    A = null; OB = {}; saveA(); saveOB(); T.clear(S.timer); if (S.onauth) S.onauth(null); changed();
+  }
+  /* Google: the API sends back a Google URL; the page goes there and comes back with #acct=<grant> (or #acct-err=,
+     #acct-linked=). link: add Google to the signed-in account instead of signing in. */
+  async function config() { try { return await api('GET', '/api/config'); } catch (e) { return { google: false }; } }
+  async function googleUrl(link) { if (link && !A) throw new ApiError(401, 'auth'); return (await api('POST', '/api/auth/google/start', {})).url; }
+  /* The hash Google's round trip left: { kind: 'in'|'linked'|'error', user?, code? } or null when there is none */
+  async function fromHash(hash) {
+    const m = /^#?(acct|acct-err|acct-linked)=([A-Za-z0-9_-]{1,80})$/.exec(String(hash || ''));
+    if (!m) return null;
+    if (m[1] === 'acct-err') return { kind: 'error', code: m[2] };
+    if (m[1] === 'acct-linked') return { kind: 'linked', code: m[2] };
+    const saved = A; A = null; // the grant names its own account
+    try { const r = await api('POST', '/api/auth/grant', { cid: m[2] }); return { kind: 'in', user: start(r.token, r.user) }; }
+    catch (e) { A = saved; return { kind: 'error', code: e.code || 'grant' }; }
+  }
+  async function erase() { await api('DELETE', '/api/me'); A = null; OB = {}; saveA(); saveOB(); if (S.onauth) S.onauth(null); changed(); }
+  const me = () => api('GET', '/api/me');
+
+  /* ---------- hands and runs ---------- */
+  function queue(id, op) {
+    if (!A || typeof id !== 'string') return;
+    OB[id] = op; saveOB(); kick(1500);
+  }
+  function queueAll(ids) { if (!A) return 0; let n = 0; for (const id of ids) if (typeof id === 'string' && !OB[id]) { OB[id] = 'set'; n++; } saveOB(); kick(500); return n; }
+  function kick(ms) { if (!A || S.busy) return; T.clear(S.timer); S.timer = T.set(flush, Math.max(ms, S.wait)); }
+  /* Send the outbox. Stops on a network error (backoff up to a minute) or a full account. */
+  async function flush() {
+    if (!A || S.busy) return;
+    S.busy = true; changed();
+    try {
+      for (;;) {
+        const ids = Object.keys(OB).slice(0, BATCH);
+        if (!ids.length || S.full) break;
+        const ops = [], sent = {};
+        for (const id of ids) {
+          sent[id] = OB[id];
+          if (OB[id] === 'del') { ops.push({ id, del: 1 }); continue; }
+          const d = S.getDoc ? S.getDoc(id) : null;
+          if (d) ops.push({ id, data: d });
+        }
+        if (ops.length) {
+          try { await api('POST', '/api/docs', { ops }); S.wait = 0; S.lastErr = null; }
+          catch (e) {
+            if (e.status === 413 && e.code === 'account_full') { S.full = true; S.lastErr = 'full'; break; }
+            if (e.status === 413 || e.status === 400) { // one bad doc must not block the rest: send one by one, drop what is refused
+              for (const o of ops) { try { await api('POST', '/api/docs', { ops: [o] }); } catch (e2) { if (e2.status !== 413 && e2.status !== 400) throw e2; } }
+            } else throw e;
+          }
+        }
+        for (const id of ids) if (OB[id] === sent[id]) delete OB[id]; // changed again while sending: send again
+        saveOB(); changed();
+      }
+    } catch (e) {
+      S.lastErr = e.code || 'error';
+      if (A && e.status !== 401) { S.wait = Math.min(60000, (S.wait || 1000) * 2); S.busy = false; kick(S.wait); }
+    } finally { S.busy = false; changed(); }
+  }
+  /* What other devices changed since the last pull: { docs: [data], dels: [id] }. Docs still waiting in the outbox
+     keep this device's copy. */
+  async function pull() {
+    if (!A) return null;
+    const docs = [], dels = [];
+    let after = A.after || 0;
+    for (let i = 0; i < 400; i++) {
+      const r = await api('GET', '/api/docs?after=' + after);
+      for (const d of r.docs) { if (OB[d.id]) continue; if (d.del) dels.push(d.id); else if (d.data && d.data.id === d.id) docs.push(d.data); }
+      after = r.next;
+      if (!r.more) break;
+    }
+    if (A) { A.after = after; saveA(); }
+    return { docs, dels };
+  }
+
+  /* ---------- ledgers ---------- */
+  /* Merge the server's copy into local (merge(local, remote) → merged), then write the result back unless it matches.
+     Returns the merged ledger. A version conflict re-reads and merges again (three tries). */
+  async function syncMeta(k, local, merge, same) {
+    if (!A || !META.includes(k)) return local;
+    let cur = null;
+    try { const all = await api('GET', '/api/meta'); cur = all[k] || { v: null, ver: 0 }; }
+    catch (e) { return local; }
+    let mine = local;
+    for (let i = 0; i < 3; i++) {
+      mine = cur.v ? merge(mine, cur.v) : mine;
+      if (cur.v && same && same(mine, cur.v)) { A.ver[k] = cur.ver; saveA(); return mine; }
+      try { const r = await api('PUT', '/api/meta/' + k, { v: mine, ver: cur.ver }); if (A) { A.ver[k] = r.ver; saveA(); } return mine; }
+      catch (e) { if (e.status === 409 && e.body && e.body.cur) { cur = e.body.cur; continue; } return mine; }
+    }
+    return mine;
+  }
+
+  return { status, signUp, signIn, config, googleUrl, fromHash, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+    get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
+}
+
+function apiBase() {
+  try { const o = root.localStorage && root.localStorage.getItem('pdt-api'); if (o) return o; } catch (e) { /* none */ }
+  const m = root.document && root.document.querySelector('meta[name="pt-api"]');
+  return m ? m.getAttribute('content') || '' : '';
+}
+
+root.PT.CLOUD = { make, apiBase, b64u, unb64u, createOpts, getOpts, credJSON, BATCH, META };
+})(typeof window !== 'undefined' ? window : globalThis);

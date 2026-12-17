@@ -1,0 +1,327 @@
+/* Poker Trainer account and sync API (ADR-015): passkey sign-in, bearer sessions, and offline-first sync of hands,
+   runs and the three ledgers. Every route answers JSON; errors are { error: code }. */
+import {
+  generateRegistrationOptions, verifyRegistrationResponse,
+  generateAuthenticationOptions, verifyAuthenticationResponse,
+} from '@simplewebauthn/server';
+
+export const LIMITS = {
+  body: 1 << 20,          // bytes per request
+  doc: 48 * 1024,         // bytes per hand or run
+  batch: 50,              // docs per PUT
+  docs: 20000,            // live docs per account
+  pull: 500,              // docs per pull page
+  meta: 512 * 1024,       // bytes per ledger
+  name: 40,               // display name characters
+  creds: 10,              // passkeys per account
+};
+export const META_KEYS = ['elo', 'ladder', 'daily'];
+const CHALLENGE_MS = 5 * 60 * 1000, SESSION_MS = 180 * 24 * 3600 * 1000;
+const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const rand = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
+const sha = async s => b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+
+class HttpError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
+const fail = (status, code) => { throw new HttpError(status, code); };
+
+const origins = env => String(env.ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+function cors(req, env) {
+  const o = req.headers.get('Origin');
+  const h = { 'Vary': 'Origin' };
+  if (o && origins(env).includes(o)) Object.assign(h, {
+    'Access-Control-Allow-Origin': o,
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Access-Control-Max-Age': '600',
+  });
+  return h;
+}
+const json = (body, status, extra) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra } });
+
+async function body(req) {
+  const n = +req.headers.get('Content-Length');
+  if (n > LIMITS.body) fail(413, 'too_large');
+  const t = await req.text();
+  if (t.length > LIMITS.body) fail(413, 'too_large');
+  try { const v = JSON.parse(t || '{}'); if (!v || typeof v !== 'object' || Array.isArray(v)) fail(400, 'bad_json'); return v; }
+  catch (e) { if (e instanceof HttpError) throw e; fail(400, 'bad_json'); }
+}
+
+/* The page that asks: its origin must be listed, and its host is the passkey's domain (rpID) */
+function site(req, env) {
+  const o = req.headers.get('Origin');
+  if (!o || !origins(env).includes(o)) fail(403, 'origin');
+  return { origin: o, rp: new URL(o).hostname };
+}
+
+async function session(req, env) {
+  const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.get('Authorization') || '');
+  if (!m) fail(401, 'auth');
+  const row = await env.DB.prepare('SELECT s.user, u.name, u.plan, s.hash FROM sessions s JOIN users u ON u.id = s.user WHERE s.hash = ? AND s.exp > ?').bind(await sha(m[1]), Date.now()).first();
+  if (!row) fail(401, 'auth');
+  return row;
+}
+async function newSession(env, user) {
+  const tok = rand(32), now = Date.now();
+  await env.DB.prepare('INSERT INTO sessions (hash, user, created, exp) VALUES (?, ?, ?, ?)').bind(await sha(tok), user, now, now + SESSION_MS).run();
+  return tok;
+}
+async function takeChallenge(env, id, kind, s) {
+  if (typeof id !== 'string' || !ID_RE.test(id)) fail(400, 'challenge');
+  const c = await env.DB.prepare('DELETE FROM challenges WHERE id = ? RETURNING *').bind(id).first(); // single use
+  if (!c || c.kind !== kind || c.exp < Date.now() || c.origin !== s.origin) fail(400, 'challenge');
+  return c;
+}
+async function putChallenge(env, kind, challenge, s, user = null, name = null) {
+  const id = rand(16), now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(now),
+    env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, name, rp, origin, exp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, challenge, kind, user, name, s.rp, s.origin, now + CHALLENGE_MS),
+  ]);
+  return id;
+}
+const cleanName = n => { const s = String(n == null ? '' : n).replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, LIMITS.name); if (!s) fail(400, 'name'); return s; };
+const credOf = r => ({ id: r.id, publicKey: unb64u(r.pubkey), counter: r.counter, transports: r.transports ? JSON.parse(r.transports) : undefined });
+
+/* ---------- passkeys ---------- */
+async function registerOptions(req, env, user) {
+  const s = site(req, env), b = await body(req);
+  let uid, name, exclude = [];
+  if (user) {
+    uid = user.user; name = user.name;
+    const rows = (await env.DB.prepare('SELECT id, transports FROM creds WHERE user = ?').bind(uid).all()).results;
+    if (rows.length >= LIMITS.creds) fail(400, 'too_many_passkeys');
+    exclude = rows.map(r => ({ id: r.id, transports: r.transports ? JSON.parse(r.transports) : undefined }));
+  } else { uid = rand(16); name = cleanName(b.name); }
+  const opts = await generateRegistrationOptions({
+    rpName: env.RP_NAME || 'Poker Trainer', rpID: s.rp, userName: name, userDisplayName: name,
+    userID: new TextEncoder().encode(uid), attestationType: 'none', excludeCredentials: exclude,
+    authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+  });
+  const cid = await putChallenge(env, user ? 'add' : 'reg', opts.challenge, s, uid, name);
+  return { cid, options: opts };
+}
+async function registerVerify(req, env, user) {
+  const s = site(req, env), b = await body(req);
+  const c = await takeChallenge(env, b.cid, user ? 'add' : 'reg', s);
+  if (user && c.user !== user.user) fail(400, 'challenge');
+  let v;
+  try { v = await verifyRegistrationResponse({ response: b.response, expectedChallenge: c.challenge, expectedOrigin: s.origin, expectedRPID: s.rp, requireUserVerification: false }); }
+  catch (e) { fail(400, 'passkey'); }
+  if (!v.verified || !v.registrationInfo) fail(400, 'passkey');
+  const cr = v.registrationInfo.credential, now = Date.now();
+  if (await env.DB.prepare('SELECT 1 FROM creds WHERE id = ?').bind(cr.id).first()) fail(409, 'passkey_exists');
+  const st = [];
+  if (!user) st.push(env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(c.user, c.name, now));
+  st.push(env.DB.prepare('INSERT INTO creds (id, user, pubkey, counter, transports, rp, created) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(cr.id, c.user, b64u(cr.publicKey), cr.counter || 0, cr.transports ? JSON.stringify(cr.transports) : null, s.rp, now));
+  await env.DB.batch(st);
+  if (user) return { ok: true };
+  return { token: await newSession(env, c.user), user: { id: c.user, name: c.name, plan: 'free' } };
+}
+async function loginOptions(req, env) {
+  const s = site(req, env);
+  const opts = await generateAuthenticationOptions({ rpID: s.rp, userVerification: 'preferred', allowCredentials: [] });
+  return { cid: await putChallenge(env, 'login', opts.challenge, s), options: opts };
+}
+async function loginVerify(req, env) {
+  const s = site(req, env), b = await body(req);
+  const c = await takeChallenge(env, b.cid, 'login', s);
+  const id = b.response && b.response.id;
+  if (typeof id !== 'string' || id.length > 1400) fail(400, 'passkey');
+  const row = await env.DB.prepare('SELECT * FROM creds WHERE id = ? AND rp = ?').bind(id, s.rp).first();
+  if (!row) fail(401, 'unknown_passkey');
+  let v;
+  try { v = await verifyAuthenticationResponse({ response: b.response, expectedChallenge: c.challenge, expectedOrigin: s.origin, expectedRPID: s.rp, credential: credOf(row), requireUserVerification: false }); }
+  catch (e) { fail(401, 'passkey'); }
+  if (!v.verified) fail(401, 'passkey');
+  await env.DB.prepare('UPDATE creds SET counter = ?, used = ? WHERE id = ?').bind(v.authenticationInfo.newCounter, Date.now(), row.id).run();
+  const u = await env.DB.prepare('SELECT id, name, plan FROM users WHERE id = ?').bind(row.user).first();
+  if (!u) fail(401, 'unknown_passkey');
+  return { token: await newSession(env, u.id), user: u };
+}
+
+/* ---------- Google (OAuth code flow with PKCE, no Google script on the page, ADR-015) ----------
+   start: the page asks for a Google URL (with its token when linking Google to the signed-in account) and goes there.
+   callback: Google sends the browser back here; the code is swapped for an ID token on a direct channel, the account is
+   found or made, and the browser returns to the page with a one-minute grant id in the hash (#acct=…).
+   grant: the page swaps the grant for a session token. */
+const G_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth', G_TOKEN = 'https://oauth2.googleapis.com/token';
+const G_ISS = ['https://accounts.google.com', 'accounts.google.com'];
+const googleOn = env => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+const cbUrl = req => new URL('/api/auth/google/callback', req.url).href;
+async function googleStart(req, env, user) {
+  if (!googleOn(env)) fail(404, 'google_off');
+  const s = site(req, env), verifier = rand(48);
+  const chal = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const state = await putChallenge(env, user ? 'glink' : 'google', verifier, s, user ? user.user : null);
+  const q = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: cbUrl(req), response_type: 'code', scope: 'openid profile',
+    state, code_challenge: chal, code_challenge_method: 'S256', prompt: 'select_account' });
+  return { url: G_AUTH + '?' + q };
+}
+function jwtBody(t) {
+  const p = String(t || '').split('.');
+  if (p.length !== 3) fail(400, 'google');
+  try { return JSON.parse(new TextDecoder().decode(unb64u(p[1]))); } catch (e) { fail(400, 'google'); }
+}
+const back = (origin, hash) => new Response(null, { status: 302, headers: { Location: origin + '/#' + hash, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+async function googleCallback(req, env) {
+  const q = new URL(req.url).searchParams, state = q.get('state') || '';
+  if (!ID_RE.test(state)) fail(400, 'challenge');
+  const c = await env.DB.prepare('DELETE FROM challenges WHERE id = ? RETURNING *').bind(state).first();
+  if (!c || (c.kind !== 'google' && c.kind !== 'glink') || c.exp < Date.now()) fail(400, 'challenge');
+  if (!q.get('code')) return back(c.origin, 'acct-err=cancelled');
+  // GOOGLE_TOKEN_URL is for tests only
+  const r = await fetch(env.GOOGLE_TOKEN_URL || G_TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code: q.get('code'), client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: cbUrl(req), grant_type: 'authorization_code', code_verifier: c.challenge }) });
+  const tj = r.ok ? await r.json() : null;
+  if (!tj || !tj.id_token) return back(c.origin, 'acct-err=google');
+  // straight from Google's token endpoint over TLS, so its signature need not be checked (OIDC Core 3.1.3.7)
+  const b = jwtBody(tj.id_token), nowS = Date.now() / 1000;
+  if (!G_ISS.includes(b.iss) || b.aud !== env.GOOGLE_CLIENT_ID || !(b.exp > nowS) || typeof b.sub !== 'string' || !b.sub) return back(c.origin, 'acct-err=google');
+  const known = await env.DB.prepare("SELECT user FROM idents WHERE provider = 'google' AND sub = ?").bind(b.sub).first();
+  let uid;
+  if (c.kind === 'glink') {
+    if (known && known.user !== c.user) return back(c.origin, 'acct-err=google_taken');
+    if (!known) await env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(b.sub, c.user, Date.now()).run();
+    return back(c.origin, 'acct-linked=google');
+  }
+  if (known) uid = known.user;
+  else {
+    uid = rand(16);
+    const name = String(b.given_name || b.name || 'Player').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, LIMITS.name) || 'Player';
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO users (id, name, created) VALUES (?, ?, ?)').bind(uid, name, Date.now()),
+      env.DB.prepare("INSERT INTO idents (provider, sub, user, created) VALUES ('google', ?, ?, ?)").bind(b.sub, uid, Date.now()),
+    ]);
+  }
+  const gid = rand(16);
+  await env.DB.prepare('INSERT INTO challenges (id, challenge, kind, user, rp, origin, exp) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(gid, '-', 'grant', uid, c.rp, c.origin, Date.now() + 60000).run();
+  return back(c.origin, 'acct=' + gid);
+}
+async function grant(req, env) {
+  const s = site(req, env), b = await body(req);
+  const c = await takeChallenge(env, b.cid, 'grant', s);
+  const u = await env.DB.prepare('SELECT id, name, plan FROM users WHERE id = ?').bind(c.user).first();
+  if (!u) fail(401, 'auth');
+  return { token: await newSession(env, u.id), user: u };
+}
+
+/* ---------- sync ---------- */
+async function pull(req, env, u) {
+  const q = new URL(req.url).searchParams, after = Math.max(0, Math.floor(+q.get('after') || 0));
+  const rows = (await env.DB.prepare('SELECT id, typ, t, data, del, seq FROM docs WHERE user = ? AND seq > ? ORDER BY seq LIMIT ?').bind(u.user, after, LIMITS.pull + 1).all()).results;
+  const more = rows.length > LIMITS.pull; if (more) rows.length = LIMITS.pull;
+  return { docs: rows.map(r => r.del ? { id: r.id, del: 1 } : { id: r.id, data: JSON.parse(r.data) }), next: rows.length ? rows[rows.length - 1].seq : after, more };
+}
+/* ops: [{ id, data }] to save, [{ id, del: 1 }] to delete. One atomic batch; seq goes up by one per op. */
+async function push(req, env, u) {
+  const b = await body(req), ops = b.ops;
+  if (!Array.isArray(ops) || !ops.length || ops.length > LIMITS.batch) fail(400, 'ops');
+  const seen = new Set(), rows = [];
+  for (const o of ops) {
+    if (!o || typeof o.id !== 'string' || !ID_RE.test(o.id) || seen.has(o.id)) fail(400, 'ops');
+    seen.add(o.id);
+    if (o.del) { rows.push({ id: o.id, del: 1 }); continue; }
+    const d = o.data;
+    if (!d || typeof d !== 'object' || Array.isArray(d) || d.id !== o.id) fail(400, 'ops');
+    const s = JSON.stringify(d);
+    if (s.length > LIMITS.doc) fail(413, 'doc_too_large');
+    rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s });
+  }
+  const adds = rows.filter(r => !r.del).length;
+  if (adds) {
+    const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first()).n;
+    if (n + adds > LIMITS.docs) {
+      const have = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0 AND id IN (${rows.filter(r => !r.del).map(() => '?').join(',')})`).bind(u.user, ...rows.filter(r => !r.del).map(r => r.id)).first()).n;
+      if (n + adds - have > LIMITS.docs) fail(413, 'account_full');
+    }
+  }
+  const st = [env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
+  rows.forEach((r, i) => st.push(env.DB.prepare(
+    `INSERT INTO docs (user, id, typ, t, data, del, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7)
+     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq`)
+    .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1)));
+  st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
+  await env.DB.batch(st);
+  return { ok: true, n: rows.length };
+}
+async function metaGet(req, env, u) {
+  const rows = (await env.DB.prepare('SELECT k, v, ver FROM meta WHERE user = ?').bind(u.user).all()).results;
+  const out = {}; for (const r of rows) out[r.k] = { v: JSON.parse(r.v), ver: r.ver };
+  return out;
+}
+/* Optimistic: the write lands only on the version the client read (0 = none yet); 409 returns the current copy to merge */
+async function metaPut(req, env, u, k) {
+  if (!META_KEYS.includes(k)) fail(404, 'not_found');
+  const b = await body(req), ver = Math.floor(+b.ver);
+  if (!Number.isInteger(ver) || ver < 0 || b.v === undefined) fail(400, 'meta');
+  const s = JSON.stringify(b.v);
+  if (s.length > LIMITS.meta) fail(413, 'too_large');
+  const r = ver === 0
+    ? await env.DB.prepare('INSERT INTO meta (user, k, v, ver) VALUES (?, ?, ?, 1) ON CONFLICT (user, k) DO NOTHING').bind(u.user, k, s).run()
+    : await env.DB.prepare('UPDATE meta SET v = ?, ver = ver + 1 WHERE user = ? AND k = ? AND ver = ?').bind(s, u.user, k, ver).run();
+  if (!r.meta.changes) {
+    const cur = await env.DB.prepare('SELECT v, ver FROM meta WHERE user = ? AND k = ?').bind(u.user, k).first();
+    return json({ error: 'conflict', cur: cur ? { v: JSON.parse(cur.v), ver: cur.ver } : { v: null, ver: 0 } }, 409);
+  }
+  return { ok: true, ver: ver + 1 };
+}
+
+async function me(req, env, u) {
+  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first();
+  const k = (await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user = ?').bind(u.user).first()).n;
+  const g = await env.DB.prepare("SELECT 1 FROM idents WHERE user = ? AND provider = 'google'").bind(u.user).first();
+  return { user: { id: u.user, name: u.name, plan: u.plan }, docs: r.n, passkeys: k, google: !!g, limits: { docs: LIMITS.docs } };
+}
+async function logout(req, env, u) { await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(u.hash).run(); return { ok: true }; }
+async function erase(req, env, u) {
+  await env.DB.batch(['docs', 'meta', 'counters', 'sessions', 'creds', 'challenges', 'idents'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user = ?`).bind(u.user))
+    .concat(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(u.user)));
+  return { ok: true };
+}
+
+async function route(req, env) {
+  const { pathname: p } = new URL(req.url), m = req.method;
+  if (m === 'POST' && p === '/api/auth/register/options') return registerOptions(req, env, null);
+  if (m === 'POST' && p === '/api/auth/register/verify') return registerVerify(req, env, null);
+  if (m === 'POST' && p === '/api/auth/login/options') return loginOptions(req, env);
+  if (m === 'POST' && p === '/api/auth/login/verify') return loginVerify(req, env);
+  if (m === 'GET' && p === '/api/health') return { ok: true };
+  if (m === 'GET' && p === '/api/config') return { google: googleOn(env) };
+  if (m === 'POST' && p === '/api/auth/google/start' && !req.headers.get('Authorization')) return googleStart(req, env, null);
+  if (m === 'GET' && p === '/api/auth/google/callback') return googleCallback(req, env);
+  if (m === 'POST' && p === '/api/auth/grant') return grant(req, env);
+  const u = await session(req, env);
+  if (m === 'POST' && p === '/api/auth/passkey/options') return registerOptions(req, env, u);
+  if (m === 'POST' && p === '/api/auth/passkey/verify') return registerVerify(req, env, u);
+  if (m === 'POST' && p === '/api/auth/google/start') return googleStart(req, env, u);
+  if (m === 'POST' && p === '/api/auth/logout') return logout(req, env, u);
+  if (m === 'GET' && p === '/api/me') return me(req, env, u);
+  if (m === 'DELETE' && p === '/api/me') return erase(req, env, u);
+  if (m === 'GET' && p === '/api/docs') return pull(req, env, u);
+  if (m === 'POST' && p === '/api/docs') return push(req, env, u);
+  if (m === 'GET' && p === '/api/meta') return metaGet(req, env, u);
+  const mk = /^\/api\/meta\/([a-z]+)$/.exec(p);
+  if (m === 'PUT' && mk) return metaPut(req, env, u, mk[1]);
+  fail(404, 'not_found');
+}
+
+export default {
+  async fetch(req, env) {
+    const h = cors(req, env);
+    if (req.method === 'OPTIONS') return new Response(null, { status: h['Access-Control-Allow-Origin'] ? 204 : 403, headers: h });
+    try {
+      const r = await route(req, env);
+      if (r instanceof Response) { for (const [k, v] of Object.entries(h)) r.headers.set(k, v); return r; }
+      return json(r, 200, h);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.code }, e.status, h);
+      console.error(e);
+      return json({ error: 'server' }, 500, h);
+    }
+  },
+};

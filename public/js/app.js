@@ -78,7 +78,7 @@ $('#bSettings').onclick = () => {
   $('#sUnit').value = S.unit === 'chips' ? 'chips' : 'bb'; $('#sRakePct').value = String(+S.rakePct || 0); $('#sRakeCap').value = String(S.rakeCap == null ? 3 : +S.rakeCap);
   const c = COACH.cfg();
   $('#sCoach').value = c.mode; $('#sProxy').value = c.proxyUrl; $('#sBase').value = c.baseUrl; $('#sModel').value = c.model; $('#sKey').value = COACH.key(); $('#sKeyP').checked = c.keyPersist;
-  syncCoachFields(); paintRuntime(); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
+  syncCoachFields(); paintRuntime(); paintAcct(true); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
 };
 $('#sDone').onclick = () => saveSettings();
 $('#sCancel').onclick = () => { closeSheet('#setSheet'); markTabs(); }; // leave without saving
@@ -1264,6 +1264,9 @@ const PDEL = new Set(load('pdt-pending-del', []));
 const UNDO_MS = 8000, HIST_MAX = 3000;
 /* storage.js (PDS) keeps hands and runs in IndexedDB. Until it has opened, the lists start from localStorage (or
    empty, when an earlier visit already moved them to IndexedDB) and the startup merge below fills them in. */
+/* Account sync (cloud.js); wired up below with the history loader */
+const CLD = PT.CLOUD.make({ fetch: (...a) => fetch(...a), ls: localStorage, base: window.claude && window.claude.use ? '' : PT.CLOUD.apiBase(),
+  credentials: navigator.credentials });
 const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), col: null, where: 'browser', ready: false };
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
@@ -1275,12 +1278,13 @@ function eloSave() {
   if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); }
   ELO.S = PT.ELO.replay(ELO.L);
   paintTopRate();
+  cloudMeta('elo');
 }
 function eloPut(rec) { if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
 /* The Mastery Ladder ledger (ladder.js): lesson progress, boss results and the Blunder Queue. Like the Elo ledger it
    never comes from hand history, so deletes and the history cap never remove progress. */
 const LAD = { L: PT.LADDER.sanitize(load('pdt-ladder', null)) };
-const ladSave = () => store('pdt-ladder', LAD.L);
+const ladSave = () => { store('pdt-ladder', LAD.L); cloudMeta('ladder'); };
 /* A saved hand: lesson progress, a queue review's result, and new queue items (not from drills) */
 function ladHand(rec, ds) {
   const now = Date.now();
@@ -1311,7 +1315,7 @@ function dailyPack(k) {
   if (!DLY.packs.has(k)) DLY.packs.set(k, typeof fetch !== 'function' ? Promise.resolve(null) : fetch(`daily/${k}.json`).then(r => r.ok ? r.json() : null).catch(() => { DLY.packs.delete(k); return null; })); // offline: try again next spot
   return DLY.packs.get(k);
 }
-const dlySave = () => store('pdt-daily', DLY.L);
+const dlySave = () => { store('pdt-daily', DLY.L); cloudMeta('daily'); };
 const dailyToday = () => PT.DAILY.dayKey(new Date());
 /* A day can be played from the first cup to today, never ahead */
 const dailyOpen = k => PT.DAILY.keyValid(k) && k >= PT.DAILY.EPOCH && k <= dailyToday();
@@ -1364,6 +1368,7 @@ const storePdel = () => store('pdt-pending-del', [...PDEL]);
 /* Save one changed hand or run: to IndexedDB at once, to the account once it is ready */
 async function dbSet(x) {
   PDS.put(x);
+  if (CLD.signedIn) CLD.queue(x.id, 'set');
   if (!HIST.ready) { PENDING.set(x.id, x); return; }
   if (!HIST.col) return;
   try { await HIST.col.doc(x.id).set(x); } catch (e) { console.warn('Could not save to account:', e); }
@@ -1388,6 +1393,7 @@ async function flushDeletes(only) {
       // an undo or import while an earlier batch was out took its ids off the list: leave those alone
       const batch = ids.slice(i, i + 10).filter(id => PDEL.has(id));
       if (!batch.length) continue;
+      if (CLD.signedIn) for (const id of batch) CLD.queue(id, 'del'); // the outbox keeps it until the account has it
       const res = HIST.col ? await Promise.allSettled(batch.map(id => HIST.col.doc(id).delete())) : batch.map(() => ({ status: 'fulfilled' }));
       res.forEach((r, j) => {
         const id = batch[j];
@@ -1428,6 +1434,54 @@ function rowsOf(r) {
   return list.map(d => d && typeof d.data === 'function' ? d.data() : d && d.data && typeof d.data === 'object' && !d.dec && !d.typ ? d.data : d).filter(x => x && x.id && (x.dec || x.typ === 'run'));
 }
 const stampOf = x => Math.max(x.t || 0, x.ed || 0);
+/* ---------- Account sync (cloud.js, ADR-015): off inside claude.ai, which syncs through its own account ---------- */
+CLD.S.getDoc = id => HIST.list.find(x => x.id === id) || RUNS.list.find(x => x.id === id) || null;
+const CLM = { t: {}, busy: false, last: 0 };
+const LEDGER = {
+  elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => PT.ELO.merge(a, PT.ELO.sanitize(b)) },
+  ladder: { get: () => LAD.L, set: v => { LAD.L = v; store('pdt-ladder', LAD.L); }, merge: (a, b) => PT.LADDER.merge(a, PT.LADDER.sanitize(b)) },
+  daily: { get: () => DLY.L, set: v => { DLY.L = v; store('pdt-daily', DLY.L); }, merge: (a, b) => PT.DAILY.merge(a, PT.DAILY.sanitize(b)) },
+};
+const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+async function metaSync(k) {
+  const L = LEDGER[k], before = L.get();
+  const v = await CLD.syncMeta(k, before, L.merge, sameJ);
+  if (v !== before && !sameJ(v, L.get())) L.set(v);
+}
+/* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
+function cloudMeta(k) { if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e)), 4000); }
+/* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes */
+async function cloudSync() {
+  if (!CLD.signedIn || CLM.busy) return;
+  CLM.busy = true; CLM.last = Date.now();
+  try {
+    const r = await CLD.pull();
+    if (r && (r.docs.length || r.dels.length)) {
+      const gone = new Set(r.dels.filter(id => !LIVE[id]));
+      const hById = new Map(HIST.list.map(x => [x.id, x])), rById = new Map(RUNS.list.map(x => [x.id, x])), chg = [];
+      for (const raw of r.docs) {
+        const x = raw.dec ? BK.hand(raw) : raw.typ === 'run' ? BK.run(raw) : null; // the same checks as a backup import
+        if (!x || PDEL.has(x.id)) continue;
+        if (x.dec) { const l = hById.get(x.id); if (!l) hById.set(x.id, x); else if (stampOf(x) > stampOf(l)) { Object.assign(l, x); chg.push(l); } }
+        else if (x.typ === 'run') { const l = rById.get(x.id); if (!l) rById.set(x.id, x); else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
+      }
+      HIST.list = [...hById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
+      if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
+      RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
+      storeHands(); storeRuns();
+      for (const x of chg) PDS.put(x);
+    }
+    for (const k of Object.keys(LEDGER)) await metaSync(k);
+    CLD.flush();
+  } catch (e) { console.warn('Account sync:', e); }
+  finally { CLM.busy = false; if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct(); }
+}
+/* Signed in on this device: everything kept here goes up to the account too */
+const cloudUpAll = () => { CLM.fresh = false; CLD.queueAll(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id))); };
+CLD.S.onauth = u => { if (!u) return; if (!HIST.ready) { CLM.fresh = true; return; } cloudUpAll(); cloudSync(); }; // before loading: once loaded
+CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
+window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });
 /* A run copy from storage replaces the one in memory when it has played further or finished; a summary written
    elsewhere is taken on its own. Returns true when it changed the run in memory. */
 function mergeRun(l, x) {
@@ -1492,6 +1546,7 @@ async function loadLocal() {
   for (const x of PENDING.values()) if (!PDEL.has(x.id)) dbSet(x);
   PENDING.clear();
   flushDeletes(PDEL_OLD); // deletes from before a reload: their undo window is over
+  if (CLD.signedIn) { if (CLM.fresh) cloudUpAll(); cloudSync(); }
   if ([...PDEL].some(id => !PDEL_OLD.has(id))) { clearTimeout(pdelT); pdelT = setTimeout(flushDeletes, Math.max(0, pdelLast + UNDO_MS + 1000 - Date.now())); } // made while loading
   if (typeof refreshView === 'function') refreshView();
 })();
