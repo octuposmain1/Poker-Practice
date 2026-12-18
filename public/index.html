@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The account and sync API (api/, ADR-015). Empty keeps accounts off; set it to the API Worker's address, e.g. https://poker-practice-api.<you>.workers.dev -->
+<meta name="pt-api" content="">
 <title>Calculated · poker decision trainer</title>
 <style>
 /* Direction E: a solver-lab workspace with a chess-style coach.
@@ -376,7 +378,8 @@ body{padding-left:80px}
 .sheet.page .in{background:none;border:0;border-radius:0;width:min(860px,100%);max-height:none;overflow:visible;margin:0 auto;padding:24px 24px 64px}
 .pghead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.pghead h2{margin:0;font-size:26px}
 .sgrp{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:14px 0}
-.sgrp h3{margin:0 0 10px;font-size:17px}.sgrp h4{margin:18px 0 8px;font-size:15px;color:var(--ink)}
+.sgrp h3{margin:0 0 10px;font-size:17px}
+#acctBody .acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}#acctBody .fld{max-width:320px}#acctBody .btn.danger{border-color:var(--bad,#e5484d);color:var(--bad,#e5484d)}.sgrp h4{margin:18px 0 8px;font-size:15px;color:var(--ink)}
 .sgrp.adv summary{list-style:none;display:flex;align-items:baseline;gap:12px;cursor:pointer;min-height:32px}.sgrp.adv summary::-webkit-details-marker{display:none}
 .sgrp.adv summary h3{margin:0}.sgrp.adv summary::after{content:"▾";margin-left:auto;color:var(--mute)}.sgrp.adv[open] summary::after{content:"▴"}
 @media(max-width:1100px){.accrow{grid-template-columns:minmax(0,1fr)}}
@@ -492,6 +495,7 @@ body{padding-left:80px}
   <label class="chk"><input type="checkbox" id="sFour"> Four-colour deck (blue diamonds, green clubs)</label>
   <label class="chk"><input type="checkbox" id="sHideT"> Hide opponent styles until each hand ends</label>
   </section>
+  <section class="sgrp" id="sAcct" hidden aria-labelledby="sAcctT"><h3 id="sAcctT">Account</h3><div id="acctBody" aria-live="polite"></div></section>
   <details class="sgrp adv" id="sAdv"><summary><h3>Advanced</h3><span class="muted">Grading engine, rake, AI coach</span></summary>
   <h4>Grading engine</h4>
   <div class="form">
@@ -538,6 +542,7 @@ body{padding-left:80px}
 <script src="js/pools.js"></script>
 <script src="js/ladder.js"></script>
 <script src="js/daily.js"></script>
+<script src="js/cloud.js"></script>
 <script src="js/storage.js"></script>
 <script src="js/coach.js"></script>
 <script src="js/solver.js"></script>

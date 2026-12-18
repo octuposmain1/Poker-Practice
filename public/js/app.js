@@ -78,7 +78,7 @@ $('#bSettings').onclick = () => {
   $('#sUnit').value = S.unit === 'chips' ? 'chips' : 'bb'; $('#sRakePct').value = String(+S.rakePct || 0); $('#sRakeCap').value = String(S.rakeCap == null ? 3 : +S.rakeCap);
   const c = COACH.cfg();
   $('#sCoach').value = c.mode; $('#sProxy').value = c.proxyUrl; $('#sBase').value = c.baseUrl; $('#sModel').value = c.model; $('#sKey').value = COACH.key(); $('#sKeyP').checked = c.keyPersist;
-  syncCoachFields(); paintRuntime(); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
+  syncCoachFields(); paintRuntime(); paintAcct(true); openSheet('#setSheet'); markTabs(); $('#setSheet').scrollTop = 0;
 };
 $('#sDone').onclick = () => saveSettings();
 $('#sCancel').onclick = () => { closeSheet('#setSheet'); markTabs(); }; // leave without saving
@@ -688,6 +688,7 @@ function finishHand() {
     ds.forEach((d, k) => DREC.set(d, { rec, k }));
     H.rec = rec;
     if (play.kind === 'lesson') rec.les = play.les; // in memory, for a deep regrade of this hand (progress lives in the ladder ledger)
+    if (G.foreign) { FOREIGN.add(rec.id); store('pdt-foreign', [...FOREIGN]); } // dealt before an account switch: stays local
     saveHand(rec);
     if (rec.rated) eloPut(rec);
     ladHand(rec, ds);
@@ -1264,25 +1265,38 @@ const PDEL = new Set(load('pdt-pending-del', []));
 const UNDO_MS = 8000, HIST_MAX = 3000;
 /* storage.js (PDS) keeps hands and runs in IndexedDB. Until it has opened, the lists start from localStorage (or
    empty, when an earlier visit already moved them to IndexedDB) and the startup merge below fills them in. */
+/* Account sync (cloud.js); wired up below with the history loader */
+const CLD = PT.CLOUD.make({ fetch: (...a) => fetch(...a), ls: localStorage, base: window.claude && window.claude.use ? '' : PT.CLOUD.apiBase(),
+  credentials: navigator.credentials, ss: (() => { try { return sessionStorage; } catch (e) { return null; } })(), crypto: window.crypto, loc: location });
+/* Signed in to another account and not yet cleared (cloud.js sets pdt-wipe): nothing of the old one is shown while
+   the rest is cleared after loading */
+if (localStorage.getItem('pdt-wipe')) for (const k of ['pdt-history', 'pdt-runs', 'pdt-elo', 'pdt-ladder', 'pdt-daily']) try { localStorage.removeItem(k); } catch (e) { /* none */ }
+/* Sessions that were live when another account signed in here: they finish on this device and never go up */
+const FOREIGN = new Set(load('pdt-foreign', []));
+const isForeign = x => !!x && (FOREIGN.has(x.id) || (!!x.run && FOREIGN.has(x.run)));
 const HIST = { list: PDS.bootList('pdt-history').filter(x => !PDEL.has(x.id)), col: null, where: 'browser', ready: false };
 const RUNS = { list: PDS.bootList('pdt-runs').filter(x => !PDEL.has(x.id)) };
 /* The Elo ledger (elo.js): written by rated hands and their regrades only; deletes, the history cap, drills and
    replays never touch it. S: its replay (rating, peak, each decision's change) */
-const ELO = { L: PT.ELO.sanitize(load('pdt-elo', null)), S: null };
+const ELO = { L: eloFit(PT.ELO.sanitize(load('pdt-elo', null))), S: null };
 ELO.S = PT.ELO.replay(ELO.L);
+/* Compact past ADR-011's 6,000 entries, and further when the ledger would not fit the account (512 KB per ledger) */
+function eloFit(L) { PT.ELO.compact(L); if (new TextEncoder().encode(JSON.stringify(L)).length > 480000) PT.ELO.compact(L, 2000); return L; }
 function eloSave() {
-  PT.ELO.compact(ELO.L);
+  eloFit(ELO.L);
   if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); }
   ELO.S = PT.ELO.replay(ELO.L);
   paintTopRate();
+  cloudMeta('elo');
 }
-function eloPut(rec) { if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
+function eloPut(rec) { if (isForeign(rec)) return; if (PT.ELO.put(ELO.L, rec, Date.now())) eloSave(); }
 /* The Mastery Ladder ledger (ladder.js): lesson progress, boss results and the Blunder Queue. Like the Elo ledger it
    never comes from hand history, so deletes and the history cap never remove progress. */
 const LAD = { L: PT.LADDER.sanitize(load('pdt-ladder', null)) };
-const ladSave = () => store('pdt-ladder', LAD.L);
+const ladSave = () => { store('pdt-ladder', LAD.L); cloudMeta('ladder'); };
 /* A saved hand: lesson progress, a queue review's result, and new queue items (not from drills) */
 function ladHand(rec, ds) {
+  if (isForeign(rec)) return; // a session of the other account: its progress is not this account's
   const now = Date.now();
   if (rec.les && PT.LADDER.lessonPut(LAD.L, rec.les, rec, now)) { const L = PT.LADDER.lessonOf(rec.les); setTimeout(() => toast(`Lesson passed: ${L.name}.`), 400); }
   if (play.kind === 'drill' && play.review && ds.length) { play.result = PT.LADDER.qReview(LAD.L, play.review, PT.LADDER.passOf(ds[0].v), now); play.result.v = ds[0].v; }
@@ -1290,6 +1304,7 @@ function ladHand(rec, ds) {
   ladSave();
 }
 function ladRegrade(rec) {
+  if (isForeign(rec)) return;
   const now = Date.now();
   if (rec.les) PT.LADDER.lessonPut(LAD.L, rec.les, rec, now);
   PT.LADDER.qSync(LAD.L, rec, now);
@@ -1299,6 +1314,7 @@ function ladRegrade(rec) {
 }
 /* A finished boss run's result, from its saved hands (again after a late regrade) */
 function ladBoss(run) {
+  if (isForeign(run)) return null; // a boss run of the account this device had before: not this account's ladder
   const decs = HIST.list.filter(r => r.run === run.id).flatMap(r => r.dec);
   const r = PT.LADDER.bossPut(LAD.L, run, decs, Date.now());
   ladSave();
@@ -1311,7 +1327,7 @@ function dailyPack(k) {
   if (!DLY.packs.has(k)) DLY.packs.set(k, typeof fetch !== 'function' ? Promise.resolve(null) : fetch(`daily/${k}.json`).then(r => r.ok ? r.json() : null).catch(() => { DLY.packs.delete(k); return null; })); // offline: try again next spot
   return DLY.packs.get(k);
 }
-const dlySave = () => store('pdt-daily', DLY.L);
+const dlySave = () => { store('pdt-daily', DLY.L); cloudMeta('daily'); };
 const dailyToday = () => PT.DAILY.dayKey(new Date());
 /* A day can be played from the first cup to today, never ahead */
 const dailyOpen = k => PT.DAILY.keyValid(k) && k >= PT.DAILY.EPOCH && k <= dailyToday();
@@ -1364,7 +1380,8 @@ const storePdel = () => store('pdt-pending-del', [...PDEL]);
 /* Save one changed hand or run: to IndexedDB at once, to the account once it is ready */
 async function dbSet(x) {
   PDS.put(x);
-  if (!HIST.ready) { PENDING.set(x.id, x); return; }
+  if (!HIST.ready) { PENDING.set(x.id, x); return; } // replayed through here once the lists are loaded
+  if (CLD.signedIn && !isForeign(x)) CLD.queue(x.id, 'set'); // a session of the other account stays here
   if (!HIST.col) return;
   try { await HIST.col.doc(x.id).set(x); } catch (e) { console.warn('Could not save to account:', e); }
 }
@@ -1388,6 +1405,7 @@ async function flushDeletes(only) {
       // an undo or import while an earlier batch was out took its ids off the list: leave those alone
       const batch = ids.slice(i, i + 10).filter(id => PDEL.has(id));
       if (!batch.length) continue;
+      if (CLD.signedIn) for (const id of batch) CLD.queue(id, 'del'); // the outbox keeps it until the account has it
       const res = HIST.col ? await Promise.allSettled(batch.map(id => HIST.col.doc(id).delete())) : batch.map(() => ({ status: 'fulfilled' }));
       res.forEach((r, j) => {
         const id = batch[j];
@@ -1406,7 +1424,7 @@ async function flushDeletes(only) {
   }
 }
 function saveHand(rec) {
-  HIST.list.unshift(rec); if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX; storeHands(); dbSet(rec);
+  HIST.list.unshift(rec); trimHist(); storeHands(); dbSet(rec);
   // the 300-hand limit is localStorage's; IndexedDB keeps HIST_MAX
   if (HIST.ready && HIST.where === 'browser' && !idbOn() && HIST.list.length >= 250 && !HIST.warned) { HIST.warned = true; toast(`${HIST.list.length} hands saved in this browser, which keeps the newest 300. Export a backup from History to keep older ones.`); }
 }
@@ -1428,6 +1446,191 @@ function rowsOf(r) {
   return list.map(d => d && typeof d.data === 'function' ? d.data() : d && d.data && typeof d.data === 'object' && !d.dec && !d.typ ? d.data : d).filter(x => x && x.id && (x.dec || x.typ === 'run'));
 }
 const stampOf = x => Math.max(x.t || 0, x.ed || 0);
+/* ---------- Account sync (cloud.js, ADR-015): off inside claude.ai, which syncs through its own account ---------- */
+CLD.S.getDoc = id => HIST.list.find(x => x.id === id) || RUNS.list.find(x => x.id === id) || null;
+CLD.S.ready = () => HIST.ready;
+/* Is copy x ahead of copy y? A run by its progress (as mergeRun takes it), a hand by its edit stamp */
+function docAhead(x, y) {
+  if (x.typ !== 'run') return stampOf(x) > stampOf(y);
+  const hx = x.hands || 0, hy = y.hands || 0, lx = x.status === 'live', ly = y.status === 'live';
+  if (hx !== hy) return hx > hy; // played further
+  if (lx !== ly) return !lx;     // finished
+  if (!!x.summary !== !!y.summary) return !!x.summary; // same progress: a summary, then the newer edit (as the server)
+  return stampOf(x) > stampOf(y);
+}
+/* A pulled copy replaces this device's queued change only when it is ahead; never for a run being played here, or a
+   doc this device no longer has (its delete is on the way) */
+CLD.S.keepRemote = d => { const l = CLD.S.getDoc(d.id); return !!l && !LIVE[d.id] && docAhead(d, l); };
+const CLM = { p: {}, t: {}, back: {}, busy: false, last: 0, wait: [] };
+const LEDGER = {
+  elo: { get: () => ELO.L, set: v => { ELO.L = v; PT.ELO.compact(ELO.L); if (!store('pdt-elo', ELO.L)) { PT.ELO.compact(ELO.L, 2000); store('pdt-elo', ELO.L); } ELO.S = PT.ELO.replay(ELO.L); paintTopRate(); }, merge: (a, b) => eloFit(PT.ELO.merge(a, PT.ELO.sanitize(b))) }, // compacted before it is sent (512 KB cap)
+  ladder: { get: () => LAD.L, set: v => { LAD.L = v; store('pdt-ladder', LAD.L); }, merge: (a, b) => PT.LADDER.merge(a, PT.LADDER.sanitize(b)) },
+  daily: { get: () => DLY.L, set: v => { DLY.L = v; store('pdt-daily', DLY.L); }, merge: (a, b) => PT.DAILY.merge(a, PT.DAILY.sanitize(b)) },
+};
+const sameJ = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/* Merge one ledger with the account's copy (cur: already read) and write it back. A failure is retried in half a
+   minute and reported; a ledger that changed meanwhile is merged and sent again. */
+function metaSync(k, cur) {
+  const p = metaRun(k, cur);
+  CLM.p[k] = p; p.catch(() => {}).finally(() => { if (CLM.p[k] === p) CLM.p[k] = null; });
+  return p;
+}
+async function metaRun(k, cur) {
+  clearTimeout(CLM.t[k]); CLM.t[k] = 0; // this sync covers what a waiting one would send
+  const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before), uid = CLD.user && CLD.user.id;
+  let v;
+  try { v = await CLD.syncMeta(k, JSON.parse(snap), L.merge, sameJ, cur); } // a copy: the merge never touches the live ledger
+  catch (e) {
+    // retried with backoff (30 s, doubling to 10 min); a ledger too big for the account waits until it changes
+    if (CLD.signedIn && CLD.user.id === uid && e.code !== 'too_large' && e.code !== 'switched') { const ms = CLM.back[k] = Math.min(600000, (CLM.back[k] || 15000) * 2); clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(() => {}), ms); }
+    throw e;
+  }
+  CLM.back[k] = 0;
+  if (!CLD.signedIn || CLD.user.id !== uid) return;
+  dirtyMeta(k, false);
+  // a hand or regrade changed the ledger while this was out (or a merge changed it in place): merge, store, send again
+  if (L.get() !== before || JSON.stringify(L.get()) !== snap) { L.set(L.merge(L.get(), v)); cloudMeta(k); }
+  else if (JSON.stringify(v) !== snap) L.set(v);
+  else return;
+  if (!CLM.busy && typeof refreshView === 'function') refreshView(); // another device's progress, shown now
+}
+/* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
+/* Ledgers changed here and not yet in the account: kept across reloads, so sign-out still sends them */
+function dirtyMeta(k, on) {
+  const d = load('pdt-metadirty', {});
+  if (k == null) { for (const x of Object.keys(d)) delete d[x]; } else if (on) d[k] = 1; else delete d[k];
+  try { if (Object.keys(d).length) store('pdt-metadirty', d); else localStorage.removeItem('pdt-metadirty'); } catch (e) { /* none */ }
+}
+function cloudMeta(k) { dirtyMeta(k, true); if (!CLD.signedIn) return; clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(e => console.warn('Ledger sync:', e && e.code || e)), 4000); }
+/* Bring in what other devices changed, merge the ledgers, then send this device's waiting changes. Right after a
+   sign-in (CLD.needsUp, kept until done so a failed first pass is retried): afterwards, queue what this device has that
+   the account lacks or holds an older copy of. Every step checks that the account is still the one it started with.
+   Returns the error that stopped it, if any. */
+function cloudSync() {
+  if (!CLD.signedIn || !HIST.ready) return Promise.resolve(null);
+  if (CLM.busy) { CLM.again = true; return new Promise(r => CLM.wait.push(r)); } // answered by the pass that follows this one
+  return cloudPass();
+}
+/* Back to HIST_MAX hands, keeping any still waiting to go up (dropping them would lose them). True if it trimmed. */
+function trimHist(mine) {
+  if (HIST.list.length <= HIST_MAX) return false;
+  const keep = HIST.list.slice(0, HIST_MAX).concat(HIST.list.slice(HIST_MAX).filter(x => CLD.queued(x.id) || (mine && mine(x))));
+  const cut = keep.length < HIST.list.length; HIST.list = keep; return cut;
+}
+async function cloudPass() {
+  CLM.busy = true; CLM.last = Date.now();
+  let err = null, uid = null;
+  const same = () => CLD.signedIn && CLD.user.id === uid;
+  try {
+    if (CLM.wipeP) await CLM.wipeP; // another account's history is still being cleared
+    if (!CLD.signedIn) return null; // signed out meanwhile
+    if (localStorage.getItem('pdt-wipe')) { // the other account's history is not cleared yet: nothing syncs until it is
+      try { await PDS.clear(); for (const x of RUNS.list) PDS.put(x); await PDS.settle(); localStorage.removeItem('pdt-wipe'); }
+      catch (e) { err = { code: 'storage' }; return err; }
+      if (!CLD.signedIn) return null;
+    }
+    uid = CLD.user.id;
+    const up = CLD.needsUp(), r = await CLD.pull();
+    if (!r || !same()) return null;
+    // the first pass can take several pulls (r.more): what each saw is kept until the account has this device's copies
+    if (!up || !CLM.seen || CLM.seen.uid !== uid) CLM.seen = up ? { uid, m: new Map() } : null;
+    const remote = CLM.seen ? CLM.seen.m : new Map();
+    let stored = new Set(); // pulled ids this device kept: only their queued saves are dropped
+    // after a resync, what the account no longer has is gone here too (its delete was pruned before this device saw it)
+    const lost = r.live ? HIST.list.concat(RUNS.list).filter(x => !isForeign(x)).map(x => x.id).filter(id => !r.live.has(id) && !LIVE[id] && !PDEL.has(id) && !CLD.queued(id)) : [];
+    if (r.docs.length || r.dels.length || lost.length) {
+      const gone = new Set(r.dels.filter(id => !LIVE[id]).concat(lost));
+      const hById = new Map(HIST.list.map(x => [x.id, x])), rById = new Map(RUNS.list.map(x => [x.id, x])), chg = [];
+      for (const raw of r.docs) {
+        const x = raw.dec ? BK.hand(raw) : raw.typ === 'run' ? BK.run(raw) : null; // the same checks as a backup import
+        if (!x) continue;
+        remote.set(x.id, x);
+        if (PDEL.has(x.id)) continue;
+        if (x.dec) {
+          const l = hById.get(x.id);
+          if (!l) { hById.set(x.id, x); chg.push(x); }
+          else if (stampOf(x) > stampOf(l)) { for (const k of Object.keys(l)) if (!(k in x)) delete l[k]; Object.assign(l, x); chg.push(l); } // a cleared note or star clears here too
+        } else { const l = rById.get(x.id); if (!l) { rById.set(x.id, x); chg.push(x); } else if (!LIVE[x.id] && mergeRun(l, x)) chg.push(l); }
+      }
+      HIST.list = [...hById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
+      trimHist(up ? x => { const y = remote.get(x.id); return !y || docAhead(x, y); } : null); // the first pass keeps this device's own older hands until they went up
+      RUNS.list = [...rById.values()].filter(x => !gone.has(x.id)).sort((a, b) => b.t - a.t);
+      storeHands(); storeRuns();
+      const kept = new Set(HIST.list.map(x => x.id).concat(RUNS.list.map(x => x.id)));
+      for (const x of chg) if (kept.has(x.id) && !PDEL.has(x.id)) stored.add(x.id); // applied here, not just pulled
+      const w = [];
+      for (const x of chg) if (kept.has(x.id)) w.push(PDS.put(x)); // new and changed ones reach IndexedDB too (past the history cap: not kept)
+      if (gone.size) w.push(PDS.del('hands', [...gone]), PDS.del('runs', [...gone]));
+      await Promise.all(w);
+      await PDS.settle(); // written, not just queued: a reload now still finds them
+      if (!same()) return null;
+    }
+    r.commit(stored); // stored: the next pull starts after these
+    if (r.more) CLM.again = true; // more than one pull holds: another pass follows
+    if (up && !r.more) { // only once everything the account has was seen
+      const mine = HIST.list.concat(RUNS.list).filter(x => { if (isForeign(x)) return false; const y = remote.get(x.id); return !y || docAhead(x, y); }); // what mergeRun would take
+      if (CLD.queueAll(mine.map(x => x.id)) >= 0) { CLD.upDone(uid); CLM.seen = null; } // else storage is full: the next pass tries again
+    }
+    const all = await CLD.metaAll();
+    for (const k of Object.keys(LEDGER)) { if (!same()) return null; try { await metaSync(k, all[k] || { v: null, ver: 0 }); } catch (e) { if (!err) err = e; } }
+    if (same()) await CLD.flush();
+    if (same() && !CLD.needsUp() && trimHist()) storeHands(); // what went up need not stay past the device's cap
+    const st = CLD.status();
+    if (!err && st.error && st.pending) err = { code: st.error };
+    if (!err && st.dropped) err = { code: 'dropped' };
+  } catch (e) {
+    console.warn('Account sync:', e); err = e;
+    if (same() && CLD.status().pending) CLD.flush().catch(() => {}); // the pull failed: what waits here still goes (with backoff)
+    if (same() && e.status !== 401) { clearTimeout(CLM.retry); CLM.retry = setTimeout(() => { if (same()) cloudSync(); }, 60000); } // and the pass is tried again
+  } finally {
+    CLM.busy = false;
+    if (typeof refreshView === 'function') refreshView();
+    if (typeof paintAcct === 'function') { const b = document.getElementById('acctBody'); paintAcct(!!(b && b.offsetParent && CLD.signedIn)); } // open: the account's counts again
+    if (CLM.again) { CLM.again = false; const w = CLM.wait.splice(0); setTimeout(() => cloudSync().then(e => w.forEach(f => f(e))), 0); } // asked for while this one ran
+    else if (CLM.wait.length) CLM.wait.splice(0).forEach(f => f(err));
+  }
+  return err;
+}
+/* Signed in on this device: pull first, then everything kept here that the account lacks goes up */
+CLD.S.onauth = u => {
+  if (typeof ACC !== 'undefined') ACC.info = null;
+  if (!u) { for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]); clearTimeout(CLM.retry); CLM.t = {}; CLM.back = {}; CLM.seen = null; } // nothing of the last session carries over
+  if (u && HIST.ready) cloudSync();
+};
+/* Signed in to another account than the one this device's history belongs to: that history and those ledgers are set
+   aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
+   the ledgers only ever grow and another player's Elo would stay in this account for good */
+function wipeLocal() {
+  HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]);
+  FOREIGN.clear(); for (const x of RUNS.list) FOREIGN.add(x.id); store('pdt-foreign', [...FOREIGN]); // what earlier switches kept is gone now
+  if (typeof play !== 'undefined' && play && play.kind === 'daily') play.replay = true; // a Daily Cup spot open now counts as practice
+  if (typeof G !== 'undefined' && G && !G.over) G.foreign = true; // a hand being played now was the other account's
+  dirtyMeta(null);
+  CLM.seen = null;
+  PENDING.clear(); PDEL.clear(); storePdel(); clearTimeout(pdelT);
+  store('pdt-history', []); store('pdt-runs', RUNS.list);
+  // IndexedDB too, including records this tab never loaded; the sync waits for it (CLM.wipeP)
+  const p = CLM.wipeP = PDS.clear().then(async () => { for (const x of RUNS.list) PDS.put(x); await PDS.settle(); try { localStorage.removeItem('pdt-wipe'); } catch (e) { /* none */ } })
+    .catch(e => console.warn('Could not clear the other account\'s history:', e)).finally(() => { if (CLM.wipeP === p) CLM.wipeP = null; });
+  ELO.L = PT.ELO.sanitize(null); store('pdt-elo', ELO.L); ELO.S = PT.ELO.replay(ELO.L); paintTopRate();
+  LAD.L = PT.LADDER.sanitize(null); store('pdt-ladder', LAD.L);
+  DLY.L = PT.DAILY.sanitize(null); store('pdt-daily', DLY.L);
+  for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]);
+  CLM.t = {}; CLM.back = {};
+  if (typeof refreshView === 'function') refreshView();
+}
+CLD.S.beforeOut = async () => {
+  if (PDEL.size) { clearTimeout(pdelT); await flushDeletes(); }
+  const dirty = load('pdt-metadirty', {});
+  await Promise.all(Object.keys(LEDGER).map(k => CLM.t[k] || dirty[k] ? metaSync(k).catch(() => {}) : CLM.p[k] ? CLM.p[k].catch(() => {}) : null)); // waiting, changed before a reload, or in flight
+};
+CLD.S.onswitch = () => { if (HIST.ready) wipeLocal(); else CLM.wipe = true; };
+CLD.S.pendingDels = () => [...PDEL]; // deletes still in their undo window go with an expired session's
+CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
+// another tab signed in, out, or to another account: this tab starts again from what that tab left
+window.addEventListener('storage', e => { if (e.key === null || e.key === 'pdt-owner' || (e.key === 'pdt-acct' && CLD.moved())) location.reload(); else if (e.key === 'pdt-outbox') CLD.mergeOutbox(); });
+window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });
 /* A run copy from storage replaces the one in memory when it has played further or finished; a summary written
    elsewhere is taken on its own. Returns true when it changed the run in memory. */
 function mergeRun(l, x) {
@@ -1452,6 +1655,7 @@ async function loadLocal() {
 (async () => {
   let timer;
   try { await loadLocal(); } catch (e) { console.warn('Could not load the local history:', e); }
+  if (localStorage.getItem('pdt-wipe')) { CLM.wipe = false; wipeLocal(); } // a switch the last visit did not finish clearing
   if (typeof refreshView === 'function') refreshView();
   try {
     if (window.claude && window.claude.use) {
@@ -1488,10 +1692,12 @@ async function loadLocal() {
     }
   } catch (e) { console.warn('History stays in this browser:', e); }
   clearTimeout(timer);
+  if (CLM.wipe) { CLM.wipe = false; wipeLocal(); } // signed in to another account while this loaded
   HIST.ready = true;
   for (const x of PENDING.values()) if (!PDEL.has(x.id)) dbSet(x);
   PENDING.clear();
   flushDeletes(PDEL_OLD); // deletes from before a reload: their undo window is over
+  if (CLD.signedIn) { CLD.takeLeft(); cloudSync(); } // a sign-in while this loaded left its waiting deletes for now
   if ([...PDEL].some(id => !PDEL_OLD.has(id))) { clearTimeout(pdelT); pdelT = setTimeout(flushDeletes, Math.max(0, pdelLast + UNDO_MS + 1000 - Date.now())); } // made while loading
   if (typeof refreshView === 'function') refreshView();
 })();
