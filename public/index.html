@@ -514,7 +514,7 @@ body{padding-left:80px}
   <p class="muted" id="sRakeH">Cash games only (tournaments take no rake). Taken from every pot that sees a flop, up to the cap; 0% plays without rake. The grades and solvers count it. Applies from the next hand or session.</p>
   <h4>AI coach</h4>
   <div class="form">
-    <label class="fld">Coach<select id="sCoach"><option value="auto">Automatic</option><option value="claude">Claude (inside claude.ai)</option><option value="proxy">My coach proxy</option><option value="openai">OpenAI-compatible API</option><option value="off">Off</option></select></label>
+    <label class="fld">Coach<select id="sCoach"><option value="auto">Automatic</option><option value="claude">Claude (inside claude.ai)</option><option value="account">My account (signed in)</option><option value="proxy">My coach proxy</option><option value="openai">OpenAI-compatible API</option><option value="off">Off</option></select></label>
     <label class="fld" id="wProxy">Proxy URL<input type="text" id="sProxy" placeholder="/api/coach" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <label class="fld" id="wBase">API base URL<input type="url" id="sBase" placeholder="https://…/v1" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <label class="fld" id="wModel">Model<input type="text" id="sModel" placeholder="model id" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -544,6 +544,7 @@ body{padding-left:80px}
 <script src="js/daily.js"></script>
 <script src="js/cloud.js"></script>
 <script src="js/storage.js"></script>
+<script src="js/coach_prompt.js"></script>
 <script src="js/coach.js"></script>
 <script src="js/solver.js"></script>
 <script src="js/app.js"></script>

@@ -1,13 +1,15 @@
-/* Poker Trainer account and sync API (ADR-015): passkey sign-in, bearer sessions, and offline-first sync of hands,
-   runs and the three ledgers. Every route answers JSON; errors are { error: code }. */
+/* Poker Trainer account and sync API (ADR-015): passkey and Google sign-in, bearer sessions, and offline-first sync of
+   hands, runs and the three ledgers; the Pro plan and the account coach are in pro.js (ADR-016). Every route answers
+   JSON; errors are { error: code }. */
 import {
   generateRegistrationOptions, verifyRegistrationResponse,
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
+import { b64u, unb64u, rand, sha, bytes, HttpError, fail, origins, json, body, site } from './lib.js';
+import { billingOn, coachOn, prices, quota, checkout, portal, webhook, coachAsk, billingOf, cancelBilling } from './pro.js';
 
 export const LIMITS = {
   // docs can be lowered with the MAX_DOCS variable (tests)
-  body: 1 << 20,          // bytes per request
   doc: 48 * 1024,         // bytes per hand or run
   batch: 50,              // docs per POST /api/docs
   docs: 20000,            // live docs per account
@@ -41,16 +43,6 @@ function stampOf(d) {
 const tombs = env => Math.max(1, Math.floor(+env.MAX_TOMBS) || 5000); // tombstones kept per account (MAX_TOMBS: tests)
 const maxDocs = env => Math.min(LIMITS.docs, Math.max(1, Math.floor(+env.MAX_DOCS) || LIMITS.docs));
 
-const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
-const rand = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
-const bytes = s => new TextEncoder().encode(s).length; // limits are in UTF-8 bytes
-const sha = async s => b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
-
-class HttpError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
-const fail = (status, code) => { throw new HttpError(status, code); };
-
-const origins = env => String(env.ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 function cors(req, env) {
   const o = req.headers.get('Origin');
   const h = { 'Vary': 'Origin' };
@@ -61,27 +53,6 @@ function cors(req, env) {
     'Access-Control-Max-Age': '600',
   });
   return h;
-}
-const json = (body, status, extra) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra } });
-
-async function body(req) {
-  const n = +req.headers.get('Content-Length');
-  if (n > LIMITS.body) fail(413, 'too_large');
-  // read with a running count, so a body without Content-Length cannot be bigger than the limit either
-  const rd = req.body ? req.body.getReader() : null, parts = [];
-  let got = 0;
-  if (rd) for (;;) { const { value, done } = await rd.read(); if (done) break; got += value.length; if (got > LIMITS.body) { rd.cancel().catch(() => {}); fail(413, 'too_large'); } parts.push(value); }
-  const all = new Uint8Array(got); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
-  const t = new TextDecoder().decode(all);
-  try { const v = JSON.parse(t || '{}'); if (!v || typeof v !== 'object' || Array.isArray(v)) fail(400, 'bad_json'); return v; }
-  catch (e) { if (e instanceof HttpError) throw e; fail(400, 'bad_json'); }
-}
-
-/* The page that asks: its origin must be listed, and its host is the passkey's domain (rpID) */
-function site(req, env) {
-  const o = req.headers.get('Origin');
-  if (!o || !origins(env).includes(o)) fail(403, 'origin');
-  return { origin: o, rp: new URL(o).hostname };
 }
 
 async function session(req, env) {
@@ -398,11 +369,14 @@ async function me(req, env, u) {
   const r = { n: await liveCount(env, u.user) };
   const k = (await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user = ?').bind(u.user).first()).n;
   const g = await env.DB.prepare("SELECT 1 FROM idents WHERE user = ? AND provider = 'google'").bind(u.user).first();
-  return { user: { id: u.user, name: u.name, plan: u.plan }, docs: r.n, passkeys: k, google: !!g, limits: { docs: maxDocs(env) } };
+  const bl = await billingOf(env, u.user);
+  return { user: { id: u.user, name: u.name, plan: u.plan }, docs: r.n, passkeys: k, google: !!g, limits: { docs: maxDocs(env) },
+    billing: bl && bl.sub ? { status: bl.status, end: bl.period_end, cancel: !!bl.cancel_end } : null };
 }
 async function logout(req, env, u) { await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(u.hash).run(); return { ok: true }; }
 async function erase(req, env, u) {
-  await env.DB.batch(['docs', 'meta', 'counters', 'sessions', 'creds', 'challenges', 'idents'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user = ?`).bind(u.user))
+  await cancelBilling(env, u.user); // refused by Stripe: the account stays, so nothing is charged for an account that is gone
+  await env.DB.batch(['docs', 'meta', 'counters', 'sessions', 'creds', 'challenges', 'idents', 'billing', 'coach_use'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user = ?`).bind(u.user))
     .concat(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(u.user)));
   return { ok: true };
 }
@@ -414,7 +388,8 @@ async function route(req, env) {
   if (m === 'POST' && p === '/api/auth/login/options') return loginOptions(req, env);
   if (m === 'POST' && p === '/api/auth/login/verify') return loginVerify(req, env);
   if (m === 'GET' && p === '/api/health') return { ok: true };
-  if (m === 'GET' && p === '/api/config') return { google: googleOn(env) };
+  if (m === 'GET' && p === '/api/config') return { google: googleOn(env), billing: billingOn(env), coach: coachOn(env), prices: prices(env), coachDay: { free: quota(env, 'free'), pro: quota(env, 'pro') } };
+  if (m === 'POST' && p === '/api/stripe/webhook') return webhook(req, env);
   if (m === 'POST' && p === '/api/auth/google/start' && !req.headers.get('Authorization')) return googleStart(req, env, null);
   if (m === 'GET' && p === '/api/auth/google/callback') return googleCallback(req, env);
   if (m === 'POST' && p === '/api/auth/grant') return grant(req, env);
@@ -429,6 +404,9 @@ async function route(req, env) {
   if (m === 'GET' && p === '/api/docs') return pull(req, env, u);
   if (m === 'POST' && p === '/api/docs') return push(req, env, u);
   if (m === 'GET' && p === '/api/meta') return metaGet(req, env, u);
+  if (m === 'POST' && p === '/api/billing/checkout') return checkout(req, env, u);
+  if (m === 'POST' && p === '/api/billing/portal') return portal(req, env, u);
+  if (m === 'POST' && p === '/api/coach') return coachAsk(req, env, u);
   const mk = /^\/api\/meta\/([a-z]+)$/.exec(p);
   if (m === 'PUT' && mk) return metaPut(req, env, u, mk[1]);
   fail(404, 'not_found');
@@ -443,7 +421,7 @@ export default {
       if (r instanceof Response) { for (const [k, v] of Object.entries(h)) r.headers.set(k, v); return r; }
       return json(r, 200, h);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.code }, e.status, h);
+      if (e instanceof HttpError) return json({ ...(e.extra || {}), error: e.code }, e.status, h);
       if (/UNIQUE constraint/i.test(String(e && e.message))) return json({ error: 'conflict' }, 409, h); // two requests raced for the same row
       console.error(e);
       return json({ error: 'server' }, 500, h);

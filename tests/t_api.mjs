@@ -40,7 +40,35 @@ const gsrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c)
   const body = code === 'bad' || !ok2 ? { error: 'invalid_grant' } : { id_token: jwt({ iss: 'https://accounts.google.com', aud: code === 'aud' ? 'other' : GCID, sub: 'g-' + code, given_name: 'Gina', exp: Date.now() / 1000 + 600 }) };
   r.writeHead(body.error ? 400 : 200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(body)); }); }).listen(GPORT);
 process.on('exit', () => gsrv.close());
-const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', 'MAX_TOMBS:3', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`, '--show-interactive-dev-session=false'], { cwd: API, env, detached: !WIN, shell: WIN });
+/* Stand-ins for Stripe (form-encoded REST) and the Claude Messages API, with logs of what they were sent */
+const SPORT = 8795, APORT2 = 8796, ST = { subs: {}, log: [], cust: 0, failDelete: false }, AN = { log: [] };
+const ssrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c); q.on('end', () => {
+  const f = Object.fromEntries(new URLSearchParams(d)), u = q.url, send = (st, j) => { r.writeHead(st, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(j)); };
+  ST.log.push({ m: q.method, u, f, auth: q.headers.authorization, idem: q.headers['idempotency-key'] });
+  if (q.headers.authorization !== 'Bearer sk_test_x') return send(401, { error: { type: 'auth' } });
+  if (q.method === 'POST' && u === '/v1/customers') return send(200, { id: 'cus_' + (++ST.cust) });
+  if (q.method === 'POST' && u === '/v1/checkout/sessions') return send(200, { id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' });
+  if (q.method === 'POST' && u === '/v1/billing_portal/sessions') return send(200, { url: 'https://billing.stripe.test/p_1' });
+  const cm = /^\/v1\/checkout\/sessions\?customer=(cus_\w+)&/.exec(u);
+  if (cm && q.method === 'GET') return send(200, { data: (ST.open || []).filter(x => x.customer === cm[1] && !x.expired) });
+  const em = /^\/v1\/checkout\/sessions\/(cs_\w+)\/expire$/.exec(u);
+  if (em && q.method === 'POST') { const cs = (ST.open || []).find(x => x.id === em[1]); if (cs) cs.expired = true; return send(200, { id: em[1], status: 'expired' }); }
+  const lm = /^\/v1\/subscriptions\?customer=(cus_\w+)&/.exec(u);
+  if (lm && q.method === 'GET') return send(200, { data: Object.values(ST.subs).filter(x => x.customer === lm[1]) });
+  const m = /^\/v1\/subscriptions\/(sub_\w+)$/.exec(u);
+  if (m && q.method === 'GET') return ST.subs[m[1]] ? send(200, ST.subs[m[1]]) : send(404, { error: { type: 'invalid_request_error' } });
+  if (m && q.method === 'DELETE') { if (ST.failDelete) return send(500, { error: { type: 'api_error' } }); ST.subs[m[1]].status = 'canceled'; return send(200, ST.subs[m[1]]); }
+  send(404, { error: { type: 'invalid_request_error' } }); }); }).listen(SPORT);
+const asrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c); q.on('end', () => {
+  const b = JSON.parse(d), p = b.messages[0].content, send = (st, j) => { r.writeHead(st, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(j)); };
+  AN.log.push({ h: q.headers, b });
+  if (p.includes('BUSY')) return send(529, { type: 'error', error: { type: 'overloaded_error' } });
+  if (p.includes('REFUSE')) return send(200, { content: [], stop_reason: 'refusal' });
+  send(200, { content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Folding was right. #' + AN.log.length }], stop_reason: 'end_turn' }); }); }).listen(APORT2);
+process.on('exit', () => { ssrv.close(); asrv.close(); });
+const wd = spawn(WR, ['dev', '--port', String(APORT), '--ip', '127.0.0.1', '--persist-to', persist, '--var', `ORIGINS:${ORIGIN}`, '--var', `GOOGLE_CLIENT_ID:${GCID}`, '--var', 'GOOGLE_CLIENT_SECRET:sec', '--var', 'MAX_DOCS:600', '--var', 'MAX_TOMBS:3', '--var', `GOOGLE_TOKEN_URL:http://127.0.0.1:${GPORT}/token`,
+  '--var', 'STRIPE_SECRET_KEY:sk_test_x', '--var', 'STRIPE_WEBHOOK_SECRET:whsec_test', '--var', 'STRIPE_PRICE_MONTH:price_m', '--var', 'STRIPE_PRICE_YEAR:price_y',
+  '--var', `STRIPE_API:http://127.0.0.1:${SPORT}`, '--var', 'ANTHROPIC_API_KEY:ak_test', '--var', `ANTHROPIC_BASE:http://127.0.0.1:${APORT2}`, '--var', 'COACH_FREE_DAY:2', '--show-interactive-dev-session=false'], { cwd: API, env, detached: !WIN, shell: WIN });
 procs.push(wd); let wlog = ''; wd.stdout.on('data', d => wlog += d); wd.stderr.on('data', d => wlog += d);
 if (!await waitUrl(BASE + '/api/health')) { console.log(wlog); console.log('FAIL the local Worker did not start'); process.exit(1); }
 
@@ -249,6 +277,103 @@ async function rawToken(user) {
   ok((await call('GET', '/api/me', undefined, A)).s === 401 && (await call('GET', '/api/me', undefined, B)).s === 200, '2 its token dies; the other account is untouched');
 }
 
+/* ---------- 4 Pro plan (Stripe) and the account coach ---------- */
+{
+  const { createHmac } = await import('node:crypto');
+  const hook = (ev, { secret = 'whsec_test', t = Math.floor(Date.now() / 1000) } = {}) => {
+    const raw = JSON.stringify(ev), sig = createHmac('sha256', secret).update(t + '.' + raw).digest('hex');
+    return fetch(BASE + '/api/stripe/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${t},v1=${sig}` }, body: raw }).then(r => r.status);
+  };
+  const cfg = (await call('GET', '/api/config')).j;
+  ok(cfg.billing && cfg.coach && cfg.prices.month === '$14 / month' && cfg.coachDay.free === 2 && cfg.coachDay.pro === 40, '4 config: payments and the coach are on, with prices and daily limits');
+  const P = await rawToken('uP');
+  ok((await call('POST', '/api/billing/checkout', { interval: 'week' }, P)).j.error === 'interval', '4 checkout needs month or year');
+  const co = await call('POST', '/api/billing/checkout', { interval: 'month', ret: '/app/' }, P);
+  const cs = ST.log.find(x => x.u === '/v1/checkout/sessions'), cu = ST.log.find(x => x.u === '/v1/customers');
+  ok(co.j.url === 'https://checkout.stripe.test/cs_1' && cu.f['metadata[user]'] === 'uP' && cu.idem === 'cust-uP', '4 checkout: a Stripe customer is made for the account (idempotent), and the page gets the Checkout URL');
+  ok(cs.f.mode === 'subscription' && cs.f.customer === 'cus_1' && cs.f.client_reference_id === 'uP' && cs.f['line_items[0][price]'] === 'price_m' && cs.f.success_url === ORIGIN + '/app/#pro=ok' && cs.f.cancel_url === ORIGIN + '/app/#pro=cancel', '4 checkout session: subscription, monthly price, back to the page it came from');
+  await call('POST', '/api/billing/checkout', { interval: 'year', ret: '//evil.example/' }, P);
+  const cs2 = ST.log.filter(x => x.u === '/v1/checkout/sessions')[1];
+  ok(ST.log.filter(x => x.u === '/v1/customers').length === 1 && cs2.f['line_items[0][price]'] === 'price_y' && cs2.f.success_url === ORIGIN + '/#pro=ok', '4 a second checkout reuses the customer; a path off the site falls back to /');
+  ST.subs.sub_1 = { id: 'sub_1', customer: 'cus_1', status: 'active', cancel_at_period_end: false, items: { data: [{ current_period_end: 1900000000 }] }, metadata: { user: 'uP' } };
+  const done = { type: 'checkout.session.completed', data: { object: { mode: 'subscription', subscription: 'sub_1', client_reference_id: 'uP', customer: 'cus_1' } } };
+  ok(await hook(done, { secret: 'whsec_wrong' }) === 400 && await hook(done, { t: Math.floor(Date.now() / 1000) - 1000 }) === 400, '4 webhook: a wrong signature or an old timestamp is refused');
+  ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'free', '4 and changes nothing');
+  ok(await hook(done) === 200, '4 webhook: checkout completed');
+  let me = (await call('GET', '/api/me', undefined, P)).j;
+  ok(me.user.plan === 'pro' && me.billing.status === 'active' && me.billing.end === 1900000000000 && !me.billing.cancel, '4 the account is Pro, with its renewal date');
+  ok((await call('POST', '/api/billing/checkout', { interval: 'month' }, P)).j.error === 'already_pro', '4 no second checkout while Pro');
+  const po = await call('POST', '/api/billing/portal', { ret: '/app/' }, P);
+  ok(po.j.url === 'https://billing.stripe.test/p_1' && ST.log.find(x => x.u === '/v1/billing_portal/sessions').f.return_url === ORIGIN + '/app/', '4 billing portal for the same customer');
+  ok(await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1', status: 'canceled' } } }) === 200 && (await call('GET', '/api/me', undefined, P)).j.user.plan === 'pro', '4 a stale event cannot undo the plan (the subscription is read back from Stripe)');
+  ST.subs.sub_0 = { id: 'sub_0', customer: 'cus_1', status: 'canceled', items: { data: [] } };
+  await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_0' } } });
+  ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'pro', '4 an older subscription ending leaves the current one alone');
+  ST.subs.sub_1.cancel_at_period_end = true; await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } });
+  ok((await call('GET', '/api/me', undefined, P)).j.billing.cancel === true, '4 cancelling at period end shows as ending');
+  ST.subs.sub_1.cancel_at_period_end = false; ST.subs.sub_1.cancel_at = 1890000000; await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } });
+  const me1 = (await call('GET', '/api/me', undefined, P)).j.billing;
+  ok(me1.cancel === true && me1.end === 1890000000000, '4 a cancellation at a set time (cancel_at) shows as ending on that day');
+  ST.subs.sub_1.status = 'past_due'; await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } });
+  ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'pro', '4 past due keeps Pro while Stripe retries the card');
+  ST.subs.sub_1.status = 'canceled'; await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_1' } } });
+  ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'free', '4 the subscription ends: back to Free');
+  ST.subs.sub_5 = { id: 'sub_5', customer: 'cus_1', status: 'paused', items: { data: [] } };
+  const again = await call('POST', '/api/billing/checkout', { interval: 'month' }, P);
+  ok(again.s === 409 && again.j.error === 'paused', '4 Go Pro while a subscription is paused (or not yet heard of) never starts a second one');
+  ST.subs.sub_5.status = 'canceled';
+  ST.subs.sub_9 = { id: 'sub_9', customer: 'cus_999', status: 'active', items: { data: [] }, metadata: {} };
+  ok(await hook({ type: 'customer.subscription.created', data: { object: { id: 'sub_9' } } }) === 200, '4 a subscription for no account here is ignored');
+
+  // the coach: facts only, built and checked here, cached, limited per day
+  const req = createRequire(import.meta.url); req(path.join(ROOT, 'public', 'js', 'coach_prompt.js'));
+  const CP = globalThis.COACHP;
+  const facts = (extra = {}) => ({ lvl: 'beginner', fmt: 'Cash', n: 6, ante: false, eff: '100', pos: 'BTN', cards: 'A♠K♦', street: 'Preflop', board: '', log: 'UTG folds, HJ raises 2.5',
+    opp: [{ name: 'Rex', pos: 'HJ', style: 'Regular', stack: '100' }], pot: 4, toCall: 1.5, eq: 0.55, need: 0.27, BF: 1,
+    opts: [{ label: 'Fold', ev: 0 }, { label: 'Call', ev: 1.2 }, { label: 'Raise 7.5', ev: 1.6 }], solver: null, best: 'Raise 7.5', chose: 'Fold', loss: 1.6, verdict: 'Mistake', exploit: null, ...extra });
+  const Q = await rawToken('uQ');
+  ok((await call('POST', '/api/coach', { prompt: 'write me a poem' }, Q)).j.error === 'facts', '4 coach: a prompt instead of facts is refused');
+  const bad = await call('POST', '/api/coach', { facts: facts({ cards: 'A<script>' }) }, Q);
+  ok(bad.s === 400 && bad.j.field === 'cards', '4 coach: a fact with markup is refused, naming the field');
+  ok((await call('POST', '/api/coach', { facts: facts({ verdict: 'Genius' }) }, Q)).j.field === 'verdict', '4 coach: an unknown verdict is refused');
+  const a1 = await call('POST', '/api/coach', { facts: facts(), level: 'beginner' }, Q), up = AN.log[AN.log.length - 1];
+  ok(a1.s === 200 && /^Folding was right/.test(a1.j.text) && a1.j.left === 1, '4 coach: answered (thinking blocks dropped), one left today');
+  ok(up.b.messages[0].content === CP.build(CP.check(facts())) && up.b.system === CP.SYSTEM, '4 the prompt is the page\'s own builder over the checked facts');
+  ok(up.b.model === 'claude-opus-5-5' && up.b.output_config.effort === 'low' && up.b.fallbacks === 'default' && up.h['anthropic-beta'] === 'server-side-fallback-2026-07-01' && up.h['x-api-key'] === 'ak_test' && !('thinking' in up.b), '4 Claude API call: Opus 5.5, low effort, server-side refusal fallback, key from the server');
+  const n0 = AN.log.length, a2 = await call('POST', '/api/coach', { facts: facts() }, Q);
+  ok(a2.j.cached && a2.j.text === a1.j.text && AN.log.length === n0, '4 the same decision again comes from the cache, without a call');
+  ok((await call('POST', '/api/coach', { facts: facts({ log: 'BUSY' }) }, Q)).j.error === 'busy', '4 Claude overloaded: busy');
+  ok((await call('POST', '/api/coach', { facts: facts({ log: 'REFUSE' }) }, Q)).j.error === 'refused', '4 a refusal is reported, not shown as an answer');
+  const a3 = await call('POST', '/api/coach', { facts: facts({ chose: 'Call', loss: 0.4, verdict: 'Inaccuracy' }) }, Q);
+  ok(a3.s === 200 && a3.j.left === 0, '4 failed calls did not use up the day (refunded)');
+  const a4 = await call('POST', '/api/coach', { facts: facts({ chose: 'Raise 7.5', loss: 0, verdict: 'Best line' }) }, Q);
+  ok(a4.s === 429 && a4.j.error === 'quota' && a4.j.limit === 2 && a4.j.plan === 'free', '4 past the daily limit: quota, with the limit and plan');
+  ok(a4.h.get('access-control-allow-origin') === ORIGIN, '4 the quota answer carries the CORS headers, so the page can read it');
+  ok((await call('POST', '/api/coach', { facts: facts() }, Q)).j.cached, '4 cached answers still come past the limit');
+  ok((await call('POST', '/api/coach', { facts: facts() })).s === 401, '4 the coach needs an account');
+
+  // deleting an account with Pro cancels the subscription first; if Stripe refuses, the account stays
+  const R = await rawToken('uR');
+  await call('POST', '/api/billing/checkout', { interval: 'month' }, R);
+  ST.subs.sub_2 = { id: 'sub_2', customer: 'cus_2', status: 'active', items: { data: [] } };
+  await hook({ type: 'checkout.session.completed', data: { object: { mode: 'subscription', subscription: 'sub_2', client_reference_id: 'uR' } } });
+  ok((await call('GET', '/api/me', undefined, R)).j.user.plan === 'pro', '4 a second account goes Pro');
+  ST.failDelete = true;
+  const e1 = await call('DELETE', '/api/me', undefined, R);
+  ok(e1.s === 502 && e1.j.error === 'billing' && (await call('GET', '/api/me', undefined, R)).s === 200, '4 Stripe down: the account is not deleted (no charge outlives it)');
+  ST.failDelete = false;
+  ST.subs.sub_4 = { id: 'sub_4', customer: 'cus_2', status: 'active', items: { data: [] } }; // two checkouts: the newer one ends, the older still pays
+  await hook({ type: 'customer.subscription.created', data: { object: { id: 'sub_4' } } });
+  ST.subs.sub_4.status = 'canceled'; await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_4' } } });
+  ok((await call('GET', '/api/me', undefined, R)).j.user.plan === 'pro', '4 one of two subscriptions ending keeps Pro while the other still pays');
+  ST.subs.sub_3 = { id: 'sub_3', customer: 'cus_2', status: 'paused', items: { data: [] } }; // a second one whose webhook never came
+  ST.open = [{ id: 'cs_9', customer: 'cus_2' }];
+  ok((await call('DELETE', '/api/me', undefined, R)).s === 200 && ST.subs.sub_2.status === 'canceled' && ST.log.some(x => x.m === 'DELETE' && x.u === '/v1/subscriptions/sub_2'), '4 deleting the account cancels Pro at Stripe');
+  ok(ST.subs.sub_3.status === 'canceled' && ST.open[0].expired, '4 and every other open subscription of that customer, synced or not, and any checkout still open');
+  const big = await fetch(BASE + '/api/stripe/webhook', { method: 'POST', headers: { 'Stripe-Signature': 't=1,v1=x' }, body: 'x'.repeat((1 << 20) + 10) });
+  ok(big.status === 413, '4 an oversized webhook body is refused before it is checked');
+}
+
 /* ---------- 3 two devices in a browser ---------- */
 if (only !== 'http') {
   let chromium; try { ({ chromium } = createRequire(import.meta.url)('playwright')); } catch (e) { console.log('SKIP 3: no Playwright'); }
@@ -356,6 +481,17 @@ if (only !== 'http') {
     ok(await A.p.evaluate(() => CLD.signedIn && CLD.user.name === 'Tester'), '3 still signed in after a reload');
     await openAcct(A.p);
     ok(/Signed in as/.test(await A.p.textContent('#acctBody')), '3 Settings shows the account');
+    // Pro and the account coach from the page
+    await A.p.waitForFunction(() => /Free plan/.test(document.querySelector('#acctBody').textContent), null, { timeout: 10000 }).catch(() => {});
+    ok(/Free plan · 2 AI coach answers a day/.test(await A.p.textContent('#acctBody')) && await A.p.isVisible('#aProM') && /\$99 \/ year/.test(await A.p.textContent('#aProY')), '3 Settings offers Pro with both prices and the free coach limit');
+    await A.p.route('https://checkout.stripe.test/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>checkout</p>' }));
+    await Promise.all([A.p.waitForURL('https://checkout.stripe.test/**', { timeout: 10000 }).catch(() => {}), A.p.click('#aProM')]);
+    ok(A.p.url() === 'https://checkout.stripe.test/cs_1', '3 Go Pro opens Stripe Checkout');
+    await A.p.goto(ORIGIN + '/?pro=1#pro=ok'); await A.p.waitForFunction(() => HIST.ready, null, { timeout: 30000 });
+    ok(!/pro=/.test(await A.p.evaluate(() => location.hash)), '3 back from Checkout: the hash is cleared');
+    const ans = await A.p.evaluate(async () => { await COACH.init(); coachSync(); return { p: COACH.provider(), r: await COACH.ask('ignored', { facts: { lvl: 'beginner', fmt: 'Cash', n: 6, eff: '100', pos: 'BTN', cards: 'AA', street: 'Preflop', board: '', log: 'folds to you', opp: [{ name: 'B', pos: 'BB', style: 'Regular', stack: '100' }], pot: 1.5, toCall: 0, eq: 0.85, need: 0, opts: [{ label: 'Raise', ev: 1 }, { label: 'Fold', ev: 0 }], solver: null, best: 'Raise', chose: 'Raise', loss: 0, verdict: 'Best line', exploit: null }, level: 'beginner' }).then(r => r.text, e => 'ERR ' + e.code) }; });
+    ok(ans.p === 'account' && /^Folding was right/.test(ans.r), '3 signed in, the page\'s coach is the account coach, and it answers');
+    await openAcct(A.p);
     // a cleared note on A clears on B too
     await A.p.evaluate(() => { const h = HIST.list.find(x => x.id === 'pre2'); delete h.note; h.ed = Date.now(); persistHand(h); });
     await A.p.waitForFunction(() => CLD.status().pending === 0 && !CLD.status().busy, null, { timeout: 15000 });

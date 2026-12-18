@@ -1192,9 +1192,11 @@ coachSync();
 /* Map a coach error to the message shown under the button */
 function coachErrText(e) {
   const c = e && e.code;
+  if (e && e.provider === 'account' && c !== 'unconfigured') return e.message; // the account's own words
   if (c === 'auth') return 'The coach endpoint refused the request. Check the API key in Settings.';
   if (c === 'network') return 'Could not reach the coach endpoint. If it is on another site, it must allow requests from this page (CORS); a coach proxy on this site avoids that.';
   if (c === 'unconfigured') return COACH.hint();
+  if (c === 'quota') return e.message;
   if (c === 'http' && e.status) return `The coach endpoint answered with an error (HTTP ${e.status}).`;
   if (c === 'bad_response') return 'The coach endpoint sent an answer this page could not read.';
   return 'The coach could not answer this time.';
@@ -1211,25 +1213,20 @@ function paintCoach(d) {
   else t.textContent = d.coach || '';
   box.querySelector('#cBtn').onclick = () => explain(d);
 }
-function coachPrompt(d) {
-  const f = d.facts, lvl = S.level, hideT = typesHidden();
-  const opts = d.opts.filter((o, i) => !o.custom || i === d.idx).map(o => `${o.label}: ${sgn(o.ev)}bb`).join('; ');
-  return [
-    `You are a no-limit hold'em coach. Explain one decision to a ${lvl} player in 90 to 160 words of plain text (no headings, no lists, no markdown).`,
-    'Use only the numbers given; do not invent new statistics or solver frequencies. Start with the verdict in one sentence, then the two or three reasons that matter most here (price and equity, fold equity, position, range advantage, ICM if present), then one rule of thumb they can reuse.',
-    lvl === 'beginner' ? 'Avoid jargon; define any term you use.' : lvl === 'advanced' ? 'You may use ranges, blockers, realization and MDF where they help.' : 'Use common terms like pot odds, range and c-bet.',
-    '',
-    `Game: ${f.fmt}, ${f.n}-handed${f.ante ? ', big-blind ante' : ''}. Effective stack ${f.eff}bb.`,
-    `Hero: ${f.pos} with ${f.cards}. Street: ${f.street}. Board: ${f.board || 'none yet'}.`,
-    `Action so far: ${f.log}.`,
-    `Opponents still in: ${f.opp.map(o => `${o.name} (${o.pos}, ${hideT ? 'style unknown' : typeOf(o.type).label}, ${o.stack}bb)`).join(', ')}.`,
-    `Pot ${d.potBB.toFixed(1)}bb, to call ${d.toCall.toFixed(1)}bb. Hero equity vs their likely ranges: ${pc(d.eq)}.${d.toCall > 0 ? ` Equity needed to call: ${pc(d.need)}.` : ''}${d.BF > 1.01 ? ` ICM bubble factor ${d.BF.toFixed(2)}.` : ''}`,
-    `Engine EV of each option vs balanced opponents (bb, fold = 0): ${opts}.`,
-    solverMix(d) ? `${d.solve.m === 'Push/fold CFR' ? 'Push/fold equilibrium' : d.solve.m === 'Preflop table' ? 'Solved preflop chart' : d.solve.m === 'Street CFR' ? 'Heads-up solver for this street (later streets estimated)' : d.solve.m === 'Exact turn' ? 'Exact heads-up turn solver (every river card)' : 'Exact heads-up river solver'}: with this hand it plays ${solverMix(d)}.` : '',
-    `Best: ${d.opts[d.best].label}. Hero chose: ${d.opts[d.idx].label} (EV lost ${d.loss.toFixed(2)}bb, graded ${VLABEL[d.v]}).`,
-    d.exploit && !hideT ? `Exploit: against these opponents' real tendencies, ${d.exploit.label} earns ${d.exploit.gain.toFixed(2)}bb more than the balanced play.` : ''
-  ].filter(Boolean).join('\n');
+/* The decision as facts for the coach prompt (coach_prompt.js builds the words; the account coach gets only these) */
+function coachFacts(d) {
+  const f = d.facts, hideT = typesHidden(), mix = solverMix(d);
+  return {
+    lvl: S.level, fmt: f.fmt, n: f.n, ante: !!f.ante, eff: f.eff, pos: f.pos, cards: f.cards, street: f.street, board: f.board || '', log: f.log && f.log.length > 1500 ? '…' + f.log.slice(-1499) : f.log, // a long 9-max hand keeps its latest action
+    opp: f.opp.map(o => ({ name: o.name, pos: o.pos, style: hideT ? 'style unknown' : typeOf(o.type).label, stack: o.stack })),
+    pot: d.potBB, toCall: d.toCall, eq: d.eq, need: d.need || 0, BF: d.BF || 1,
+    opts: d.opts.filter((o, i) => !o.custom || i === d.idx).map(o => ({ label: o.label, ev: o.ev })),
+    solver: mix ? { m: d.solve.m, mix } : null,
+    best: d.opts[d.best].label, chose: d.opts[d.idx].label, loss: d.loss, verdict: VLABEL[d.v],
+    exploit: d.exploit && !hideT ? { label: d.exploit.label, gain: d.exploit.gain } : null,
+  };
 }
+const coachPrompt = d => COACHP.build(coachFacts(d));
 /* Stop any coach answer still streaming (new hand, tab switch, pause, replay): it would otherwise keep writing into a
    decision that is no longer on screen. The aborted decision keeps its previous explanation. */
 function stopCoach() { if (coach.ctl) { coach.ctl.abort(); coach.ctl = null; } }
@@ -1242,7 +1239,7 @@ async function explain(d) {
   const prev = d.coach, gen = d.cgen || 0; // a deep regrade bumps d.cgen: this answer is then for a grade that is gone
   d.cs = 'loading'; d.coach = ''; paintCoach(d);
   try {
-    const r = await coach.fn(coachPrompt(d), { signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.textContent = text; } });
+    const r = await coach.fn(coachPrompt(d), { facts: coachFacts(d), signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.textContent = text; } });
     if (ctl.signal.aborted || (d.cgen || 0) !== gen) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     d.coach = r.text || d.coach; d.cs = 'done';
     const link = DREC.get(d);
@@ -1595,8 +1592,19 @@ async function cloudPass() {
 CLD.S.onauth = u => {
   if (typeof ACC !== 'undefined') ACC.info = null;
   if (!u) { for (const k of Object.keys(CLM.t)) clearTimeout(CLM.t[k]); clearTimeout(CLM.retry); CLM.t = {}; CLM.back = {}; CLM.seen = null; } // nothing of the last session carries over
+  coachSync(); if (H && pane === 'play') renderGrade();
   if (u && HIST.ready) cloudSync();
 };
+/* The account's coach (ADR-016): only on a site with an account API, and only once signed in */
+/* only once the API says its coach is on (an API key set) and some plan gets answers */
+function acctOpt(on) { const o = document.querySelector('#sCoach option[value="account"]'); if (o) o.hidden = o.disabled = !on; }
+acctOpt(false); // shown once this site's account API says it has a coach
+function acctCfg() { if (!CLD.enabled || COACH.acct) return; CLD.config().then(c => {
+  if (!c || !c.coach || !c.coachDay || !(c.coachDay.free > 0 || c.coachDay.pro > 0)) return;
+  acctOpt(true);
+  COACH.setAccount({ ready: () => CLD.signedIn, ask: (f, l, sig) => CLD.coach(f, l, sig) }); coachSync(); if (H && pane === 'play') renderGrade();
+}).catch(() => {}); }
+acctCfg(); window.addEventListener('online', acctCfg); // offline at start: asked again once back
 /* Signed in to another account than the one this device's history belongs to: that history and those ledgers are set
    aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
    the ledgers only ever grow and another player's Elo would stay in this account for good */

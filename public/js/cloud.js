@@ -69,13 +69,13 @@ function make(env) {
 
   /* auth false: no token on the request (sign-in steps). A 401 ends the session only if it answers the token still
      in use, and takes its queue with it, so nothing queued for one account can reach the next. */
-  async function api(method, path, body, auth = true) {
+  async function api(method, path, body, auth = true, signal) {
     if (!base) throw new ApiError(0, 'off');
     const h = body === undefined ? {} : { 'Content-Type': 'application/json' }, sent = auth && A ? A.token : null; // a GET needs no preflight for its type
     if (sent) h.Authorization = 'Bearer ' + sent;
     let r;
-    try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit' }); }
-    catch (e) { throw new ApiError(0, 'network'); }
+    try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit', signal }); }
+    catch (e) { if (signal && signal.aborted) throw e; throw new ApiError(0, 'network'); }
     let j = null; try { j = await r.json(); } catch (e) { /* empty */ }
     if (r.status === 401 && sent && A && A.token === sent) drop(true);
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
@@ -178,7 +178,10 @@ function make(env) {
   }
   /* The account is gone; this device's history stays, and belongs to whoever signs in next */
   async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); ls.removeItem('pdt-leftdel'); drop(); } }
-  const me = () => api('GET', '/api/me');
+  const me = async () => { const was = A, r = await api('GET', '/api/me'); if (A && A === was && r && r.user && r.user.id === A.user.id) { A.user = Object.assign({}, A.user, r.user); saveA(); } return r; }; // the plan as it is now
+  /* The account coach (facts only, ADR-016) and Stripe billing: checkout and portal answer { url } to open */
+  const coach = (facts, level, signal) => api('POST', '/api/coach', { facts, level }, true, signal);
+  const billing = (kind, body) => api('POST', '/api/billing/' + kind, body || {});
 
   /* ---------- hands and runs ---------- */
   function queue(id, op) {
@@ -351,7 +354,7 @@ function make(env) {
     if (o && typeof o === 'object' && !Array.isArray(o)) for (const id of Object.keys(o)) if ((o[id] === 'set' || o[id] === 'del') && !OB[id]) { OB[id] = o[id]; bump(id); n++; }
     if (n) { kick(2000); changed(); }
   }
-  return { moved, mergeOutbox, takeLeft: () => { if (A) takeLeft(A.user.id); }, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  return { moved, mergeOutbox, takeLeft: () => { if (A) takeLeft(A.user.id); }, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, coach, billing, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

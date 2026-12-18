@@ -47,6 +47,39 @@ and reload. The Elo ledger is still written by the browser; a server-checked rat
 
 Only the `openid profile` scopes are asked for; the API keeps Google's account id and first name, not the email.
 
+## Pro plan and account coach (W2.2b, ADR-016)
+Both are off until their secrets are set; the page then shows "Go Pro" and uses the account coach on its own.
+
+### Stripe (the Pro plan)
+1. In the Stripe Dashboard, make a product "Pro" with two recurring prices: $14 per month and $99 per year.
+2. Developers → Webhooks → Add endpoint: `https://poker-practice-api.….workers.dev/api/stripe/webhook`, with the
+   events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`,
+   `customer.subscription.deleted`, `customer.subscription.paused` and `customer.subscription.resumed`.
+3. Settings → Billing → Customer portal: turn it on (cancel, switch monthly/yearly, update the card).
+4. `npx wrangler secret put` each of `STRIPE_SECRET_KEY` (sk_live_… or sk_test_…), `STRIPE_WEBHOOK_SECRET`
+   (whsec_… from step 2), `STRIPE_PRICE_MONTH` and `STRIPE_PRICE_YEAR` (price_… ids from step 1).
+5. Optional vars: `PRICE_LABEL_MONTH` / `PRICE_LABEL_YEAR` (button text, default "$14 / month" and "$99 / year").
+
+The page never loads Stripe.js: it opens Stripe Checkout and the customer portal by URL, and the plan changes only when
+Stripe's signed webhook arrives. Each webhook makes the API read the subscription back from Stripe, so events that
+arrive late or out of order cannot undo a newer state. `past_due` keeps Pro while Stripe retries the card. Deleting
+an account cancels its subscription at Stripe first (if Stripe cannot be reached, the account is not deleted).
+Stripe keeps its own customer and invoice records, as the law requires for payments.
+
+### The account coach
+1. `npx wrangler secret put ANTHROPIC_API_KEY` (a key from the Claude Console).
+2. Optional vars: `COACH_MODEL` (default `claude-opus-5-5`), `COACH_EFFORT` (default `low`; empty for a model without effort), `COACH_FREE_DAY` (default 5), `COACH_PRO_DAY`
+   (default 40). A limit of 0 turns the coach off for that plan.
+
+The page sends a decision's facts, never a prompt. The API checks every fact and builds the prompt with the page's
+own builder (`public/js/coach_prompt.js`), so the key can only ever explain poker decisions. Answers are cached for
+30 days (the same decision at the same level costs nothing the second time, and does not count against the day's
+limit). Requests use low effort, and a refusal falls back server-side to the model Anthropic picks.
+At Opus 5.5 prices ($4 / $20 per million tokens), one explanation costs one to two cents, so a Pro user at the
+daily limit every day would cost about $15–25 a month; most use far less. Watch usage in the Claude Console and tune
+`COACH_PRO_DAY` (or set `COACH_MODEL` to a cheaper model) if needed.
+
 ## Test
-`node tests/t_api.mjs` runs the Worker locally (local D1), a stand-in for Google's token endpoint, and a two-device
+`node tests/t_api.mjs` runs the Worker locally (local D1), stand-ins for Google's token endpoint, Stripe and the
+Claude API, and a two-device
 browser run with a virtual passkey. `node tests/t_api.mjs http` skips the browser part.
