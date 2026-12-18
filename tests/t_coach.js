@@ -30,8 +30,9 @@ for (let i = 0; i < 60; i++) {
       const E = PT.evaluate(G, h, {}), pick = E.opts.filter(o => !o.custom)[i % 2 ? 0 : E.opts.filter(o => !o.custom).length - 1];
       const d = gradeD(G, h, E, pick);
       const cf = PT.coachFeatures(G, h, E, d); // as the app does: styles in, hidden at prompt time
+      const Gs = structuredClone(G); // the decision state (the walk goes on with G)
       for (const hide of [false, true]) {
-        spots.push({ i, G, h, E, d, cf, hide, prompts: ['beginner', 'intermediate', 'advanced'].map(l => PT.coachPrompt(cf, l, { hideTypes: hide })), ipWant: G.players.filter(q => q.i !== h && !q.folded).every(q => G.postOrd.indexOf(q.i) < G.postOrd.indexOf(h)) });
+        spots.push({ i, G: Gs, h, E, d, cf, hide, prompts: ['beginner', 'intermediate', 'advanced'].map(l => PT.coachPrompt(cf, l, { hideTypes: hide })), ipWant: G.players.filter(q => q.i !== h && !q.folded).every(q => G.postOrd.indexOf(q.i) < G.postOrd.indexOf(h)) });
       }
       const best = E.opts[d.best], L = PT.legal(G, h);
       PT.act(G, h, best.kind === 'check' && L.toCall > 0 ? 'call' : best.kind, best.kind === 'raise' ? Math.max(L.minTo, Math.min(L.maxTo, best.to || L.minTo)) : 0);
@@ -95,6 +96,14 @@ ok(icmOpen.every(s => !/raw chip pot odds|raw versus ICM equity/.test(s.prompts.
 ok(icm.every(s => s.cf.icm.chipCallEV == null || (s.cf.spot.nWay === 2 && (s.cf.spot.callBB >= s.cf.spot.effBB - 0.05 || /all-in/.test(s.cf.villain.stack)))), '7 chip EV of a call only when it closes the action all-in heads-up');
 const cover = spots.filter(s => s.cf.key.some(x => x.riskBB != null));
 ok(cover.every(s => s.cf.key.every(x => x.riskBB == null || x.riskBB <= s.cf.spot.effBB + 0.05)), `7 a raise never risks more than the effective stack (${cover.length})`);
+const jam = spots.flatMap(s => s.cf.key.filter(x => x.riskBB != null && /All-in/.test(x.label)).map(x => ({ s, x })));
+const badJam = jam.filter(({ s, x }) => { const p = s.G.players[s.h]; return Math.abs(x.riskBB - (Math.min(p.stack + p.committed, s.cf.spot.effBB * 100) - p.committed) / 100) > 0.11; });
+ok(jam.length > 0 && badJam.length === 0, `7 an all-in risks the effective stack minus what is already in this street (${jam.length} jams, ${badJam.length} off)`);
+const riv = spots.filter(s => s.cf.arch === 'facing' && s.G.street === 3);
+ok(riv.every(s => !/outs|next street|after the flop|What comes next|what comes next/.test(s.prompts.join('\n').split('\n\n')[0])), `7 river spots facing a bet never ask for outs or later streets (${riv.length})`);
+const unop = spots.filter(s => s.cf.unopened);
+ok(unop.every(s => !s.cf.villain && !/Their range here/.test(s.prompts[1]) && /left to act behind/.test(s.prompts[1])), `7 unopened pots: no opponent range, players behind given (${unop.length})`);
+ok(spots.every(s => /^Spot: [A-Z]/m.test(s.prompts[1])), '7 the spot line names the game');
 const solved = spots.filter(s => !s.cf.key.some(x => x.foldPct != null) && (s.cf.arch === 'checked' || s.cf.arch === 'preflop'));
 ok(solved.every(s => !/Equity when called|how often they fold/.test(s.prompts[1] + s.prompts[2])), `7 spots without a fold split never ask for one (${solved.length})`);
 ok(spots.every(s => s.cf.key.every(x => x.eqWhenCalledPct == null || x.foldPct == null || x.foldPct < 100)), '7 no equity when called on an option they always fold to');
@@ -123,9 +132,10 @@ const KXP = rangeOf((a, b) => a === 11 || b === 11 || (a === b && a >= 3)); // a
   const fbk = P.flushBlocker(C('Ac 7h'), C('3c 8c Jc'), tx);
   ok(/no club/.test(P.flushBlocker(C('Ad 7h'), C('3c 8c Jc'), tx)) && /not the nut/.test(P.flushBlocker(C('Kc 7h'), C('3c 8c Ac'), P.texture(C('3c 8c Ac'))) || '') === false, '8 no club / K under an ace on board is the nut');
   ok(/nut club/.test(fbk || ''), `8 Ac blocks the nut flush on 3c8cJc: ${fbk}`); }
-ok(P.preBlock(ANY, C('Qd 2c')) == null && !!P.preBlock(ANY, C('Ad 7c')), '8 a queen alone is not worth a blocker line; an ace is');
-{ const r = P.preBlock(ANY, C('As Ks'));
-  ok(r && /AA\/KK\/QQ\/AK/.test(r), `8 AKs removes premium combos: ${r}`); }
+const BW = rangeOf((a, b) => a === b || (a >= 8 && b >= 8)); // pairs and broadways
+ok(P.preBlock(BW, C('Qd 2c')) == null && !!P.preBlock(BW, C('Ad 7c')) && P.preBlock(ANY, C('Ad 7c')) == null && P.preBlock(rangeOf((a, b) => a === b && a <= 8), C('Ad Kd')) == null, '8 blocker line: an ace vs pairs and broadways yes; a queen alone, a random range or a capped range no');
+{ const r = P.preBlock(BW, C('As Ks'));
+  ok(r && /premium combos \(AA\/KK\/QQ\/AK\)/.test(r), `8 AKs removes premium combos: ${r}`); }
 
 { const B = C('5s 6d 7c 8h 9s'), AK = rangeOf((a, b) => (a === 12 && b === 11) || (a === 11 && b === 12)), T = rangeOf((a, b) => a === 8 || b === 8);
   ok(P.lastCardEffect(AK, C('2c 2d'), B) == null && !!P.lastCardEffect(T, C('2c 2d'), B), '8 a straight on the board is not credited to their hand; a ten that beats it is'); }
@@ -136,6 +146,10 @@ ok(P.preBlock(ANY, C('Qd 2c')) == null && !!P.preBlock(ANY, C('Ad 7c')), '8 a qu
   for (const bd of ['Ks 8d 8c 4h 2s', 'Ks Kd 8c 8h 2s', 'Ks 8d 8c 8h 2s']) { const R = P.postRange(AIR, C('Ah Ad'), C(bd), 3);
     ok(R && (R.buckets.find(b => b.key === 'air') || { pct: 0 }).pct >= 90, `8 river ${bd}: unpaired hands are air (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); } }
 ok(/flush with the Js \(not the nut\)/.test(P.flushBlocker(C('Js 3c'), C('As Ks 8s 4s 2d'), P.texture(C('As Ks 8s 4s 2d')))), '8 a non-nut flush is named by its top card');
+
+{ const R = P.postRange(rangeOf((a, b) => (a === 12 && b === 9) || (a === 9 && b === 12)), C('7h 6h'), C('Ks Qd 9c 3h 2s'), 3);
+  ok(R && R.buckets.length === 1 && R.buckets[0].key === 'airAhead', `8 hero 76 high vs AJ high on the river: their AJ is air ahead, not a made hand (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); }
+ok(/flush on the board/.test(P.texture(C('2s 5s 8s Js Ks')).text) && /straight on the board/.test(P.texture(C('5s 6d 7c 8h 9s')).text), '8 a flush or straight on the board is named as one');
 
 // 9 HTML: escapes, bold, paragraphs
 const html = PT.coachHTML('**Call.** <script>x</script> & `MDF`\n\nSecond');
