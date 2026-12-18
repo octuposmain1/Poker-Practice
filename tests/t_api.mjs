@@ -49,6 +49,8 @@ const ssrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c)
   if (q.method === 'POST' && u === '/v1/customers') return send(200, { id: 'cus_' + (++ST.cust) });
   if (q.method === 'POST' && u === '/v1/checkout/sessions') return send(200, { id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' });
   if (q.method === 'POST' && u === '/v1/billing_portal/sessions') return send(200, { url: 'https://billing.stripe.test/p_1' });
+  const lm = /^\/v1\/subscriptions\?customer=(cus_\w+)&/.exec(u);
+  if (lm && q.method === 'GET') return send(200, { data: Object.values(ST.subs).filter(x => x.customer === lm[1]) });
   const m = /^\/v1\/subscriptions\/(sub_\w+)$/.exec(u);
   if (m && q.method === 'GET') return ST.subs[m[1]] ? send(200, ST.subs[m[1]]) : send(404, { error: { type: 'invalid_request_error' } });
   if (m && q.method === 'DELETE') { if (ST.failDelete) return send(500, { error: { type: 'api_error' } }); ST.subs[m[1]].status = 'canceled'; return send(200, ST.subs[m[1]]); }
@@ -305,6 +307,9 @@ async function rawToken(user) {
   ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'pro', '4 an older subscription ending leaves the current one alone');
   ST.subs.sub_1.cancel_at_period_end = true; await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } });
   ok((await call('GET', '/api/me', undefined, P)).j.billing.cancel === true, '4 cancelling at period end shows as ending');
+  ST.subs.sub_1.cancel_at_period_end = false; ST.subs.sub_1.cancel_at = 1890000000; await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } });
+  const me1 = (await call('GET', '/api/me', undefined, P)).j.billing;
+  ok(me1.cancel === true && me1.end === 1890000000000, '4 a cancellation at a set time (cancel_at) shows as ending on that day');
   ST.subs.sub_1.status = 'past_due'; await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } });
   ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'pro', '4 past due keeps Pro while Stripe retries the card');
   ST.subs.sub_1.status = 'canceled'; await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_1' } } });
@@ -348,7 +353,11 @@ async function rawToken(user) {
   const e1 = await call('DELETE', '/api/me', undefined, R);
   ok(e1.s === 502 && e1.j.error === 'billing' && (await call('GET', '/api/me', undefined, R)).s === 200, '4 Stripe down: the account is not deleted (no charge outlives it)');
   ST.failDelete = false;
+  ST.subs.sub_3 = { id: 'sub_3', customer: 'cus_2', status: 'paused', items: { data: [] } }; // a second one whose webhook never came
   ok((await call('DELETE', '/api/me', undefined, R)).s === 200 && ST.subs.sub_2.status === 'canceled' && ST.log.some(x => x.m === 'DELETE' && x.u === '/v1/subscriptions/sub_2'), '4 deleting the account cancels Pro at Stripe');
+  ok(ST.subs.sub_3.status === 'canceled', '4 and every other open subscription of that customer, synced or not');
+  const big = await fetch(BASE + '/api/stripe/webhook', { method: 'POST', headers: { 'Stripe-Signature': 't=1,v1=x' }, body: 'x'.repeat((1 << 20) + 10) });
+  ok(big.status === 413, '4 an oversized webhook body is refused before it is checked');
 }
 
 /* ---------- 3 two devices in a browser ---------- */

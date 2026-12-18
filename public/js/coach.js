@@ -68,7 +68,7 @@ function make(env) {
     return null;
   }
   const ready = () => !!provider();
-  function name() { const p = provider(); return p === 'claude' ? 'Claude' : 'the coach'; }
+  function name() { const p = provider(); return p === 'claude' ? 'Claude' : p === 'account' ? 'your account\'s coach' : 'the coach'; }
   /* Why the coach is off, for a muted hint */
   function hint() {
     const c = cfg();
@@ -173,11 +173,12 @@ function make(env) {
     if (p === 'account') {
       if (!opts.facts) throw err('unconfigured', 'The account coach explains graded decisions only.');
       let r;
-      try { r = await C.acct.ask(opts.facts, level || 'intermediate'); }
+      try { r = await C.acct.ask(opts.facts, level || 'intermediate', signal); }
       catch (e) {
+        if (signal && signal.aborted) throw e;
         const st = e && e.status;
         if (st === 429 && e.code === 'quota') throw err('quota', e.body && e.body.plan === 'pro' ? `You have used today's ${e.body.limit} coach answers. They reset at midnight UTC.` : `You have used today's ${(e.body && e.body.limit) || 'free'} coach answers. Pro raises the limit; see Settings → Account.`, { status: 429 });
-        if (st === 429) throw err('rate_limited', 'The coach is busy.', { status: 429 });
+        if (st === 429 || st === 503) throw err('rate_limited', 'The coach is busy. Try again in a minute.', { status: st });
         if (st === 401) throw err('auth', 'Your account session ended. Sign in again in Settings.', { status: 401 });
         if (!st) throw err('network', 'Could not reach your account.');
         throw err('http', 'The account coach could not answer (HTTP ' + st + ').', { status: st });

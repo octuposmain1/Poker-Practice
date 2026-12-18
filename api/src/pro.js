@@ -2,7 +2,7 @@
    page), and the account coach: the page sends one decision's facts, never a prompt; the prompt is built here with the
    page's own builder (public/js/coach_prompt.js), answered by the Claude API, cached, and limited per day by plan. */
 import '../../public/js/coach_prompt.js';
-import { sha, bytes, BODY_MAX, fail, body, site, retOf, json } from './lib.js';
+import { sha, fail, body, rawText, site, retOf, json } from './lib.js';
 
 const COACHP = globalThis.COACHP;
 const DAY_MS = 86400000, CACHE_MS = 30 * DAY_MS, SIG_TOLERANCE_S = 300;
@@ -95,16 +95,17 @@ async function syncSub(env, subId, refUser) {
   const on = PRO_STATUS.includes(sub.status);
   if (!on && b.sub && b.sub !== sub.id && PRO_STATUS.includes(b.status)) return; // an old subscription ending leaves the current one alone
   const item = sub.items && sub.items.data && sub.items.data[0];
-  const end = (sub.current_period_end || (item && item.current_period_end) || 0) * 1000;
+  // a cancellation from the Billing Portal can set cancel_at (a time) with cancel_at_period_end false
+  const ending = !!(sub.cancel_at_period_end || sub.cancel_at);
+  const end = ((sub.cancel_at || sub.current_period_end || (item && item.current_period_end)) || 0) * 1000;
   await env.DB.batch([
-    env.DB.prepare('UPDATE billing SET sub = ?, status = ?, period_end = ?, cancel_end = ?, updated = ? WHERE user = ?').bind(sub.id, sub.status, end, sub.cancel_at_period_end ? 1 : 0, Date.now(), b.user),
+    env.DB.prepare('UPDATE billing SET sub = ?, status = ?, period_end = ?, cancel_end = ?, updated = ? WHERE user = ?').bind(sub.id, sub.status, end, ending ? 1 : 0, Date.now(), b.user),
     env.DB.prepare('UPDATE users SET plan = ? WHERE id = ?').bind(on ? 'pro' : 'free', b.user),
   ]);
 }
 export async function webhook(req, env) {
   if (!billingOn(env)) fail(404, 'billing_off');
-  const raw = await req.text();
-  if (bytes(raw) > BODY_MAX) fail(413, 'too_large');
+  const raw = await rawText(req);
   if (!await verifySig(env.STRIPE_WEBHOOK_SECRET, req.headers.get('Stripe-Signature'), raw, Math.floor(Date.now() / 1000))) fail(400, 'signature');
   let ev; try { ev = JSON.parse(raw); } catch (e) { fail(400, 'bad_json'); }
   const o = ev && ev.data && ev.data.object;
@@ -113,11 +114,14 @@ export async function webhook(req, env) {
   else if (/^customer\.subscription\.(created|updated|deleted|paused|resumed)$/.test(ev.type)) await syncSub(env, o.id, null);
   return { received: true };
 }
-/* Account deletion: stop billing first, so no charge outlives the account */
+/* Account deletion: stop billing first, so no charge outlives the account. Every open subscription Stripe has for the
+   customer, as Stripe has them now: one whose webhook has not landed yet, a paused one, or a second from two checkouts */
+const ENDED = ['canceled', 'incomplete_expired'];
 export async function cancelBilling(env, user) {
   const b = await billingOf(env, user);
-  if (!b || !b.sub || !PRO_STATUS.includes(b.status) || !billingOn(env)) return;
-  await stripe(env, 'DELETE', '/v1/subscriptions/' + b.sub, null, 'cancel-' + b.sub);
+  if (!b || !b.customer || !billingOn(env)) return;
+  const list = await stripe(env, 'GET', '/v1/subscriptions?customer=' + encodeURIComponent(b.customer) + '&status=all&limit=100');
+  for (const s of (list && list.data) || []) if (s && typeof s.id === 'string' && !ENDED.includes(s.status)) await stripe(env, 'DELETE', '/v1/subscriptions/' + s.id, null, 'cancel-' + s.id);
 }
 
 /* ---------- the account coach ---------- */
@@ -126,11 +130,13 @@ export async function coachAsk(req, env, u) {
   const b = await body(req);
   let f;
   try { f = COACHP.check(b.facts); } catch (e) { if (e instanceof COACHP.FactError) return json({ error: 'facts', field: e.field }, 400); throw e; }
+  const limit = quota(env, u.plan);
+  if (limit <= 0) return json({ error: 'quota', limit: 0, plan: u.plan }, 429); // off for this plan: cached answers too
   const prompt = COACHP.build(f), model = env.COACH_MODEL || 'claude-opus-5-5', now = Date.now();
   const k = await sha(model + '\n' + prompt);
   const hit = await env.DB.prepare('SELECT text FROM coach_cache WHERE k = ? AND created > ?').bind(k, now - CACHE_MS).first();
   if (hit) return { text: hit.text, cached: true };
-  const day = new Date(now).toISOString().slice(0, 10), limit = quota(env, u.plan);
+  const day = new Date(now).toISOString().slice(0, 10);
   const used = await env.DB.prepare('INSERT INTO coach_use (user, day, n) VALUES (?, ?, 1) ON CONFLICT (user, day) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n')
     .bind(u.user, day, limit).first();
   if (!used || used.n > limit) return json({ error: 'quota', limit, plan: u.plan }, 429);

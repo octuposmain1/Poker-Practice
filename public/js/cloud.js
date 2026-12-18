@@ -69,13 +69,13 @@ function make(env) {
 
   /* auth false: no token on the request (sign-in steps). A 401 ends the session only if it answers the token still
      in use, and takes its queue with it, so nothing queued for one account can reach the next. */
-  async function api(method, path, body, auth = true) {
+  async function api(method, path, body, auth = true, signal) {
     if (!base) throw new ApiError(0, 'off');
     const h = body === undefined ? {} : { 'Content-Type': 'application/json' }, sent = auth && A ? A.token : null; // a GET needs no preflight for its type
     if (sent) h.Authorization = 'Bearer ' + sent;
     let r;
-    try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit' }); }
-    catch (e) { throw new ApiError(0, 'network'); }
+    try { r = await env.fetch(base + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), mode: 'cors', credentials: 'omit', signal }); }
+    catch (e) { if (signal && signal.aborted) throw e; throw new ApiError(0, 'network'); }
     let j = null; try { j = await r.json(); } catch (e) { /* empty */ }
     if (r.status === 401 && sent && A && A.token === sent) drop(true);
     if (!r.ok) throw new ApiError(r.status, j && j.error, j);
@@ -180,7 +180,7 @@ function make(env) {
   async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); ls.removeItem('pdt-leftdel'); drop(); } }
   const me = () => api('GET', '/api/me');
   /* The account coach (facts only, ADR-016) and Stripe billing: checkout and portal answer { url } to open */
-  const coach = (facts, level) => api('POST', '/api/coach', { facts, level });
+  const coach = (facts, level, signal) => api('POST', '/api/coach', { facts, level }, true, signal);
   const billing = (kind, body) => api('POST', '/api/billing/' + kind, body || {});
 
   /* ---------- hands and runs ---------- */

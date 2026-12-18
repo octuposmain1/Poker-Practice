@@ -12,15 +12,18 @@ export const fail = (status, code) => { throw new HttpError(status, code); };
 export const origins = env => String(env.ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 export const json = (body, status, extra) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra } });
 
-export async function body(req) {
+/* The body as text, read with a running count, so a body without Content-Length cannot be bigger than the limit either */
+export async function rawText(req) {
   const n = +req.headers.get('Content-Length');
   if (n > BODY_MAX) fail(413, 'too_large');
-  // read with a running count, so a body without Content-Length cannot be bigger than the limit either
   const rd = req.body ? req.body.getReader() : null, parts = [];
   let got = 0;
   if (rd) for (;;) { const { value, done } = await rd.read(); if (done) break; got += value.length; if (got > BODY_MAX) { rd.cancel().catch(() => {}); fail(413, 'too_large'); } parts.push(value); }
   const all = new Uint8Array(got); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
-  const t = new TextDecoder().decode(all);
+  return new TextDecoder().decode(all);
+}
+export async function body(req) {
+  const t = await rawText(req);
   try { const v = JSON.parse(t || '{}'); if (!v || typeof v !== 'object' || Array.isArray(v)) fail(400, 'bad_json'); return v; }
   catch (e) { if (e instanceof HttpError) throw e; fail(400, 'bad_json'); }
 }

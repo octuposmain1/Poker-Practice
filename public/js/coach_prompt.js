@@ -22,6 +22,9 @@ function str(v, max, field, empty = true) {
   if (s.length > max || /[\u0000-\u001f\u007f<>`{}\\]/.test(s) || (!empty && !s)) bad(field);
   return s;
 }
+/* the same, and only in this shape: cards, positions, streets and stack sizes are never free text */
+const CARDS = /^[2-9TJQKAtjqka♠♥♦♣shdcxX? ]*$/u, POS = /^[A-Za-z0-9+]{1,8}$/, STACK = /^[0-9][0-9.,]{0,8}\s?(bb|BB|k)?$/, STREETS = ['preflop', 'flop', 'turn', 'river'];
+function fit(v, max, field, re, empty) { const s = str(v, max, field, empty); if (s && !re.test(s)) bad(field); return s; }
 function num(v, lo, hi, field) { if (typeof v !== 'number' || !isFinite(v) || v < lo || v > hi) bad(field); return v; }
 
 /* Facts as the page sends them → a clean copy, or a FactError naming the first bad field */
@@ -29,16 +32,17 @@ function check(f) {
   if (!f || typeof f !== 'object' || Array.isArray(f)) bad('facts');
   if (!LEVELS.includes(f.lvl)) bad('lvl');
   const o = {
-    lvl: f.lvl, fmt: str(f.fmt, 60, 'fmt', false), n: num(f.n, 2, 9, 'n'), ante: !!f.ante, eff: str(f.eff, 12, 'eff', false),
-    pos: str(f.pos, 8, 'pos', false), cards: str(f.cards, 12, 'cards', false), street: str(f.street, 10, 'street', false),
-    board: str(f.board, 24, 'board'), log: str(f.log, 600, 'log'),
+    lvl: f.lvl, fmt: str(f.fmt, 60, 'fmt', false), n: num(f.n, 2, 9, 'n'), ante: !!f.ante, eff: fit(f.eff, 12, 'eff', STACK, false),
+    pos: fit(f.pos, 8, 'pos', POS, false), cards: fit(f.cards, 12, 'cards', CARDS, false),
+    street: STREETS.includes(String(f.street).toLowerCase()) ? String(f.street) : bad('street'),
+    board: fit(f.board, 24, 'board', CARDS, true), log: str(f.log, 600, 'log'),
     pot: num(f.pot, 0, 1e5, 'pot'), toCall: num(f.toCall, 0, 1e5, 'toCall'), eq: num(f.eq, 0, 1, 'eq'), need: num(f.need, 0, 1, 'need'),
-    BF: num(f.BF == null ? 1 : f.BF, 0, 10, 'BF'),
+    BF: num(f.BF == null ? 1 : f.BF, 0, 1e4, 'BF'), // extreme bubbles (two big stacks over short ones) pass 18
     best: str(f.best, 30, 'best', false), chose: str(f.chose, 30, 'chose', false), loss: num(f.loss, 0, 1e4, 'loss'),
     verdict: VERDICTS.includes(f.verdict) ? f.verdict : bad('verdict'),
   };
   if (!Array.isArray(f.opp) || f.opp.length < 1 || f.opp.length > 8) bad('opp');
-  o.opp = f.opp.map(q => (q && typeof q === 'object' ? { name: str(q.name, 24, 'opp', false), pos: str(q.pos, 8, 'opp', false), style: str(q.style, 24, 'opp', false), stack: str(q.stack, 12, 'opp', false) } : bad('opp')));
+  o.opp = f.opp.map(q => (q && typeof q === 'object' ? { name: str(q.name, 24, 'opp', false), pos: fit(q.pos, 8, 'opp', POS, false), style: str(q.style, 24, 'opp', false), stack: fit(q.stack, 12, 'opp', STACK, false) } : bad('opp')));
   if (!Array.isArray(f.opts) || f.opts.length < 1 || f.opts.length > 10) bad('opts');
   o.opts = f.opts.map(q => (q && typeof q === 'object' ? { label: str(q.label, 30, 'opts', false), ev: num(q.ev, -1e4, 1e4, 'opts') } : bad('opts')));
   if (f.solver == null) o.solver = null;

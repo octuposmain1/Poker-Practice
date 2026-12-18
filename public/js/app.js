@@ -1192,6 +1192,7 @@ coachSync();
 /* Map a coach error to the message shown under the button */
 function coachErrText(e) {
   const c = e && e.code;
+  if (COACH.provider() === 'account' && (c === 'auth' || c === 'network' || c === 'rate_limited')) return e.message; // the account's own words
   if (c === 'auth') return 'The coach endpoint refused the request. Check the API key in Settings.';
   if (c === 'network') return 'Could not reach the coach endpoint. If it is on another site, it must allow requests from this page (CORS); a coach proxy on this site avoids that.';
   if (c === 'unconfigured') return COACH.hint();
@@ -1595,7 +1596,12 @@ CLD.S.onauth = u => {
   if (u && HIST.ready) cloudSync();
 };
 /* The account's coach (ADR-016): only on a site with an account API, and only once signed in */
-if (CLD.enabled) { COACH.setAccount({ ready: () => CLD.signedIn, ask: (f, l) => CLD.coach(f, l) }); coachSync(); }
+/* only once the API says its coach is on (an API key set) and some plan gets answers */
+if (CLD.enabled) CLD.config().then(c => {
+  if (!c || !c.coach || !c.coachDay || !(c.coachDay.free > 0 || c.coachDay.pro > 0)) return;
+  COACH.setAccount({ ready: () => CLD.signedIn, ask: (f, l, sig) => CLD.coach(f, l, sig) }); coachSync(); if (H && pane === 'play') renderGrade();
+});
+else { const o = document.querySelector('#sCoach option[value="account"]'); if (o) o.hidden = o.disabled = true; } // no account API on this site
 /* Signed in to another account than the one this device's history belongs to: that history and those ledgers are set
    aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
    the ledgers only ever grow and another player's Elo would stay in this account for good */
