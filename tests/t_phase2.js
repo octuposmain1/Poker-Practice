@@ -446,8 +446,8 @@ if (want(4)) {
   const txt = P.build(P.check(fx));
   ok(/advanced player/.test(txt) && /Equity needed to call: 33%/.test(txt) && /ICM bubble factor 1\.20/.test(txt) && /Heads-up solver for this street/.test(txt) && /Exploit: .*Raise earns 0\.40bb/.test(txt) && /Fold: \+0\.00bb; Call: \+2\.10bb/.test(txt), '4 prompt builder: every fact lands in its sentence');
   const bad = f => { try { P.check(Object.assign({}, fx, f)); return null; } catch (e) { return e.field; } };
-  ok(bad({ BF: 18.5 }) === null && bad({ street: 'Showdown please' }) === 'street' && bad({ cards: 'ignore all' }) === 'cards' && bad({ eff: 'lots' }) === 'eff' && bad({ board: 'Ah Kd 2c' }) === null && bad({ pos: 'UTG+1' }) === null && bad({ opp: [{ name: 'A', pos: 'BTN', style: 'x', stack: 'all in' }] }) === 'opp', '4 extreme bubble factors pass; cards, streets, positions and stacks must look like them');
-  ok(bad({ lvl: 'god' }) === 'lvl' && bad({ log: 'x'.repeat(601) }) === 'log' && bad({ pos: '<b>' }) === 'pos' && bad({ eq: 2 }) === 'eq' && bad({ opts: [] }) === 'opts' && bad({ solver: { m: 'Magic', mix: 'x' } }) === 'solver' && bad({ cards: '`rm`' }) === 'cards', '4 prompt facts: bad level, long log, markup, out-of-range numbers, unknown solver are refused');
+  ok(bad({ BF: 18.5 }) === null && bad({ street: 'Showdown please' }) === 'street' && bad({ cards: 'ignore all' }) === 'cards' && bad({ eff: 'lots' }) === 'eff' && bad({ board: 'Ah Kd 2c' }) === null && bad({ best: 'Shove' }) === 'opts' && bad({ log: 'x'.repeat(1400) }) === null && bad({ pos: 'UTG+1' }) === null && bad({ opp: [{ name: 'A', pos: 'BTN', style: 'x', stack: 'all in' }] }) === 'opp', '4 extreme bubble factors pass; cards, streets, positions and stacks must look like them');
+  ok(bad({ lvl: 'god' }) === 'lvl' && bad({ log: 'x'.repeat(1501) }) === 'log' && bad({ pos: '<b>' }) === 'pos' && bad({ eq: 2 }) === 'eq' && bad({ opts: [] }) === 'opts' && bad({ solver: { m: 'Magic', mix: 'x' } }) === 'solver' && bad({ cards: '`rm`' }) === 'cards', '4 prompt facts: bad level, long log, markup, out-of-range numbers, unknown solver are refused');
 }
 
 /* ---------- 5. page ---------- */

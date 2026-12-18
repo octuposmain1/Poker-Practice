@@ -1118,7 +1118,7 @@ const ACCERR = Object.assign(Object.create(null), { busy: 'The account server is
   challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
   switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
   full: 'Your account is full of starred hands and sessions. Unstar or delete some to sync new ones.', auth: 'Your session has ended. Sign in again.', server: 'The account server had a problem. Try again later.', 'http_500': 'The account server had a problem. Try again later.',
-  nonce: 'That sign-in link was started in another tab or browser. Start again here.', billing: 'The payment service did not answer. Try again in a minute.', billing_off: 'Payments are not set up on this server.', already_pro: 'You already have Pro.', no_billing: 'There is no subscription on this account yet.' }); // no prototype: a code like toString finds nothing
+  nonce: 'That sign-in link was started in another tab or browser. Start again here.', billing: 'The payment service did not answer. Try again in a minute.', billing_off: 'Payments are not set up on this server.', already_pro: 'You already have Pro.', paused: 'Your subscription is paused. Resume it from Manage subscription.', no_billing: 'There is no subscription on this account yet.' }); // no prototype: a code like toString finds nothing
 const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
 function paintAcct(fresh) {
   const box = $('#sAcct'), el = $('#acctBody');
@@ -1178,6 +1178,8 @@ function paintAcct(fresh) {
   on('aDel', () => { if (!ACC.sure) { ACC.sure = true; paintAcct(); return; } run(() => CLD.erase(), 'Account deleted.'); });
 }
 /* The Pro plan in the Account section (ADR-016): shown when the server takes payments */
+// back from Stripe or Google with the browser's Back button: the page comes from its cache with its buttons still off
+window.addEventListener('pageshow', e => { if (e.persisted && ACC.busy) { ACC.busy = false; paintAcct(); } });
 function proHtml(i) {
   const c = ACC.cfg;
   if (!c || !c.billing || !i) return '';
@@ -1187,7 +1189,7 @@ function proHtml(i) {
     const late = b && b.status === 'past_due' ? ' Your last payment did not go through; update your card to keep Pro.' : '';
     return `<p><b>Pro</b>${c.coach && d.pro > 0 ? ` · ${d.pro} AI coach answers a day` : ''}.${when}${late}</p><div class="acts"><button class="btn ghost" id="aPortal">Manage subscription</button></div>`;
   }
-  return `<p><b>Free plan</b>${c.coach && d.free > 0 ? ` · ${d.free} AI coach answers a day` : ''}.${c.coach && d.pro > d.free ? ` Pro raises that to ${d.pro} a day and supports the trainer.` : ' Pro supports the trainer.'}</p>
+  return `<p><b>Free plan</b>${c.coach && d.free > 0 ? ` · ${d.free} AI coach answers a day` : ''}.${!c.coach || d.pro <= d.free ? ' Pro supports the trainer.' : d.free > 0 ? ` Pro raises that to ${d.pro} a day and supports the trainer.` : ` Pro adds the AI coach (${d.pro} answers a day) and supports the trainer.`}</p>
     <div class="acts"><button class="btn pri" id="aProM">Go Pro · ${esc(c.prices.month)}</button><button class="btn" id="aProY">${esc(c.prices.year)}</button>${b ? '<button class="btn ghost" id="aPortal">Billing history</button>' : ''}</div>`;
 }
 /* Back from Stripe: #pro=ok or #pro=cancel (the plan itself arrives by the webhook, a moment later) */

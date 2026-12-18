@@ -318,6 +318,10 @@ async function rawToken(user) {
   ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'pro', '4 past due keeps Pro while Stripe retries the card');
   ST.subs.sub_1.status = 'canceled'; await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_1' } } });
   ok((await call('GET', '/api/me', undefined, P)).j.user.plan === 'free', '4 the subscription ends: back to Free');
+  ST.subs.sub_5 = { id: 'sub_5', customer: 'cus_1', status: 'paused', items: { data: [] } };
+  const again = await call('POST', '/api/billing/checkout', { interval: 'month' }, P);
+  ok(again.s === 409 && again.j.error === 'paused', '4 Go Pro while a subscription is paused (or not yet heard of) never starts a second one');
+  ST.subs.sub_5.status = 'canceled';
   ST.subs.sub_9 = { id: 'sub_9', customer: 'cus_999', status: 'active', items: { data: [] }, metadata: {} };
   ok(await hook({ type: 'customer.subscription.created', data: { object: { id: 'sub_9' } } }) === 200, '4 a subscription for no account here is ignored');
 

@@ -1217,7 +1217,7 @@ function paintCoach(d) {
 function coachFacts(d) {
   const f = d.facts, hideT = typesHidden(), mix = solverMix(d);
   return {
-    lvl: S.level, fmt: f.fmt, n: f.n, ante: !!f.ante, eff: f.eff, pos: f.pos, cards: f.cards, street: f.street, board: f.board || '', log: f.log,
+    lvl: S.level, fmt: f.fmt, n: f.n, ante: !!f.ante, eff: f.eff, pos: f.pos, cards: f.cards, street: f.street, board: f.board || '', log: f.log && f.log.length > 1500 ? '…' + f.log.slice(-1499) : f.log, // a long 9-max hand keeps its latest action
     opp: f.opp.map(o => ({ name: o.name, pos: o.pos, style: hideT ? 'style unknown' : typeOf(o.type).label, stack: o.stack })),
     pot: d.potBB, toCall: d.toCall, eq: d.eq, need: d.need || 0, BF: d.BF || 1,
     opts: d.opts.filter((o, i) => !o.custom || i === d.idx).map(o => ({ label: o.label, ev: o.ev })),
@@ -1599,11 +1599,12 @@ CLD.S.onauth = u => {
 /* only once the API says its coach is on (an API key set) and some plan gets answers */
 function acctOpt(on) { const o = document.querySelector('#sCoach option[value="account"]'); if (o) o.hidden = o.disabled = !on; }
 acctOpt(false); // shown once this site's account API says it has a coach
-if (CLD.enabled) CLD.config().then(c => {
+function acctCfg() { if (!CLD.enabled || COACH.acct) return; CLD.config().then(c => {
   if (!c || !c.coach || !c.coachDay || !(c.coachDay.free > 0 || c.coachDay.pro > 0)) return;
   acctOpt(true);
   COACH.setAccount({ ready: () => CLD.signedIn, ask: (f, l, sig) => CLD.coach(f, l, sig) }); coachSync(); if (H && pane === 'play') renderGrade();
-}).catch(() => {});
+}).catch(() => {}); }
+acctCfg(); window.addEventListener('online', acctCfg); // offline at start: asked again once back
 /* Signed in to another account than the one this device's history belongs to: that history and those ledgers are set
    aside (they are in their own account) and this account's arrive with the sync; they are never uploaded here, as
    the ledgers only ever grow and another player's Elo would stay in this account for good */

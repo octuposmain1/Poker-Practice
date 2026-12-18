@@ -178,7 +178,7 @@ function make(env) {
   }
   /* The account is gone; this device's history stays, and belongs to whoever signs in next */
   async function erase() { const me = A; await api('DELETE', '/api/me'); if (A === me && me) { ls.removeItem('pdt-owner'); ls.removeItem('pdt-leftdel'); drop(); } }
-  const me = () => api('GET', '/api/me');
+  const me = async () => { const was = A, r = await api('GET', '/api/me'); if (A && A === was && r && r.user && r.user.id === A.user.id) { A.user = Object.assign({}, A.user, r.user); saveA(); } return r; }; // the plan as it is now
   /* The account coach (facts only, ADR-016) and Stripe billing: checkout and portal answer { url } to open */
   const coach = (facts, level, signal) => api('POST', '/api/coach', { facts, level }, true, signal);
   const billing = (kind, body) => api('POST', '/api/billing/' + kind, body || {});

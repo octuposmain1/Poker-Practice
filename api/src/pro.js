@@ -51,6 +51,11 @@ export async function checkout(req, env, u) {
   if (b.interval !== 'month' && b.interval !== 'year') fail(400, 'interval');
   const cur = await billingOf(env, u.user);
   if (u.plan === 'pro' && cur && PRO_STATUS.includes(cur.status)) fail(409, 'already_pro');
+  if (cur && cur.customer) { // a subscription Stripe has and this API has not heard of yet, or a paused one: never a second
+    const all = await stripe(env, 'GET', '/v1/subscriptions?customer=' + encodeURIComponent(cur.customer) + '&status=all&limit=100');
+    const open = ((all && all.data) || []).find(x => x && (PRO_STATUS.includes(x.status) || x.status === 'paused' || x.status === 'incomplete'));
+    if (open) { await syncSub(env, open.id, null); fail(409, open.status === 'paused' ? 'paused' : 'already_pro'); }
+  }
   const back = s.origin + retOf(b.ret);
   const cs = await stripe(env, 'POST', '/v1/checkout/sessions', {
     mode: 'subscription', customer: await customerOf(env, u), client_reference_id: u.user,
@@ -93,7 +98,6 @@ async function syncSub(env, subId, refUser) {
     if (!b) return;
   }
   let on = PRO_STATUS.includes(sub.status);
-  if (!on && b.sub && b.sub !== sub.id && PRO_STATUS.includes(b.status)) return; // an old subscription ending leaves the current one alone
   if (!on) { // another subscription of this customer still paying (two checkouts): Pro follows that one
     const all = await stripe(env, 'GET', '/v1/subscriptions?customer=' + encodeURIComponent(sub.customer) + '&status=all&limit=100');
     const live = ((all && all.data) || []).find(x => x && x.id !== sub.id && PRO_STATUS.includes(x.status));
@@ -124,7 +128,8 @@ export async function webhook(req, env) {
 const ENDED = ['canceled', 'incomplete_expired'];
 export async function cancelBilling(env, user) {
   const b = await billingOf(env, user);
-  if (!b || !b.customer || !billingOn(env)) return;
+  if (!b || !b.customer) return;
+  if (!env.STRIPE_SECRET_KEY) fail(503, 'billing_off'); // a paying customer is never deleted without reaching Stripe
   const list = await stripe(env, 'GET', '/v1/subscriptions?customer=' + encodeURIComponent(b.customer) + '&status=all&limit=100');
   for (const s of (list && list.data) || []) if (s && typeof s.id === 'string' && !ENDED.includes(s.status)) await stripe(env, 'DELETE', '/v1/subscriptions/' + s.id, null, 'cancel-' + s.id);
   // a checkout tab still open would start a subscription for an account that is gone

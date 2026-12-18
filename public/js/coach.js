@@ -178,7 +178,7 @@ function make(env) {
       catch (e) {
         if (signal && signal.aborted) throw e;
         const err = aerr, st = e && e.status;
-        if (st === 429 && e.code === 'quota') throw err('quota', e.body && e.body.plan === 'pro' ? `You have used today's ${e.body.limit} coach answers. They reset at midnight UTC.` : `You have used today's ${(e.body && e.body.limit) || 'free'} coach answers. Pro raises the limit; see Settings → Account.`, { status: 429 });
+        if (st === 429 && e.code === 'quota') throw err('quota', e.body && e.body.limit === 0 ? 'The account coach is not offered on your plan.' : e.body && e.body.plan === 'pro' ? `You have used today's ${e.body.limit} coach answers. They reset at midnight UTC.` : `You have used today's ${(e.body && e.body.limit) || 'free'} coach answers. Pro raises the limit; see Settings → Account.`, { status: 429 });
         if (st === 429 || st === 503) throw err('rate_limited', 'The coach is busy. Try again in a minute.', { status: st });
         if (st === 401) throw err('auth', 'Your account session ended. Sign in again in Settings.', { status: 401 });
         if (!st) throw err('network', 'Could not reach your account.');
