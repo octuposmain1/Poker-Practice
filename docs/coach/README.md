@@ -29,4 +29,4 @@ The coach explains one graded decision. The model never estimates poker numbers 
 - Call and raise response splits from the solvers.
 - Model tiers: Sonnet by default, Opus for advanced players.
 - Explanations for saved hands, which needs `cf` to be persisted.
-- The account coach (`POST /api/coach`, W2.2b) should build its prompt on the server from this module. It must not accept client-written prose: `cf` today carries engine-written text (line, texture, outs, blockers, tendencies, ICM stacks) and bot names. The server should take only structured fields, validate them, rebuild the text itself, and drop names from cache keys.
+- The account coach (`POST /api/coach`, W2.2b, merged) still gets the v1 facts (`coachFacts` in app.js, checked and built by `coach_prompt.js`). Moving it to v2 means building the v2 prompt on the server from this module. It must not accept client-written prose: `cf` today carries engine-written text (line, texture, outs, blockers, tendencies, ICM stacks) and bot names. The server should take only structured fields, validate them, rebuild the text itself, and drop names from cache keys.
