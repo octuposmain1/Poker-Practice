@@ -15,7 +15,8 @@ function ok(cond, msg) { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (cond
 function gradeD(G, h, E, pick) {
   const g = PT.grade(G, h, E, pick);
   const opts = E.opts.map((o, i) => ({ label: o.label, kind: o.kind, ev: E.res.base[i].ev, custom: !!o.custom, pf: E.res.base[i].pAllFold, share: E.res.base[i].share, freq: E.res.base[i].freq == null ? null : E.res.base[i].freq }));
-  return { loss: g.loss, idx: g.idx, best: g.bestI, opts, potBB: E.pot / BB, toCall: E.toCall / BB, eq: E.eqNow, need: E.need, BF: E.BF, solve: { m: E.method || 'Lookahead' }, hs: E.cfr && E.cfr.hero || null, street: G.street };
+  const potBB = E.pot / BB, v = g.loss <= Math.max(0.05, 0.01 * potBB) ? 'best' : g.loss <= Math.max(0.5, 0.04 * potBB) ? 'inacc' : g.loss <= Math.max(2, 0.12 * potBB) ? 'mistake' : 'blunder';
+  return { v, eqAct: E.eqAct == null ? null : E.eqAct, loss: g.loss, idx: g.idx, best: g.bestI, opts, potBB: E.pot / BB, toCall: E.toCall / BB, eq: E.eqNow, need: E.need, BF: E.BF, solve: { m: E.method || 'Lookahead' }, hs: E.cfr && E.cfr.hero || null, street: G.street };
 }
 const spots = [];
 for (let i = 0; i < 60; i++) {
@@ -28,9 +29,9 @@ for (let i = 0; i < 60; i++) {
       if (!G.dealt) PT.dealHoles(G);
       const E = PT.evaluate(G, h, {}), pick = E.opts.filter(o => !o.custom)[i % 2 ? 0 : E.opts.filter(o => !o.custom).length - 1];
       const d = gradeD(G, h, E, pick);
+      const cf = PT.coachFeatures(G, h, E, d); // as the app does: styles in, hidden at prompt time
       for (const hide of [false, true]) {
-        const cf = PT.coachFeatures(G, h, E, d, { hideTypes: hide });
-        spots.push({ i, G, h, E, d, cf, hide, prompts: ['beginner', 'intermediate', 'advanced'].map(l => PT.coachPrompt(cf, l)), ipWant: G.players.filter(q => q.i !== h && !q.folded).every(q => G.postOrd.indexOf(q.i) < G.postOrd.indexOf(h)) });
+        spots.push({ i, G, h, E, d, cf, hide, prompts: ['beginner', 'intermediate', 'advanced'].map(l => PT.coachPrompt(cf, l, { hideTypes: hide })), ipWant: G.players.filter(q => q.i !== h && !q.folded).every(q => G.postOrd.indexOf(q.i) < G.postOrd.indexOf(h)) });
       }
       const best = E.opts[d.best], L = PT.legal(G, h);
       PT.act(G, h, best.kind === 'check' && L.toCall > 0 ? 'call' : best.kind, best.kind === 'raise' ? Math.max(L.minTo, Math.min(L.maxTo, best.to || L.minTo)) : 0);
@@ -75,6 +76,11 @@ ok(dup.length === 0, `5 each key option listed once (${dup.length} duplicated)`)
 const cr = spots.filter(s => !s.hide && s.cf.verdict.exploit);
 ok(cr.every(s => /credited as an exploit/.test(s.prompts[1])), `5 a choice that is best against the real styles is credited (${cr.length} spots)`);
 
+const junk = spots.filter(s => /undefined|NaN|\bnull\b|\[object/.test(s.prompts.join('\n')));
+ok(junk.length === 0, `4 no undefined, NaN or null in any prompt (${junk.length} bad)${junk.length ? ': ' + (junk[0].prompts[1].match(/.{40}(undefined|NaN|null).{20}/) || [''])[0] : ''}`);
+const shown = spots.filter(s => !s.hide && s.cf.mode === 'exploit');
+ok(shown.length > 0 && shown.every(s => s.prompts[1].includes(s.cf.villain.style)), `5 shown styles reach the prompt (${shown.length})`);
+
 // 6 levels: word ranges grow, advanced gets more depth
 ok(spots.every(s => /100 to 145 words/.test(s.prompts[0]) && /135 to 185 words/.test(s.prompts[1]) && /160 to 220 words/.test(s.prompts[2])), '6 word ranges per level (beginner < intermediate < advanced)');
 
@@ -84,6 +90,11 @@ ok(bad7.length === 0, `7 percentages within 0–100, stacks and pot positive (${
 const icm = spots.filter(s => s.cf.icm);
 ok(icm.length > 0 && icm.every(s => s.cf.icm.bf > 1 && s.cf.icm.paid >= 1 && s.cf.icm.left >= 2), `7 ICM facts present and sane (${icm.length} ICM spots)`);
 ok(icm.every(s => s.cf.mdfPct == null && s.cf.key.every(x => x.breakevenFoldPct == null)), '7 no chip-EV MDF or bluff break-even under ICM');
+const icmOpen = icm.filter(s => !(s.cf.spot.callBB > 0));
+ok(icmOpen.every(s => !/raw chip pot odds|raw versus ICM equity/.test(s.prompts.join('\n'))), `7 ICM spots with nothing to call get the no-call lens (${icmOpen.length})`);
+ok(icm.every(s => s.cf.icm.chipCallEV == null || (s.cf.spot.nWay === 2 && (s.cf.spot.callBB >= s.cf.spot.effBB - 0.05 || /all-in/.test(s.cf.villain.stack)))), '7 chip EV of a call only when it closes the action all-in heads-up');
+const cover = spots.filter(s => s.cf.key.some(x => x.riskBB != null));
+ok(cover.every(s => s.cf.key.every(x => x.riskBB == null || x.riskBB <= s.cf.spot.effBB + 0.05)), `7 a raise never risks more than the effective stack (${cover.length})`);
 const solved = spots.filter(s => !s.cf.key.some(x => x.foldPct != null) && (s.cf.arch === 'checked' || s.cf.arch === 'preflop'));
 ok(solved.every(s => !/Equity when called|how often they fold/.test(s.prompts[1] + s.prompts[2])), `7 spots without a fold split never ask for one (${solved.length})`);
 ok(spots.every(s => s.cf.key.every(x => x.eqWhenCalledPct == null || x.foldPct == null || x.foldPct < 100)), '7 no equity when called on an option they always fold to');
@@ -120,6 +131,11 @@ ok(P.preBlock(ANY, C('Qd 2c')) == null && !!P.preBlock(ANY, C('Ad 7c')), '8 a qu
   ok(P.lastCardEffect(AK, C('2c 2d'), B) == null && !!P.lastCardEffect(T, C('2c 2d'), B), '8 a straight on the board is not credited to their hand; a ten that beats it is'); }
 { const R = P.postRange(rangeOf((a, b) => a === b && a >= 7 && a <= 10), C('Ah Qh'), C('Ks Kd 8c 8d'), 2);
   ok(R && !R.buckets.some(b => b.key === 'air'), `8 99-QQ on KK88 are made hands, not air (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); }
+
+{ const AIR = rangeOf((a, b) => a !== b && a < 11 && b < 11 && ![6, 2, 0].includes(a) && ![6, 2, 0].includes(b)); // unpaired, no board rank (8, 4, 2)
+  for (const bd of ['Ks 8d 8c 4h 2s', 'Ks Kd 8c 8h 2s', 'Ks 8d 8c 8h 2s']) { const R = P.postRange(AIR, C('Ah Ad'), C(bd), 3);
+    ok(R && (R.buckets.find(b => b.key === 'air') || { pct: 0 }).pct >= 90, `8 river ${bd}: unpaired hands are air (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); } }
+ok(/flush with the Js \(not the nut\)/.test(P.flushBlocker(C('Js 3c'), C('As Ks 8s 4s 2d'), P.texture(C('As Ks 8s 4s 2d')))), '8 a non-nut flush is named by its top card');
 
 // 9 HTML: escapes, bold, paragraphs
 const html = PT.coachHTML('**Call.** <script>x</script> & `MDF`\n\nSecond');
