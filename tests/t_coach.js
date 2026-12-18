@@ -46,8 +46,8 @@ const streets = new Set(spots.map(s => s.G.street)), archs = new Set(spots.map(s
 ok(spots.length >= 100 && streets.size >= 3, `1 walked ${spots.length / 2} graded decisions on streets ${[...streets].sort().join(',')}, archetypes ${[...archs].sort().join(', ')}`);
 
 // 2 range buckets add up to ~100%
-const bad2 = spots.filter(s => s.cf.villain && s.cf.villain.buckets && Math.abs(s.cf.villain.buckets.reduce((t, b) => t + b.pct, 0) - 100) > 3);
-ok(bad2.length === 0, `2 villain range buckets sum to 100% ±3 (${bad2.length} off)`);
+const withB = spots.filter(s => s.cf.villain && s.cf.villain.range && s.cf.villain.range.buckets), bad2 = withB.filter(s => Math.abs(s.cf.villain.range.buckets.reduce((t, b) => t + b.pct, 0) - 100) > 3);
+ok(withB.length > 60 && withB.some(s => s.G.street === 0) && withB.some(s => s.G.street > 0) && bad2.length === 0, `2 villain range buckets sum to 100% ±3 (${withB.length} checked, preflop and postflop; ${bad2.length} off)`);
 
 // 3 position follows the postflop order
 const bad3 = spots.filter(s => s.cf.spot.ip !== s.ipWant);
@@ -65,10 +65,15 @@ ok(bad4b.length === 0, `4 option EVs in the facts equal the engine's (${bad4b.le
 
 // 5 GTO mode (types hidden) names no style and no exploit section
 const STY = /\b(nit|maniac|station|calling station|tag|lag|fish|whale)\b/i;
-const bad5 = spots.filter(s => s.hide && (s.cf.mode !== 'gto' || STY.test(s.prompts.join('\n')) || /this player's leak|real style/.test(s.prompts.join('\n'))));
+const bad5 = spots.filter(s => s.hide && (STY.test(s.prompts.join('\n')) || /this player's leak|real style|in brackets/.test(s.prompts.join('\n'))));
 ok(bad5.length === 0, `5 hidden types: GTO mode, no style words, no exploit paragraph (${bad5.length} leak)`);
-const ex = spots.filter(s => !s.hide && s.cf.mode === 'exploit');
-ok(ex.length > 0 && ex.every(s => /start from the balanced play, name this player's leak/.test(s.prompts[1])), `5 exploit mode asks for Baseline → leak (${ex.length} spots)`);
+const ex = spots.filter(s => !s.hide && s.cf.mode === 'exploit'), tb = spots.filter(s => !s.hide && s.cf.table);
+ok(ex.length > 0 && ex.every(s => /start from the balanced play, name this player's leak/.test(s.prompts[1]) && s.cf.villain.tend.length > 0), `5 exploit mode: baseline → this player's leak, with tendencies given (${ex.length} spots)`);
+ok(tb.every(s => !/this player's leak/.test(s.prompts[1]) && /real styles at the table/.test(s.prompts[1])), `5 a regular with styled players behind: framed against the table, no leak asked for (${tb.length} spots)`);
+const dup = spots.filter(s => new Set(s.cf.key.map(x => x.label)).size !== s.cf.key.length);
+ok(dup.length === 0, `5 each key option listed once (${dup.length} duplicated)`);
+const cr = spots.filter(s => !s.hide && s.cf.verdict.exploit);
+ok(cr.every(s => /credited as an exploit/.test(s.prompts[1])), `5 a choice that is best against the real styles is credited (${cr.length} spots)`);
 
 // 6 levels: word ranges grow, advanced gets more depth
 ok(spots.every(s => /100 to 145 words/.test(s.prompts[0]) && /135 to 185 words/.test(s.prompts[1]) && /160 to 220 words/.test(s.prompts[2])), '6 word ranges per level (beginner < intermediate < advanced)');
@@ -77,22 +82,44 @@ ok(spots.every(s => /100 to 145 words/.test(s.prompts[0]) && /135 to 185 words/.
 const bad7 = spots.filter(s => { const c = s.cf; return [c.eqPct, c.needPct, c.mdfPct].some(x => x != null && (x < 0 || x > 100)) || !(c.spot.effBB > 0) || !(c.spot.potBB > 0); });
 ok(bad7.length === 0, `7 percentages within 0–100, stacks and pot positive (${bad7.length} off)`);
 const icm = spots.filter(s => s.cf.icm);
-ok(icm.every(s => s.cf.icm.bf > 1 && s.cf.icm.paid >= 1 && s.cf.icm.left >= 2), `7 ICM facts present and sane (${icm.length} ICM spots)`);
+ok(icm.length > 0 && icm.every(s => s.cf.icm.bf > 1 && s.cf.icm.paid >= 1 && s.cf.icm.left >= 2), `7 ICM facts present and sane (${icm.length} ICM spots)`);
+ok(icm.every(s => s.cf.mdfPct == null && s.cf.key.every(x => x.breakevenFoldPct == null)), '7 no chip-EV MDF or bluff break-even under ICM');
+const solved = spots.filter(s => !s.cf.key.some(x => x.foldPct != null) && (s.cf.arch === 'checked' || s.cf.arch === 'preflop'));
+ok(solved.every(s => !/Equity when called|how often they fold/.test(s.prompts[1] + s.prompts[2])), `7 spots without a fold split never ask for one (${solved.length})`);
+ok(spots.every(s => s.cf.key.every(x => x.eqWhenCalledPct == null || x.foldPct == null || x.foldPct < 100)), '7 no equity when called on an option they always fold to');
 
 // 8 parts on fixed cards
 const P = PT.coachParts;
 const ANY = new Float64Array(PT.NC).fill(1);
 { const o = P.outs(C('Ad 7h'), C('3c 8c Jc'), ANY);
-  ok(o && o.clean.length + o.dirty.length >= 6 && o.clean.every(c => !/c$/.test(c)), `8 A7o on 3c8cJc: outs ${o && o.clean.join(' ')} | ${o && o.dirty.slice(0, 3).join(', ')}…`); }
+  ok(o && o.clean.length + o.dirty.length >= 2 && [...o.clean, ...o.dirty].every(c => !/^.c/.test(c)), `8 A7o on 3c8cJc: no club counts as an out (${o && o.clean.join(' ')} | ${o && o.dirty.slice(0, 3).join(', ')})`); }
+const rangeOf = f => { const w = new Float64Array(PT.NC); for (let k = 0; k < PT.NC; k++) w[k] = f(PT.CA[k] >> 2, PT.CB[k] >> 2) ? 1 : 0; return w; };
+const KXP = rangeOf((a, b) => a === 11 || b === 11 || (a === b && a >= 3)); // any king, or 55+
+{ const o = P.outs(C('Ah 4d'), C('Ks 9d 9c 4s'), KXP);
+  ok(o && ['As', 'Ac'].every(c => o.clean.includes(c) || o.dirty.some(x => x.startsWith(c))), `8 A4 on K994: aces are outs (${o && o.clean.join(' ')} | ${o && o.dirty.join(', ')})`); }
+{ const o = P.outs(C('Ah Qh'), C('Ks Kd 7c 7d'), rangeOf((a, b) => a === b && a < 11 && a !== 5));
+  ok(o && o.clean.length + o.dirty.length >= 5, `8 AQ on KK77: overcards are outs (${o && o.clean.length + o.dirty.length})`); }
+{ const o = P.outs(C('5s 5d'), C('8s 8d 3c'), ANY);
+  ok(!o || ![...o.clean, ...o.dirty].some(c => /^8/.test(c)), `8 55 on 883: an eight is not an out`); }
+{ const o = P.outs(C('Ks Kd'), C('Kh 7c 2d'), ANY);
+  ok(o == null, '8 top set has no outs (already well ahead)'); }
 { const o = P.outs(C('Ah Kh'), C('2d 7s 9c Jd'), ANY), o2 = P.outs(C('Ah Kh'), C('2d 7s 9c'), ANY);
   ok(o && o.clean.length + o.dirty.length === 6 && o2, `8 AK high on the turn has 6 pairing outs (${o && o.clean.length + o.dirty.length})`); }
 { const tx = P.texture(C('3c 8c Jc'));
+  ok(!/straight/.test(P.texture(C('As 5d 6c')).text) && !/four to/.test(P.texture(C('As 4d 5c 6h')).text) && /straight possible/.test(P.texture(C('As 2d 3c')).text), `8 ace-high gapped boards: ${P.texture(C('As 5d 6c')).text} / ${P.texture(C('As 4d 5c 6h')).text}; wheel ${P.texture(C('As 2d 3c')).text}`);
+  ok(/nut club flush/.test(P.flushBlocker(C('Ac Kc'), C('3c 8c Jc'), tx)) && /flush/.test(P.flushBlocker(C('Ac 7d'), C('3c 8c Jc 2c'), P.texture(C('3c 8c Jc 2c')))) && !/draw/.test(P.flushBlocker(C('Ad 7d'), C('3c 8c Jc 2h 5s'), P.texture(C('3c 8c Jc 2h 5s')))), `8 made flushes named as flushes: ${P.flushBlocker(C('Ac Kc'), C('3c 8c Jc'), tx)}`);
   ok(tx && tx.flushSuit >= 0 && /monotone/.test(tx.text) && /straight possible/.test(P.texture(C('8c 9d Td')).text), `8 textures: ${tx.text} / ${P.texture(C('8c 9d Td')).text}`);
   const fbk = P.flushBlocker(C('Ac 7h'), C('3c 8c Jc'), tx);
   ok(/no club/.test(P.flushBlocker(C('Ad 7h'), C('3c 8c Jc'), tx)) && /not the nut/.test(P.flushBlocker(C('Kc 7h'), C('3c 8c Ac'), P.texture(C('3c 8c Ac'))) || '') === false, '8 no club / K under an ace on board is the nut');
   ok(/nut club/.test(fbk || ''), `8 Ac blocks the nut flush on 3c8cJc: ${fbk}`); }
+ok(P.preBlock(ANY, C('Qd 2c')) == null && !!P.preBlock(ANY, C('Ad 7c')), '8 a queen alone is not worth a blocker line; an ace is');
 { const r = P.preBlock(ANY, C('As Ks'));
   ok(r && /AA\/KK\/QQ\/AK/.test(r), `8 AKs removes premium combos: ${r}`); }
+
+{ const B = C('5s 6d 7c 8h 9s'), AK = rangeOf((a, b) => (a === 12 && b === 11) || (a === 11 && b === 12)), T = rangeOf((a, b) => a === 8 || b === 8);
+  ok(P.lastCardEffect(AK, C('2c 2d'), B) == null && !!P.lastCardEffect(T, C('2c 2d'), B), '8 a straight on the board is not credited to their hand; a ten that beats it is'); }
+{ const R = P.postRange(rangeOf((a, b) => a === b && a >= 7 && a <= 10), C('Ah Qh'), C('Ks Kd 8c 8d'), 2);
+  ok(R && !R.buckets.some(b => b.key === 'air'), `8 99-QQ on KK88 are made hands, not air (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); }
 
 // 9 HTML: escapes, bold, paragraphs
 const html = PT.coachHTML('**Call.** <script>x</script> & `MDF`\n\nSecond');

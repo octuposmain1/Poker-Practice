@@ -1213,13 +1213,14 @@ function paintCoach(d) {
   box.querySelector('#cBtn').onclick = () => explain(d);
 }
 /* The coach's precomputed facts for a decision (coach_features.js), taken while the hand still stands at that spot.
-   Not saved with the hand: a saved hand's explanation is kept as text. */
+   Taken with every style in; the prompt drops them while styles are hidden. Not saved with the hand: a saved hand's
+   explanation is kept as text. */
 function coachFacts(d, g, h, E) {
   if (!PT.coachFeatures) return;
-  try { d.cf = PT.coachFeatures(g, h, E, d, { hideTypes: typesHidden() }); } catch (e) { console.error(e); d.cf = null; }
+  try { d.cf = PT.coachFeatures(g, h, E, d); } catch (e) { console.error(e); d.cf = null; }
 }
 function coachPrompt(d) {
-  if (d.cf && PT.coachPrompt) return PT.coachPrompt(d.cf, S.level);
+  if (d.cf && PT.coachPrompt) return PT.coachPrompt(d.cf, S.level, { hideTypes: typesHidden() }); // styles hidden or shown as they are when asked
   const f = d.facts, lvl = S.level, hideT = typesHidden();
   const opts = d.opts.filter((o, i) => !o.custom || i === d.idx).map(o => `${o.label}: ${sgn(o.ev)}bb`).join('; ');
   return [
