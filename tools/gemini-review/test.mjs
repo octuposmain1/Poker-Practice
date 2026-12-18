@@ -37,7 +37,10 @@ else {console.error('unhandled '+p);process.exit(1);}
 `);
 // agy stub: copies its input aside; behaviour driven by AGY_MODE.
 const agyStub = stub('agy', `
-const fs=require('fs');const m=process.env.AGY_MODE;
+const fs=require('fs');const m=process.env.AGY_MODE;const a=process.argv.slice(2);
+if(a[0]==='--version'){console.log('agy-stub 1.0');process.exit(0);}
+if(a[0]==='models'){if(process.env.AGY_MODELS_FAIL){console.error('not signed in');process.exit(1);}console.log('  '+'gemini-4-carbon-high\\tGemini 4 Carbon (High)\\nstub-model\\tStub');process.exit(0);}
+fs.writeFileSync(${JSON.stringify(path.join(tmp,'agy_args.json'))},JSON.stringify(a));
 if(m==='short')process.stdout.write('{"response":"Gemini reviewer ready."}');
 else if(m==='raw')process.stdout.write('not json at all, a long enough string to pass the length check');
 else{fs.copyFileSync('REVIEW_INPUT.md',${JSON.stringify(path.join(tmp,'last_input.md'))});process.stdout.write('{"response":"**Verdict:** APPROVE — stub review long enough to pass."}');}
@@ -53,10 +56,14 @@ fs.writeFileSync(state, JSON.stringify({
   comments: {}, posts: 0, commentFetches: 0, compares: [],
 }));
 
-const run = (args, env = {}) => spawnSync(process.execPath, [path.join(here, 'gemini-review.mjs'), ...args], {
-  encoding: 'utf8',
-  env: { ...process.env, HOME: home, USERPROFILE: home, GEMINI_REVIEW_AGY: agyStub, GEMINI_REVIEW_GH: ghStub, GEMINI_REVIEW_HANDOFF: handoff, ...env },
-});
+const run = (args, env = {}) => {
+  const e = { ...process.env, HOME: home, USERPROFILE: home, GEMINI_REVIEW_AGY: agyStub, GEMINI_REVIEW_GH: ghStub, GEMINI_REVIEW_HANDOFF: handoff, ...env };
+  if (!('GEMINI_REVIEW_MODEL' in env)) delete e.GEMINI_REVIEW_MODEL;
+  fs.rmSync(path.join(tmp, 'agy_args.json'), { force: true });
+  return spawnSync(process.execPath, [path.join(here, 'gemini-review.mjs'), ...args], { encoding: 'utf8', env: e });
+};
+const agyArgs = () => JSON.parse(fs.readFileSync(path.join(tmp, 'agy_args.json'), 'utf8'));
+const modelArg = () => { const a = agyArgs(); const i = a.indexOf('--model'); return i < 0 ? null : a[i + 1]; };
 const st = () => JSON.parse(fs.readFileSync(state, 'utf8'));
 
 // prs: reviews only trusted PR 1, skips fork PR 2 and labelled PR 3 (label checked before fetching comments)
@@ -115,5 +122,18 @@ fs.writeFileSync(lock, '999999'); fs.writeFileSync(lock + '.reclaim', '999998');
 r = run(['pr', '1']); assert.equal(r.status, 0, r.stderr); assert.equal(st().posts, posts0 + 1);
 assert.deepEqual(fs.readdirSync(path.join(home, '.gemini-review')).filter(f => f !== 'review.log'), []);
 
+// model selection: default Carbon High; "default"/"auto" = agy's own; custom passed through (trimmed)
+r = run(['check'], { AGY_MODE: 'short' }); assert.equal(r.status, 0, r.stderr + r.stdout); assert.match(r.stdout, /model: gemini-4-carbon-high/); assert.equal(modelArg(), 'gemini-4-carbon-high');
+for (const v of ['', '   ']) {
+  r = run(['check'], { AGY_MODE: 'short', GEMINI_REVIEW_MODEL: v }); assert.equal(r.status, 0, r.stderr); assert.equal(modelArg(), 'gemini-4-carbon-high');
+}
+r = run(['pr', '1']); assert.equal(r.status, 0, r.stderr); assert.equal(modelArg(), 'gemini-4-carbon-high');
+r = run(['pr', '1'], { GEMINI_REVIEW_MODEL: 'stub-model' }); assert.equal(r.status, 0, r.stderr); assert.equal(modelArg(), 'stub-model');
+for (const v of ['default', ' Auto ']) {
+  r = run(['check'], { AGY_MODE: 'short', GEMINI_REVIEW_MODEL: v }); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /model: \(agy default\)/); assert.equal(modelArg(), null);
+}
+r = run(['check'], { AGY_MODE: 'short', GEMINI_REVIEW_MODEL: ' stub-model ' }); assert.equal(r.status, 0, r.stderr); assert.equal(modelArg(), 'stub-model');
+r = run(['check'], { AGY_MODE: 'short', GEMINI_REVIEW_MODEL: 'gemini-typo' }); assert.equal(r.status, 1); assert.match(r.stdout, /NOT LISTED.*gemini-typo/); assert.doesNotMatch(r.stdout, /Gemini says/); assert.throws(agyArgs);
+r = run(['check'], { AGY_MODE: 'short', AGY_MODELS_FAIL: '1' }); assert.equal(r.status, 1); assert.match(r.stdout, /could not list \(not signed in\)/);
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('gemini-review: all tests passed');
