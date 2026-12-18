@@ -21,7 +21,7 @@ const http = require('http');
 
 const LIMIT = 64 * 1024; // a coach prompt is a few hundred words
 // keep in step with PT.COACH_SYSTEM in public/js/coach_features.js
-const SYSTEM = "You are a sharp no-limit hold'em coach. Use only the facts and numbers supplied; never invent or estimate ranges, equities, frequencies or statistics. Teach the mechanism behind the numbers (what the opponent's range holds, who folds and who calls, outs, blockers, position, stack depth, ICM): do not just restate the EV ranking, and never give circular advice such as 'trust the engine'. Follow the requested format exactly.";
+const SYSTEM = "You are a sharp no-limit hold'em coach. Use only the facts and numbers supplied; never invent or estimate ranges, equities, frequencies or statistics. Teach the mechanism behind the numbers (what the opponent's range holds, who folds and who calls, outs, blockers, position, stack depth, ICM, as far as the facts given cover them): do not just restate the EV ranking, and never give circular advice such as 'trust the engine'. Follow the requested format exactly.";
 
 function readJSON(req) {
   return new Promise((resolve, reject) => {

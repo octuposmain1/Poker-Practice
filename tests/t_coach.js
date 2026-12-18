@@ -44,6 +44,18 @@ for (let i = 0; i < 60; i++) {
     PT.act(G, a.i, k, k === 'raise' ? Math.max(L.minTo, Math.min(L.maxTo, a.to || L.minTo)) : 0);
   }
 }
+// unopened pots from the picker: cash and a money bubble
+for (const [k, cfg] of [['cash', { format: 'cash', tableSize: 6, depth: 100 }], ['bubble', { format: 'mtt', tableSize: 9, depth: 15, stage: 'bubble', ante: true, prizes: PT.PRIZES.bubble4 }]]) {
+  for (let j = 0; j < 3; j++) {
+    PT.seed(7300 + j);
+    const G = PT.setupSpot(Object.assign({ mode: 'pick', sit: 'rfi', villainType: 'mix' }, cfg));
+    for (let guard = 0; !G.over && guard < 50; guard++) { const h = G.toAct, a = PT.stepAction(G); if (!a && h === G.hero) break; if (!a) break; PT.act(G, a.i, a.kind === 'check' ? 'check' : 'fold', 0); }
+    if (G.toAct !== G.hero || G.street !== 0) continue;
+    if (!G.dealt) PT.dealHoles(G);
+    const h = G.hero, E = PT.evaluate(G, h, {}), d = gradeD(G, h, E, E.opts[0]), cf = PT.coachFeatures(G, h, E, d);
+    spots.push({ i: 'rfi-' + k + j, G: structuredClone(G), h, E, d, cf, hide: false, prompts: ['beginner', 'intermediate', 'advanced'].map(l => PT.coachPrompt(cf, l)), ipWant: cf.spot.ip, pick: k });
+  }
+}
 const streets = new Set(spots.map(s => s.G.street)), archs = new Set(spots.map(s => s.cf.arch));
 ok(spots.length >= 100 && streets.size >= 3, `1 walked ${spots.length / 2} graded decisions on streets ${[...streets].sort().join(',')}, archetypes ${[...archs].sort().join(', ')}`);
 
@@ -102,6 +114,12 @@ ok(jam.length > 0 && badJam.length === 0, `7 an all-in risks the effective stack
 const riv = spots.filter(s => s.cf.arch === 'facing' && s.G.street === 3);
 ok(riv.every(s => !/outs|next street|after the flop|What comes next|what comes next/.test(s.prompts.join('\n').split('\n\n')[0])), `7 river spots facing a bet never ask for outs or later streets (${riv.length})`);
 const unop = spots.filter(s => s.cf.unopened);
+ok(unop.filter(s => s.pick).length >= 4, `7 the picker's unopened spots are seen as unopened (${unop.filter(s => s.pick).length})`);
+const icmUnop = unop.filter(s => s.cf.icm);
+ok(icmUnop.length > 0 && icmUnop.every(s => /ICM pressure|Survival versus chips|risk premium/.test(s.prompts.join('\n')) && (!/Raw chip pot odds/.test(s.prompts[1]) || s.E.opts.some(o => o.kind === 'call'))), `7 unopened bubble spots: no-call ICM lens, pot odds only with a limp option (${icmUnop.length})`);
+ok(spots.filter(s => s.G.street === 3).every(s => s.cf.spot.sprAfter === 0) && spots.every(s => s.cf.mdfPct == null || s.G.street === 3), '7 no SPR after a river call; MDF only on the river');
+const allinPre = spots.filter(s => s.G.street === 0 && !s.cf.key.some(x => x.breakevenFoldPct != null));
+ok(allinPre.every(s => !/break even/.test(s.prompts[2].split('\n\n')[0])), `7 preflop spots with no raise to price never ask for a break-even fold rate (${allinPre.length})`);
 ok(unop.every(s => !s.cf.villain && !/Their range here/.test(s.prompts[1]) && /left to act behind/.test(s.prompts[1])), `7 unopened pots: no opponent range, players behind given (${unop.length})`);
 ok(spots.every(s => /^Spot: [A-Z]/m.test(s.prompts[1])), '7 the spot line names the game');
 const solved = spots.filter(s => !s.cf.key.some(x => x.foldPct != null) && (s.cf.arch === 'checked' || s.cf.arch === 'preflop'));
@@ -150,6 +168,12 @@ ok(/flush with the Js \(not the nut\)/.test(P.flushBlocker(C('Js 3c'), C('As Ks 
 { const R = P.postRange(rangeOf((a, b) => (a === 12 && b === 9) || (a === 9 && b === 12)), C('7h 6h'), C('Ks Qd 9c 3h 2s'), 3);
   ok(R && R.buckets.length === 1 && R.buckets[0].key === 'airAhead', `8 hero 76 high vs AJ high on the river: their AJ is air ahead, not a made hand (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); }
 ok(/flush on the board/.test(P.texture(C('2s 5s 8s Js Ks')).text) && /straight on the board/.test(P.texture(C('5s 6d 7c 8h 9s')).text), '8 a flush or straight on the board is named as one');
+
+{ const R = P.postRange(rangeOf((a, b) => (a === 12 && b === 11) || (a === 11 && b === 12) || (a === 10 && b === 2) || (a === 2 && b === 10)), C('Ad Kh'), C('5s 6d 7c 8h 9s'), 3);
+  ok(R && R.buckets.some(b => b.key === 'ties' && b.pct >= 80), `8 a board straight chops: their AK is a tie, not air (${R && R.buckets.map(b => b.key + ' ' + b.pct).join(', ')})`); }
+{ const BR = rangeOf((a, b) => a >= 8 && b >= 8), o = P.outs(C('As Ks'), C('7c 4s 2s'), BR);
+  ok(o && o.clean.length + o.dirty.length >= 9, `8 AKs on 7c4s2s vs broadways keeps its outs (${o && o.clean.length} clean, ${o && o.dirty.length} dirty)`); }
+ok(/no flush possible/.test(P.texture(C('2s 5d 8c Jh Ks')).text) && /two-tone/.test(P.texture(C('2s 5s 8c')).text), '8 rainbow river named as no flush possible');
 
 // 9 HTML: escapes, bold, paragraphs
 const html = PT.coachHTML('**Call.** <script>x</script> & `MDF`\n\nSecond');
