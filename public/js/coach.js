@@ -173,10 +173,11 @@ function make(env) {
     if (p === 'account') {
       if (!opts.facts) throw err('unconfigured', 'The account coach explains graded decisions only.');
       let r;
+      const aerr = (code, message, extra) => err(code, message, Object.assign({ provider: 'account' }, extra)); // the account's own words, even once a 401 has signed it out
       try { r = await C.acct.ask(opts.facts, level || 'intermediate', signal); }
       catch (e) {
         if (signal && signal.aborted) throw e;
-        const st = e && e.status;
+        const err = aerr, st = e && e.status;
         if (st === 429 && e.code === 'quota') throw err('quota', e.body && e.body.plan === 'pro' ? `You have used today's ${e.body.limit} coach answers. They reset at midnight UTC.` : `You have used today's ${(e.body && e.body.limit) || 'free'} coach answers. Pro raises the limit; see Settings → Account.`, { status: 429 });
         if (st === 429 || st === 503) throw err('rate_limited', 'The coach is busy. Try again in a minute.', { status: st });
         if (st === 401) throw err('auth', 'Your account session ended. Sign in again in Settings.', { status: 401 });

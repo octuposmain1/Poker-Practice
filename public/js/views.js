@@ -1185,9 +1185,9 @@ function proHtml(i) {
   if (i.user.plan === 'pro') {
     const when = b && b.end ? (b.cancel ? ` Ends on ${day(b.end)}.` : ` Renews on ${day(b.end)}.`) : '';
     const late = b && b.status === 'past_due' ? ' Your last payment did not go through; update your card to keep Pro.' : '';
-    return `<p><b>Pro</b> · ${d.pro} AI coach answers a day.${when}${late}</p><div class="acts"><button class="btn ghost" id="aPortal">Manage subscription</button></div>`;
+    return `<p><b>Pro</b>${c.coach && d.pro > 0 ? ` · ${d.pro} AI coach answers a day` : ''}.${when}${late}</p><div class="acts"><button class="btn ghost" id="aPortal">Manage subscription</button></div>`;
   }
-  return `<p><b>Free plan</b>${c.coach ? ` · ${d.free} AI coach answers a day` : ''}. Pro raises that to ${d.pro} a day and supports the trainer.</p>
+  return `<p><b>Free plan</b>${c.coach && d.free > 0 ? ` · ${d.free} AI coach answers a day` : ''}.${c.coach && d.pro > d.free ? ` Pro raises that to ${d.pro} a day and supports the trainer.` : ' Pro supports the trainer.'}</p>
     <div class="acts"><button class="btn pri" id="aProM">Go Pro · ${esc(c.prices.month)}</button><button class="btn" id="aProY">${esc(c.prices.year)}</button>${b ? '<button class="btn ghost" id="aPortal">Billing history</button>' : ''}</div>`;
 }
 /* Back from Stripe: #pro=ok or #pro=cancel (the plan itself arrives by the webhook, a moment later) */

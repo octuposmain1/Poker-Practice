@@ -421,7 +421,7 @@ export default {
       if (r instanceof Response) { for (const [k, v] of Object.entries(h)) r.headers.set(k, v); return r; }
       return json(r, 200, h);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.code }, e.status, h);
+      if (e instanceof HttpError) return json({ ...(e.extra || {}), error: e.code }, e.status, h);
       if (/UNIQUE constraint/i.test(String(e && e.message))) return json({ error: 'conflict' }, 409, h); // two requests raced for the same row
       console.error(e);
       return json({ error: 'server' }, 500, h);

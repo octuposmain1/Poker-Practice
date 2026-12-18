@@ -2,7 +2,7 @@
    page), and the account coach: the page sends one decision's facts, never a prompt; the prompt is built here with the
    page's own builder (public/js/coach_prompt.js), answered by the Claude API, cached, and limited per day by plan. */
 import '../../public/js/coach_prompt.js';
-import { sha, fail, body, rawText, site, retOf, json } from './lib.js';
+import { sha, fail, body, rawText, site, retOf } from './lib.js';
 
 const COACHP = globalThis.COACHP;
 const DAY_MS = 86400000, CACHE_MS = 30 * DAY_MS, SIG_TOLERANCE_S = 300;
@@ -82,7 +82,7 @@ export async function verifySig(secret, header, payload, nowS) {
 /* The plan follows the subscription as Stripe has it now (fetched again, so events out of order cannot undo a newer state) */
 async function syncSub(env, subId, refUser) {
   if (typeof subId !== 'string' || !/^sub_[A-Za-z0-9]+$/.test(subId)) return;
-  const sub = await stripe(env, 'GET', '/v1/subscriptions/' + subId);
+  let sub = await stripe(env, 'GET', '/v1/subscriptions/' + subId);
   let b = await env.DB.prepare('SELECT * FROM billing WHERE customer = ?').bind(sub.customer).first();
   if (!b) {
     // a customer this API made always has a row; otherwise trust only a user named by our own checkout
@@ -92,8 +92,13 @@ async function syncSub(env, subId, refUser) {
     b = await env.DB.prepare('SELECT * FROM billing WHERE customer = ?').bind(sub.customer).first();
     if (!b) return;
   }
-  const on = PRO_STATUS.includes(sub.status);
+  let on = PRO_STATUS.includes(sub.status);
   if (!on && b.sub && b.sub !== sub.id && PRO_STATUS.includes(b.status)) return; // an old subscription ending leaves the current one alone
+  if (!on) { // another subscription of this customer still paying (two checkouts): Pro follows that one
+    const all = await stripe(env, 'GET', '/v1/subscriptions?customer=' + encodeURIComponent(sub.customer) + '&status=all&limit=100');
+    const live = ((all && all.data) || []).find(x => x && x.id !== sub.id && PRO_STATUS.includes(x.status));
+    if (live) { sub = live; on = true; }
+  }
   const item = sub.items && sub.items.data && sub.items.data[0];
   // a cancellation from the Billing Portal can set cancel_at (a time) with cancel_at_period_end false
   const ending = !!(sub.cancel_at_period_end || sub.cancel_at);
@@ -122,6 +127,9 @@ export async function cancelBilling(env, user) {
   if (!b || !b.customer || !billingOn(env)) return;
   const list = await stripe(env, 'GET', '/v1/subscriptions?customer=' + encodeURIComponent(b.customer) + '&status=all&limit=100');
   for (const s of (list && list.data) || []) if (s && typeof s.id === 'string' && !ENDED.includes(s.status)) await stripe(env, 'DELETE', '/v1/subscriptions/' + s.id, null, 'cancel-' + s.id);
+  // a checkout tab still open would start a subscription for an account that is gone
+  const open = await stripe(env, 'GET', '/v1/checkout/sessions?customer=' + encodeURIComponent(b.customer) + '&status=open&limit=100');
+  for (const cs of (open && open.data) || []) if (cs && typeof cs.id === 'string') await stripe(env, 'POST', '/v1/checkout/sessions/' + cs.id + '/expire', {}, 'expire-' + cs.id);
 }
 
 /* ---------- the account coach ---------- */
@@ -129,9 +137,9 @@ export async function coachAsk(req, env, u) {
   if (!coachOn(env)) fail(404, 'coach_off');
   const b = await body(req);
   let f;
-  try { f = COACHP.check(b.facts); } catch (e) { if (e instanceof COACHP.FactError) return json({ error: 'facts', field: e.field }, 400); throw e; }
+  try { f = COACHP.check(b.facts); } catch (e) { if (e instanceof COACHP.FactError) fail(400, 'facts', { field: e.field }); throw e; }
   const limit = quota(env, u.plan);
-  if (limit <= 0) return json({ error: 'quota', limit: 0, plan: u.plan }, 429); // off for this plan: cached answers too
+  if (limit <= 0) fail(429, 'quota', { limit: 0, plan: u.plan }); // off for this plan: cached answers too
   const prompt = COACHP.build(f), model = env.COACH_MODEL || 'claude-opus-5-5', now = Date.now();
   const k = await sha(model + '\n' + prompt);
   const hit = await env.DB.prepare('SELECT text FROM coach_cache WHERE k = ? AND created > ?').bind(k, now - CACHE_MS).first();
@@ -139,7 +147,7 @@ export async function coachAsk(req, env, u) {
   const day = new Date(now).toISOString().slice(0, 10);
   const used = await env.DB.prepare('INSERT INTO coach_use (user, day, n) VALUES (?, ?, 1) ON CONFLICT (user, day) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n')
     .bind(u.user, day, limit).first();
-  if (!used || used.n > limit) return json({ error: 'quota', limit, plan: u.plan }, 429);
+  if (!used || used.n > limit) fail(429, 'quota', { limit, plan: u.plan });
   const refund = () => env.DB.prepare('UPDATE coach_use SET n = n - 1 WHERE user = ? AND day = ? AND n > 0').bind(u.user, day).run();
   let text;
   try { text = await claude(env, model, prompt); } catch (e) { await refund(); throw e; }
@@ -156,7 +164,9 @@ async function claude(env, model, prompt) {
   const fb = FALLBACK_MODELS.includes(model);
   const h = { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' };
   if (fb) h['anthropic-beta'] = 'server-side-fallback-2026-07-01';
-  const req = { model, max_tokens: 2048, system: COACHP.SYSTEM, messages: [{ role: 'user', content: prompt }], output_config: { effort: 'low' } };
+  const req = { model, max_tokens: 2048, system: COACHP.SYSTEM, messages: [{ role: 'user', content: prompt }] };
+  const effort = env.COACH_EFFORT == null ? 'low' : String(env.COACH_EFFORT); // '' leaves it out, for a model without effort
+  if (effort) req.output_config = { effort };
   if (fb) req.fallbacks = 'default';
   let r;
   try { r = await fetch((env.ANTHROPIC_BASE || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST', headers: h, body: JSON.stringify(req), signal: AbortSignal.timeout(60000) }); }

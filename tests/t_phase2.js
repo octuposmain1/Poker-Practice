@@ -434,6 +434,8 @@ if (want(4)) {
   const q = await codeX(Object.assign(new Error('quota'), { status: 429, code: 'quota', body: { limit: 5, plan: 'free' } }));
   let qm = ''; fail = Object.assign(new Error('quota'), { status: 429, code: 'quota', body: { limit: 5, plan: 'free' } }); try { await CX.ask('p', { facts: {} }); } catch (x) { qm = x.message; }
   ok(q === 'quota' && /5 coach answers/.test(qm) && /Pro/.test(qm), '4 account coach: the daily limit names the limit and Pro');
+  let ax; fail = Object.assign(new Error('auth'), { status: 401, code: 'auth' }); try { await CX.ask('p', { facts: {} }); } catch (x) { ax = x; }
+  ok(ax && ax.provider === 'account' && /Sign in again/.test(ax.message), '4 account coach errors carry the account\'s own words, even after a 401 signed it out');
   ok(await codeX(Object.assign(new Error('busy'), { status: 429, code: 'busy' })) === 'rate_limited' && await codeX(Object.assign(new Error('auth'), { status: 401 })) === 'auth' && await codeX(Object.assign(new Error('n'), { status: 0 })) === 'network' && await codeX(Object.assign(new Error('r'), { status: 502, code: 'refused' })) === 'http', '4 account coach: busy, signed out, offline and server errors map to the usual codes');
 
   // the prompt builder shared with the account API

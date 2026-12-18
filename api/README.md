@@ -68,7 +68,7 @@ Stripe keeps its own customer and invoice records, as the law requires for payme
 
 ### The account coach
 1. `npx wrangler secret put ANTHROPIC_API_KEY` (a key from the Claude Console).
-2. Optional vars: `COACH_MODEL` (default `claude-opus-5-5`), `COACH_FREE_DAY` (default 5), `COACH_PRO_DAY`
+2. Optional vars: `COACH_MODEL` (default `claude-opus-5-5`), `COACH_EFFORT` (default `low`; empty for a model without effort), `COACH_FREE_DAY` (default 5), `COACH_PRO_DAY`
    (default 40). A limit of 0 turns the coach off for that plan.
 
 The page sends a decision's facts, never a prompt. The API checks every fact and builds the prompt with the page's

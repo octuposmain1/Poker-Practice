@@ -49,6 +49,10 @@ const ssrv = http.createServer((q, r) => { let d = ''; q.on('data', c => d += c)
   if (q.method === 'POST' && u === '/v1/customers') return send(200, { id: 'cus_' + (++ST.cust) });
   if (q.method === 'POST' && u === '/v1/checkout/sessions') return send(200, { id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' });
   if (q.method === 'POST' && u === '/v1/billing_portal/sessions') return send(200, { url: 'https://billing.stripe.test/p_1' });
+  const cm = /^\/v1\/checkout\/sessions\?customer=(cus_\w+)&/.exec(u);
+  if (cm && q.method === 'GET') return send(200, { data: (ST.open || []).filter(x => x.customer === cm[1] && !x.expired) });
+  const em = /^\/v1\/checkout\/sessions\/(cs_\w+)\/expire$/.exec(u);
+  if (em && q.method === 'POST') { const cs = (ST.open || []).find(x => x.id === em[1]); if (cs) cs.expired = true; return send(200, { id: em[1], status: 'expired' }); }
   const lm = /^\/v1\/subscriptions\?customer=(cus_\w+)&/.exec(u);
   if (lm && q.method === 'GET') return send(200, { data: Object.values(ST.subs).filter(x => x.customer === lm[1]) });
   const m = /^\/v1\/subscriptions\/(sub_\w+)$/.exec(u);
@@ -340,6 +344,7 @@ async function rawToken(user) {
   ok(a3.s === 200 && a3.j.left === 0, '4 failed calls did not use up the day (refunded)');
   const a4 = await call('POST', '/api/coach', { facts: facts({ chose: 'Raise 7.5', loss: 0, verdict: 'Best line' }) }, Q);
   ok(a4.s === 429 && a4.j.error === 'quota' && a4.j.limit === 2 && a4.j.plan === 'free', '4 past the daily limit: quota, with the limit and plan');
+  ok(a4.h.get('access-control-allow-origin') === ORIGIN, '4 the quota answer carries the CORS headers, so the page can read it');
   ok((await call('POST', '/api/coach', { facts: facts() }, Q)).j.cached, '4 cached answers still come past the limit');
   ok((await call('POST', '/api/coach', { facts: facts() })).s === 401, '4 the coach needs an account');
 
@@ -353,9 +358,14 @@ async function rawToken(user) {
   const e1 = await call('DELETE', '/api/me', undefined, R);
   ok(e1.s === 502 && e1.j.error === 'billing' && (await call('GET', '/api/me', undefined, R)).s === 200, '4 Stripe down: the account is not deleted (no charge outlives it)');
   ST.failDelete = false;
+  ST.subs.sub_4 = { id: 'sub_4', customer: 'cus_2', status: 'active', items: { data: [] } }; // two checkouts: the newer one ends, the older still pays
+  await hook({ type: 'customer.subscription.created', data: { object: { id: 'sub_4' } } });
+  ST.subs.sub_4.status = 'canceled'; await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_4' } } });
+  ok((await call('GET', '/api/me', undefined, R)).j.user.plan === 'pro', '4 one of two subscriptions ending keeps Pro while the other still pays');
   ST.subs.sub_3 = { id: 'sub_3', customer: 'cus_2', status: 'paused', items: { data: [] } }; // a second one whose webhook never came
+  ST.open = [{ id: 'cs_9', customer: 'cus_2' }];
   ok((await call('DELETE', '/api/me', undefined, R)).s === 200 && ST.subs.sub_2.status === 'canceled' && ST.log.some(x => x.m === 'DELETE' && x.u === '/v1/subscriptions/sub_2'), '4 deleting the account cancels Pro at Stripe');
-  ok(ST.subs.sub_3.status === 'canceled', '4 and every other open subscription of that customer, synced or not');
+  ok(ST.subs.sub_3.status === 'canceled' && ST.open[0].expired, '4 and every other open subscription of that customer, synced or not, and any checkout still open');
   const big = await fetch(BASE + '/api/stripe/webhook', { method: 'POST', headers: { 'Stripe-Signature': 't=1,v1=x' }, body: 'x'.repeat((1 << 20) + 10) });
   ok(big.status === 413, '4 an oversized webhook body is refused before it is checked');
 }

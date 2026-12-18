@@ -6,8 +6,9 @@ export const rand = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 export const bytes = s => new TextEncoder().encode(s).length; // limits are in UTF-8 bytes
 export const sha = async s => b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
 
-export class HttpError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
-export const fail = (status, code) => { throw new HttpError(status, code); };
+/* extra: more fields for the error's JSON body (it goes out with the same CORS headers as every error) */
+export class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; this.extra = extra || null; } }
+export const fail = (status, code, extra) => { throw new HttpError(status, code, extra); };
 
 export const origins = env => String(env.ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 export const json = (body, status, extra) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra } });
