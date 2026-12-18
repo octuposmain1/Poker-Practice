@@ -460,6 +460,23 @@ function dev(S, docs, ls = mem()) {
     await c.fromHash('#acct=abcdef');
     ok(c.queued('gone') && !c.queued('back'), '38 only the hand still deleted is deleted');
   }
+  /* 39 a sign-in before the page has loaded its lists keeps the waiting deletes until it has */
+  {
+    const S = server(), ls = mem(), ss = mem(); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    ls.setItem('pdt-leftdel', JSON.stringify({ uid: 'u2', ids: ['back', 'gone'] }));
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    let ready = false; c.S.ready = () => ready; c.S.getDoc = id => ready && id === 'back' ? { id } : null;
+    await c.fromHash('#acct=abcdef');
+    const early = !c.queued('gone') && !!ls.getItem('pdt-leftdel');
+    ready = true; c.takeLeft();
+    ok(early && c.queued('gone') && !c.queued('back') && !ls.getItem('pdt-leftdel'), '39 matched once the lists are in');
+  }
+  /* 40 another tab of the same account queued a change: it goes from this tab too */
+  {
+    const S = server(), { c, ls } = dev(S, new Map());
+    ls.setItem('pdt-outbox', JSON.stringify({ z: 'del' })); c.mergeOutbox();
+    ok(c.queued('z'), '40 taken into this tab\'s queue');
+  }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);
 })();

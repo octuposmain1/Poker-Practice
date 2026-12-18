@@ -1629,7 +1629,7 @@ CLD.S.pendingDels = () => [...PDEL]; // deletes still in their undo window go wi
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
 // another tab signed in, out, or to another account: this tab starts again from what that tab left
-window.addEventListener('storage', e => { if (e.key === null || e.key === 'pdt-owner' || (e.key === 'pdt-acct' && CLD.moved())) location.reload(); });
+window.addEventListener('storage', e => { if (e.key === null || e.key === 'pdt-owner' || (e.key === 'pdt-acct' && CLD.moved())) location.reload(); else if (e.key === 'pdt-outbox') CLD.mergeOutbox(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });
 /* A run copy from storage replaces the one in memory when it has played further or finished; a summary written
    elsewhere is taken on its own. Returns true when it changed the run in memory. */
@@ -1697,7 +1697,7 @@ async function loadLocal() {
   for (const x of PENDING.values()) if (!PDEL.has(x.id)) dbSet(x);
   PENDING.clear();
   flushDeletes(PDEL_OLD); // deletes from before a reload: their undo window is over
-  if (CLD.signedIn) cloudSync();
+  if (CLD.signedIn) { CLD.takeLeft(); cloudSync(); } // a sign-in while this loaded left its waiting deletes for now
   if ([...PDEL].some(id => !PDEL_OLD.has(id))) { clearTimeout(pdelT); pdelT = setTimeout(flushDeletes, Math.max(0, pdelLast + UNDO_MS + 1000 - Date.now())); } // made while loading
   if (typeof refreshView === 'function') refreshView();
 })();

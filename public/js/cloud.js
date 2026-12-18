@@ -97,10 +97,7 @@ function make(env) {
   function start(tok, user, prev = A) {
     if (!prev || !prev.user || prev.user.id !== user.id) {
       OB = bare({});
-      const left = read('pdt-leftdel', null); // deletes this account's last sign-out could not send
-      const pd = S.pendingDels ? S.pendingDels() : [], back = id => S.ready() && S.getDoc && S.getDoc(id) && !pd.includes(id); // undone or imported again since
-      if (left && left.uid === user.id && Array.isArray(left.ids)) for (const id of left.ids) if (typeof id === 'string' && !back(id)) { OB[id] = 'del'; bump(id); }
-      ls.removeItem('pdt-leftdel'); saveOB();
+      saveOB();
     }
     const owner = read('pdt-owner', null), other = !!owner && owner !== user.id;
     T.clear(S.timer);
@@ -108,9 +105,18 @@ function make(env) {
     // pdt-wipe outlives a reload: until the page has cleared the other account's history, every load clears it again
     if (other) write('pdt-wipe', owner);
     write('pdt-owner', user.id); saveA();
+    if (S.ready()) takeLeft(user.id); // else once the page has loaded its lists (it calls takeLeft)
     if (other && S.onswitch) try { S.onswitch(owner, user); } catch (e) { console.warn('onswitch:', e); } // another account's data: set aside, never uploaded
     auth(user); changed();
     return user;
+  }
+  /* Deletes this account's last sign-out could not send, unless that hand is back here (undone or imported again) */
+  function takeLeft(uid) {
+    const left = read('pdt-leftdel', null);
+    if (!left || !uid) return;
+    const pd = S.pendingDels ? S.pendingDels() : [], back = id => S.getDoc && S.getDoc(id) && !pd.includes(id);
+    if (left.uid === uid && Array.isArray(left.ids)) for (const id of left.ids) if (typeof id === 'string' && !back(id) && !OB[id]) { OB[id] = 'del'; bump(id); }
+    ls.removeItem('pdt-leftdel'); saveOB(); if (Object.keys(OB).length) kick(2000);
   }
   const noCred = c => { if (!c) throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }); return c; }; // a prompt closed without a passkey
   const queued = id => !!OB[id];
@@ -338,7 +344,14 @@ function make(env) {
   }
 
   if (A && Object.keys(OB).length) kick(2000); // a queue left from the last visit goes without waiting for a pull
-  return { moved, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  /* Another tab of this account queued changes: they go from here too (a repeat send changes nothing) */
+  function mergeOutbox() {
+    if (!A || moved()) return;
+    const o = read('pdt-outbox', {}); let n = 0;
+    if (o && typeof o === 'object' && !Array.isArray(o)) for (const id of Object.keys(o)) if ((o[id] === 'set' || o[id] === 'del') && !OB[id]) { OB[id] = o[id]; bump(id); n++; }
+    if (n) { kick(2000); changed(); }
+  }
+  return { moved, mergeOutbox, takeLeft: () => { if (A) takeLeft(A.user.id); }, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

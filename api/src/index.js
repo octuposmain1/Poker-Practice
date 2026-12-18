@@ -23,6 +23,8 @@ const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/, RET_RE = /^\/[A-Za-z0-9_./-]{0,200}$/, 
 /* Checks that run inside a write batch, so they hold however requests interleave: each inserts a NULL into guard when
    its condition is broken, which fails the batch (it rolls back as a whole). userGone first, capOver last. */
 const userGone = (env, uid) => env.DB.prepare('INSERT INTO guard (cap, usr) SELECT 1, NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ?)').bind(uid);
+/* live docs of an account, kept in counters.live by triggers (a COUNT reads every row: D1 bills each one) */
+const liveCount = async (env, uid) => { const c = await env.DB.prepare('SELECT live FROM counters WHERE user = ?').bind(uid).first(); return c ? c.live : 0; };
 const capOver = (env, sql, uid, max) => env.DB.prepare(`INSERT INTO guard (cap, usr) SELECT NULL, 1 WHERE (${sql}) > ?`).bind(uid, max);
 const guardHit = e => { const m = String(e && e.message); return /guard\.usr/.test(m) ? 'usr' : /guard\.cap/.test(m) ? 'cap' : null; };
 async function guarded(env, st, onCap) {
@@ -312,8 +314,11 @@ async function push(req, env, u) {
     const typ = typeof d.typ === 'string' ? d.typ.slice(0, 16) : null;
     rows.push({ id: o.id, typ, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s, stamp: stampOf(d), roll: typ !== 'run' && !d.star ? 1 : 0 });
   }
-  const adds = rows.filter(r => !r.del);
-  let dels = rows.filter(r => r.del);
+  let adds = rows.filter(r => !r.del), dels = rows.filter(r => r.del);
+  const cur = new Map(); // what the account holds of these: a stale save (an older copy than the account's) changes nothing
+  if (adds.length) for (const r of (await env.DB.prepare(`SELECT id, del, stamp FROM docs WHERE user = ? AND id IN (${adds.map(() => '?').join(',')})`).bind(u.user, ...adds.map(r => r.id)).all()).results) cur.set(r.id, r);
+  const stale = r => { const c = cur.get(r.id); return !!c && c.stamp != null && (r.stamp < c.stamp || (r.stamp === c.stamp && c.del === 1)); };
+  if (adds.some(stale)) { adds = adds.filter(r => !stale(r)); rows = rows.filter(r => r.del || !stale(r)); if (!rows.length) return { ok: true, n: 0 }; }
   if (dels.length) { // a delete of something never synced leaves no tombstone
     const have = new Set((await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND del = 0 AND id IN (${dels.map(() => '?').join(',')})`).bind(u.user, ...dels.map(r => r.id)).all()).results.map(r => r.id));
     dels = dels.filter(r => have.has(r.id));
@@ -321,12 +326,11 @@ async function push(req, env, u) {
     if (!rows.length) return { ok: true, n: 0 };
   }
   if (adds.length) {
-    const live = async list => list.length ? (await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND del = 0 AND id IN (${list.map(() => '?').join(',')})`).bind(u.user, ...list.map(r => r.id)).all()).results.map(r => r.id) : [];
-    const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first()).n;
+    const n = await liveCount(env, u.user);
     // edits of live docs take no room; deletes in the same batch make room. When full, say which of these are edits
     // (live: always accepted) and how many new ones fit (room), so the page can send just those.
     if (n + adds.length > maxDocs(env)) {
-      const la = await live(adds), ld = await live(dels);
+      const la = adds.filter(r => cur.has(r.id) && cur.get(r.id).del === 0).map(r => r.id), ld = dels.map(r => r.id); // dels: only live ones are left
       let over = n + adds.length - la.length - ld.length - maxDocs(env);
       let gone = 0;
       if (over > 0) { // full: the oldest unstarred hands roll off (Elo and the ladder keep their own ledgers), not sessions.
@@ -336,7 +340,8 @@ async function push(req, env, u) {
         const db = (await env.DB.prepare('SELECT id, t FROM docs WHERE user = ? AND roll = 1 ORDER BY t LIMIT ?')
           .bind(u.user, over + mine.size).all()).results.filter(r => !mine.has(r.id)).map(r => ({ id: r.id, t: r.t || 0, db: 1 }));
         const inc = adds.filter(r => r.roll && !isLive.has(r.id)).map(r => ({ id: r.id, t: r.t || 0 }));
-        const out = db.concat(inc).sort((x, y) => x.t - y.t).slice(0, over);
+        // only while some unstarred hand stays: a batch with nowhere to go is refused (account_full), never dropped
+        const out = (db.length + inc.length > over ? db.concat(inc).sort((x, y) => x.t - y.t) : db).slice(0, over);
         const skip = new Set(out.filter(x => !x.db).map(x => x.id));
         rows = rows.filter(r => !skip.has(r.id));
         for (const x of out) if (x.db) { rows.push({ id: x.id, del: 1 }); dels.push({ id: x.id, del: 1 }); gone++; }
@@ -355,7 +360,7 @@ async function push(req, env, u) {
      ${r.del ? '' : 'WHERE docs.stamp IS NULL OR excluded.stamp > docs.stamp OR (docs.del = 0 AND excluded.stamp = docs.stamp)'}`)
     .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1, r.del ? null : r.stamp, r.del ? 0 : r.roll)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
-  if (adds.length) st.push(capOver(env, 'SELECT COUNT(*) FROM docs WHERE user = ? AND del = 0', u.user, maxDocs(env))); // another push took the room meanwhile
+  if (adds.length) st.push(capOver(env, 'SELECT live FROM counters WHERE user = ?', u.user, maxDocs(env))); // another push took the room meanwhile
   await guarded(env, st, () => fail(503, 'busy')); // the device tries again and gets the full answer
   if (dels.length) { // keep the newest TOMBSTONES deletes; older ones go, and devices that missed them resync
     const old = await env.DB.prepare('SELECT seq FROM docs WHERE user = ? AND del = 1 ORDER BY seq DESC LIMIT 1 OFFSET ?').bind(u.user, tombs(env)).first();
@@ -390,7 +395,7 @@ async function metaPut(req, env, u, k) {
 }
 
 async function me(req, env, u) {
-  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM docs WHERE user = ? AND del = 0').bind(u.user).first();
+  const r = { n: await liveCount(env, u.user) };
   const k = (await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user = ?').bind(u.user).first()).n;
   const g = await env.DB.prepare("SELECT 1 FROM idents WHERE user = ? AND provider = 'google'").bind(u.user).first();
   return { user: { id: u.user, name: u.name, plan: u.plan }, docs: r.n, passkeys: k, google: !!g, limits: { docs: maxDocs(env) } };

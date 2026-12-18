@@ -15,7 +15,10 @@ CREATE TABLE docs (user TEXT NOT NULL, id TEXT NOT NULL, typ TEXT, t INTEGER, da
 CREATE INDEX docs_seq ON docs(user, seq);
 CREATE INDEX docs_roll ON docs(user, roll, t);
 CREATE INDEX docs_del_seq ON docs(user, del, seq); -- live counts and tombstone pruning without reading the data
-CREATE TABLE counters (user TEXT PRIMARY KEY, seq INTEGER NOT NULL, pruned INTEGER NOT NULL DEFAULT 0); -- pruned: tombstones up to this seq are gone
+CREATE TABLE counters (user TEXT PRIMARY KEY, seq INTEGER NOT NULL, pruned INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 0); -- pruned: tombstones up to this seq are gone; live: docs with del = 0
+CREATE TRIGGER docs_live_ins AFTER INSERT ON docs WHEN NEW.del = 0 BEGIN UPDATE counters SET live = live + 1 WHERE user = NEW.user; END;
+CREATE TRIGGER docs_live_upd AFTER UPDATE OF del ON docs WHEN OLD.del != NEW.del BEGIN UPDATE counters SET live = live + OLD.del - NEW.del WHERE user = NEW.user; END;
+CREATE TRIGGER docs_live_del AFTER DELETE ON docs WHEN OLD.del = 0 BEGIN UPDATE counters SET live = live - 1 WHERE user = OLD.user; END;
 -- the Elo, ladder and Daily Cup ledgers, one versioned value each; clients merge on a version conflict
 CREATE TABLE meta (user TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, ver INTEGER NOT NULL, PRIMARY KEY (user, k));
 -- outside sign-ins (Google): provider + its stable subject id; no email or profile is kept

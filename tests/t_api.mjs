@@ -178,7 +178,11 @@ async function rawToken(user) {
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c1', data: { id: 'c1', t: 9, star: 1 } }] }, C)).s === 200, '2 but still takes an edit');
   const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9, star: 1 } }, { id: 'c998', data: { id: 'c998', star: 1 } }] }, C);
   ok(mix.s === 413 && JSON.stringify(mix.j.live) === '["c3"]' && mix.j.room === 0, '2 a refused batch names its edits (live) and the room left');
+  const plain = await call('POST', '/api/docs', { ops: [{ id: 'c997', data: { id: 'c997', t: 1 } }] }, C);
+  ok(plain.s === 413 && plain.j.error === 'account_full', '2 an account full of starred hands refuses an ordinary new hand too (never drops it)');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c2', del: 1 }, { id: 'c999', data: { id: 'c999' } }] }, C)).s === 200, '2 and a delete makes room in the same batch');
+  const tomb = await call('POST', '/api/docs', { ops: [{ id: 'c2', data: { id: 'c2', t: 0, star: 1 } }] }, C);
+  ok(tomb.s === 200 && tomb.j.n === 0 && (await call('GET', '/api/me', undefined, C)).j.docs === 600, '2 a stale save of a deleted doc takes no room and changes nothing');
   // a full account of ordinary hands makes room: the oldest unstarred hands roll off, sessions and starred ones stay
   const G = await rawToken('uG');
   for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => { const n = i * 50 + j; return { id: 'g' + n, data: n === 0 ? { id: 'g0', t: 1, star: 1 } : n === 1 ? { id: 'g1', typ: 'run', t: 2 } : { id: 'g' + n, t: 10 + n } }; }) }, G);
