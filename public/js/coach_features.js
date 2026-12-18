@@ -1,0 +1,393 @@
+/* Coach v2: the facts an AI coach needs to teach a decision rather than read its EV table aloud, computed from the
+   engine (never estimated by the model), and the prompt built from them.
+     PT.coachFeatures(G, h, E, d, o) → cf    on the decision state G before the move, with the evaluation E and the
+                                             graded decision d (gradeOf in app.js); o.hideTypes strips every
+                                             opponent style (GTO mode)
+     PT.coachPrompt(cf, level) → string      level: 'beginner' | 'intermediate' | 'advanced'
+     PT.COACH_SYSTEM                         the system prompt for providers that take one
+   Pure (no DOM), so Node tests load it in a vm. Global: PT. */
+(function (root) {
+'use strict';
+const PT = root.PT;
+const BB = 100;
+const r1 = x => Math.round(x * 10) / 10, pct = x => Math.round(x * 100);
+const bb = c => r1(c / BB);
+const STREET = ['Preflop', 'Flop', 'Turn', 'River'];
+const SUIT_NAME = { s: 'spades', h: 'hearts', d: 'diamonds', c: 'clubs' };
+const card = c => PT.RANKS[c >> 2] + PT.SUITS[c & 3];
+const cat = s => s >> 20;
+const wOf = (w, k) => (w.length === 169 ? w[PT.CCL[k]] : w[k]) || 0;
+
+const COACH_SYSTEM = "You are a sharp no-limit hold'em coach. Use only the facts and numbers supplied; never invent or estimate ranges, equities, frequencies or statistics. Teach the mechanism behind the numbers (what the opponent's range holds, who folds and who calls, outs, blockers, position, stack depth, ICM): do not just restate the EV ranking, and never give circular advice such as 'trust the engine'. Follow the requested format exactly.";
+
+/* ---------- ranges ---------- */
+/* The opponent the decision is mostly about: the player whose bet is faced, else the only one left, else the last
+   preflop raiser still in, else the first live opponent */
+function primaryOpp(G, h) {
+  const live = G.players.filter(q => q.i !== h && !q.folded).map(q => q.i);
+  if (!live.length) return -1;
+  if (G.aggressor >= 0 && G.aggressor !== h && live.includes(G.aggressor)) return G.aggressor;
+  if (live.length === 1) return live[0];
+  if (G.preAgg >= 0 && live.includes(G.preAgg)) return G.preAgg;
+  return live[0];
+}
+/* top hand classes by weight among combos ks (weights x), as "AKs, AQo, JJ" */
+function topClasses(ks, xs, n) {
+  const m = new Map();
+  for (let i = 0; i < ks.length; i++) { const c = PT.CCL[ks[i]]; m.set(c, (m.get(c) || 0) + xs[i]); }
+  return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n || 3).map(e => PT.className(e[0]));
+}
+/* Preflop: the range's width and what it is made of, by hand families that sum to 100% */
+const PRE_FAM = [
+  ['big pairs (TT+)', (r, s, p) => p && r[0] >= 8],
+  ['small and middle pairs (22-99)', (r, s, p) => p],
+  ['big aces (AT+)', (r, s, p) => r[0] === 12 && r[1] >= 8],
+  ['small aces (A2-A9)', (r, s, p) => r[0] === 12],
+  ['other broadways (KQ-JT)', (r, s, p) => r[1] >= 8],
+  ['suited connectors and gappers', (r, s, p) => s && r[0] - r[1] <= 3],
+  ['other hands', () => true]
+];
+function preRange(w, hero) {
+  const av = PT.availCounts(hero[0], hero[1]), fam = PRE_FAM.map(f => ({ name: f[0], w: 0, ks: [], xs: [] }));
+  let tot = 0, all = 0;
+  for (let c = 0; c < 169; c++) {
+    const wc = w.length === 169 ? w[c] : avgClass(w, c, hero), n = av[c]; all += n;
+    if (!(wc > 0) || !n) continue;
+    const x = wc * n; tot += x;
+    const r = PT.classRanks(c), s = PT.classIsSuited(c), p = PT.classIsPair(c);
+    const f = fam[PRE_FAM.findIndex(t => t[1](r, s, p))];
+    f.w += x; f.ks.push(PT.CLASS_COMBOS[c][0]); f.xs.push(x);
+  }
+  if (!(tot > 0)) return null;
+  return {
+    widthPct: pct(tot / all),
+    buckets: fam.filter(f => f.w / tot >= 0.005).map(f => ({ name: f.name, pct: pct(f.w / tot), ex: topClasses(f.ks, f.xs, 3) }))
+  };
+}
+function avgClass(w, c, hero) {
+  let s = 0, n = 0;
+  for (const k of PT.CLASS_COMBOS[c]) { const a = PT.CA[k], b = PT.CB[k]; if (a === hero[0] || a === hero[1] || b === hero[0] || b === hero[1]) continue; s += w[k]; n++; }
+  return n ? s / n : 0;
+}
+/* Postflop: the opponent's range split against the hero's hand into buckets that sum to 100%. On the river the
+   comparison is the showdown; before it, the made hands now, with draws (PT.boardInfo's draw potential) apart. */
+function postRange(w, hero, board, st) {
+  const dead = new Uint8Array(52); for (const c of board) dead[c] = 1;
+  const hs = PT.eval2b(hero[0], hero[1], board), boardCat = cat(PT.evalCards(Uint8Array.from(board), board.length));
+  const bi = PT.boardInfo(board);
+  const B = { beats: { w: 0, ks: [], xs: [], cats: {} }, ties: { w: 0, ks: [], xs: [] }, draws: { w: 0, ks: [], xs: [] }, weaker: { w: 0, ks: [], xs: [] }, air: { w: 0, ks: [], xs: [] } };
+  let tot = 0, blockedV = 0, blockedA = 0, totAll = 0, beatsAll = 0, airAll = 0;
+  for (let k = 0; k < PT.NC; k++) {
+    const a = PT.CA[k], b = PT.CB[k]; if (dead[a] || dead[b]) continue;
+    const x = wOf(w, k); if (!(x > 0)) continue;
+    const vs = PT.eval2b(a, b, board), made = cat(vs) > boardCat;
+    const kind = vs > hs ? 'beats' : vs === hs ? 'ties' : st < 3 && bi.pot[k] >= 0.12 ? 'draws' : made ? 'weaker' : 'air';
+    // card removal: the hero's cards block this combo
+    const blk = a === hero[0] || a === hero[1] || b === hero[0] || b === hero[1];
+    totAll += x; if (kind === 'beats') beatsAll += x; if (kind === 'air' || kind === 'draws') airAll += x;
+    if (blk) { if (kind === 'beats') blockedV += x; if (kind === 'air' || kind === 'draws') blockedA += x; continue; }
+    const o = B[kind]; o.w += x; o.ks.push(k); o.xs.push(x); tot += x;
+    if (kind === 'beats') { const n = PT.CAT_NAME[cat(vs)]; o.cats[n] = (o.cats[n] || 0) + x; }
+  }
+  if (!(tot > 0)) return null;
+  const name = { beats: 'beat you', ties: 'tie you', draws: 'draws you are ahead of now', weaker: 'weaker made hands', air: 'air (no pair or draw)' };
+  const out = ['beats', 'ties', 'draws', 'weaker', 'air'].filter(k => B[k].w / tot >= 0.005 && !(st === 3 && k === 'draws')).map(k => {
+    const o = { key: k, name: name[k], pct: pct(B[k].w / tot), ex: topClasses(B[k].ks, B[k].xs, 3) };
+    if (k === 'beats') o.by = Object.entries(B.beats.cats).sort((p, q) => q[1] - p[1]).slice(0, 3).map(e => `${e[0].toLowerCase()} ${pct(e[1] / tot)}%`);
+    return o;
+  });
+  return { buckets: out, block: { valuePct: beatsAll > 0 ? pct(blockedV / beatsAll) : 0, bluffPct: airAll > 0 ? pct(blockedA / airAll) : 0 }, hs };
+}
+
+/* ---------- board ---------- */
+function texture(board) {
+  if (board.length < 3) return null;
+  const suits = [0, 0, 0, 0]; let rmask = 0; for (const c of board) { suits[c & 3]++; rmask |= 1 << (c >> 2); }
+  const mx = Math.max(...suits), fs = suits.indexOf(mx);
+  const bits = []; bits.push(mx >= 4 ? `four ${SUIT_NAME[PT.SUITS[fs]]}` : mx === 3 ? `three ${SUIT_NAME[PT.SUITS[fs]]}` + (board.length === 3 ? ' (monotone)' : '') : mx === 2 ? 'two-tone' : 'rainbow');
+  if (board.length - PT.POPC[rmask] > 0) bits.push('paired');
+  let conn = 0; for (let h = 12; h >= 3; h--) { const win = (31 << Math.max(0, h - 4)) & 0x1fff; let c = 0, m = (rmask | (rmask >> 12 & 1)) & win; while (m) { m &= m - 1; c++; } conn = Math.max(conn, c); }
+  // ace plays low for wheels
+  if (rmask & (1 << 12)) { let c = 0, m = ((rmask << 1) | 1) & 31; while (m) { m &= m - 1; c++; } conn = Math.max(conn, c); }
+  if (conn >= 3) bits.push(conn >= 4 ? 'four to a straight' : 'straight possible');
+  return { text: bits.join(', '), flushSuit: mx >= 3 ? fs : -1, flushN: mx };
+}
+/* What the last card did to the opponent's range: the share of it that now has a straight or better and didn't
+   before (turn and river) */
+function lastCardEffect(w, hero, board) {
+  if (board.length < 4) return null;
+  const prev = board.slice(0, -1), dead = new Uint8Array(52); for (const c of board) dead[c] = 1; dead[hero[0]] = dead[hero[1]] = 1;
+  let tot = 0, got = 0; const ks = [], xs = [];
+  for (let k = 0; k < PT.NC; k++) {
+    const a = PT.CA[k], b = PT.CB[k]; if (dead[a] || dead[b]) continue;
+    const x = wOf(w, k); if (!(x > 0)) continue; tot += x;
+    const now = cat(PT.eval2b(a, b, board)), was = cat(PT.eval2b(a, b, prev));
+    if (now >= 4 && was < 4) { got += x; ks.push(k); xs.push(x); }
+  }
+  if (!(tot > 0) || got / tot < 0.01) return null;
+  return { card: card(board[board.length - 1]), pct: pct(got / tot), ex: topClasses(ks, xs, 3) };
+}
+/* The hero's share of the opponent's range beaten (ties half) on a board */
+function beatShare(hero, board, w, dead) {
+  const hs = PT.eval2b(hero[0], hero[1], board);
+  let t = 0, s = 0;
+  for (let k = 0; k < PT.NC; k++) {
+    const a = PT.CA[k], b = PT.CB[k]; if (dead[a] || dead[b]) continue;
+    const x = wOf(w, k); if (!(x > 0)) continue;
+    const vs = PT.eval2b(a, b, board); t += x; s += x * (hs > vs ? 1 : hs === vs ? 0.5 : 0);
+  }
+  return t > 0 ? s / t : 0;
+}
+/* Outs on the flop and turn: next cards that improve the hero's hand category. Clean: afterwards the hero beats at
+   least 70% of the opponent's range; dirty: improves but stays under that (usually because the card also completes
+   or pairs the board). */
+function outs(hero, board, w) {
+  if (board.length < 3 || board.length > 4) return null;
+  const dead = new Uint8Array(52); for (const c of board) dead[c] = 1; dead[hero[0]] = dead[hero[1]] = 1;
+  const hc = cat(PT.eval2b(hero[0], hero[1], board)), clean = [], dirty = [];
+  for (let c = 0; c < 52; c++) {
+    if (dead[c]) continue;
+    const b2 = board.concat([c]), nc = cat(PT.eval2b(hero[0], hero[1], b2));
+    if (nc <= hc) continue;
+    // a card that only pairs the board improves everyone alike: an out only when it fills the hero's full house or better
+    if (board.some(x => x >> 2 === c >> 2) && !hero.some(x => x >> 2 === c >> 2) && nc < 6) continue;
+    const d2 = dead.slice(); d2[c] = 1;
+    const s = beatShare(hero, b2, w, d2);
+    (s >= 0.7 ? clean : dirty).push({ c: card(c), beat: pct(s) });
+  }
+  if (!clean.length && !dirty.length) return null;
+  return { clean: clean.map(o => o.c), dirty: dirty.map(o => `${o.c} (then beats ${o.beat}%)`) };
+}
+/* Flush blocker after the flop: on a board with three or more of a suit, the hero's highest card of that suit */
+function flushBlocker(hero, board, tx) {
+  if (!tx || tx.flushSuit < 0) return null;
+  const s = tx.flushSuit, mine = hero.filter(c => (c & 3) === s).map(c => c >> 2).sort((a, b) => b - a);
+  const onBoard = new Set(board.filter(c => (c & 3) === s).map(c => c >> 2));
+  let nut = 12; while (onBoard.has(nut)) nut--;
+  const sn = SUIT_NAME[PT.SUITS[s]];
+  if (!mine.length) return `no ${sn.slice(0, -1)} in hand (no flush blocker or draw)`;
+  return mine[0] === nut ? `holds the nut ${sn.slice(0, -1)} (${PT.RANKS[nut]}${PT.SUITS[s]}) blocker` : `holds the ${PT.RANKS[mine[0]]}${PT.SUITS[s]} (not the nut ${sn.slice(0, -1)})`;
+}
+/* Preflop removal: how much of the opponent's AA/KK/QQ/AK weight the hero's cards remove */
+const PREMIUM = ['AA', 'KK', 'QQ', 'AKs', 'AKo'];
+function preBlock(w, hero) {
+  const av = PT.availCounts(hero[0], hero[1]); let full = 0, left = 0;
+  for (const nm of PREMIUM) { const c = PT.parseClass(nm); if (c == null || c < 0) continue; const wc = w.length === 169 ? w[c] : avgClass(w, c, [-1, -1]); full += wc * PT.classSize(c); left += wc * av[c]; }
+  if (!(full > 0)) return null;
+  const rm = 1 - left / full;
+  return rm >= 0.08 ? `your ${hero.map(card).join(' ')} remove ${pct(rm)}% of their AA/KK/QQ/AK combos` : null;
+}
+
+/* ---------- the line so far ---------- */
+function lineText(G, h) {
+  const out = []; let st = -1;
+  for (const x of G.history) {
+    if (x.kind === 'post') continue;
+    if (x.street !== st) { st = x.street; if (st > 0) out.push(`[${STREET[st]} ${G.board.slice(0, st + 2).map(card).join(' ')}]`); }
+    const p = G.players[x.i], who = x.i === h ? 'Hero' : `${p.name}`;
+    let t;
+    if (x.kind === 'raise') {
+      const before = (x.pot || 0) - x.added, size = x.street > 0 && before > 0 ? ` (${Math.round(100 * x.added / before)}% pot)` : '';
+      t = `${x.allIn ? 'all-in' : x.street === 0 ? 'raises to' : 'bets/raises to'} ${bb(x.to)}bb${size}`;
+    } else t = x.kind === 'call' ? `calls ${bb(x.added)}bb` : x.kind;
+    out.push(`${who} (${p.pos}) ${t}`);
+  }
+  return out.join('; ');
+}
+/* Postflop bets of a quarter pot or less keep weak hands in the opponent's range */
+function smallBets(G) {
+  const xs = G.history.filter(x => x.street > 0 && x.kind === 'raise' && x.pot && x.pot - x.added > 0 && x.added / (x.pot - x.added) <= 0.25);
+  return xs.length ? `${xs.length} postflop bet${xs.length > 1 ? 's were' : ' was'} a quarter pot or less, which lets weak hands continue cheaply` : null;
+}
+
+/* ---------- opponent styles ---------- */
+const TEND = { open: 'opens', threeB: '3-bets', call: 'calls', jam: 'jams', bluff: 'bluffs', cont: 'continues after the flop', raiseV: 'raises for value', size: 'bet size' };
+function tendencies(T, st) {
+  const keys = st === 0 ? ['open', 'threeB', 'call', 'jam'] : ['bluff', 'cont', 'call', 'raiseV'];
+  return keys.filter(k => T[k] != null && Math.abs(T[k] - 1) >= 0.15).sort((a, b) => Math.abs(Math.log(T[b])) - Math.abs(Math.log(T[a]))).slice(0, 3)
+    .map(k => `${TEND[k]} ${T[k] > 1 ? Math.round((T[k] - 1) * 100) + '% more' : Math.round((1 - T[k]) * 100) + '% less'} than a balanced player`);
+}
+
+/* ---------- the feature set ---------- */
+function coachFeatures(G, h, E, d, o) {
+  o = o || {};
+  const p = G.players[h], hero = p.hand, st = G.street, board = G.board.slice(0, st ? st + 2 : 0);
+  const live = G.players.filter(q => q.i !== h && !q.folded);
+  const hide = !!o.hideTypes;
+  const exploit = !hide && !!(E.res && E.res.act) && live.some(q => q.type && q.type !== 'reg');
+  const mode = exploit ? 'exploit' : 'gto';
+  const icm = !!G.prizes && E.BF > 1.05;
+  const arch = icm ? 'icm' : st === 0 ? 'preflop' : E.toCall > 0 ? 'facing' : 'checked';
+  const v = primaryOpp(G, h), V = v >= 0 ? G.players[v] : null;
+  const ip = live.length > 0 && live.every(q => G.postOrd.indexOf(q.i) < G.postOrd.indexOf(h));
+  const potBB = E.pot / BB, callBB = E.toCall / BB, eff = PT.effStack(G, h); // effStack is in bb, behind the hero's chips in
+  const behind = Math.max(0, eff - callBB);
+  const cf = {
+    mode, arch, street: st, level: null,
+    spot: {
+      fmt: d.facts ? d.facts.fmt : '', n: G.n, ante: !!G.cfg.ante, effBB: r1(eff), potBB: r1(potBB), callBB: r1(callBB),
+      sprAfter: potBB + callBB > 0 && behind > 0 ? r1(behind / (potBB + callBB)) : 0,
+      board: board.map(card).join(' '), heroPos: p.pos, cards: hero.map(card).join(' '),
+      ip, ipText: st === 3 ? null : ip ? 'Hero acts last after the flop (in position)' : 'Hero acts first after the flop (out of position)',
+      line: lineText(G, h), smallBets: smallBets(G), nWay: live.length + 1
+    },
+    eqPct: pct(d.eq), eqActPct: exploit && d.eqAct != null ? pct(d.eqAct) : null,
+    needPct: callBB > 0 ? pct(d.need) : null, rawOddsPct: callBB > 0 ? pct(callBB / (potBB + callBB)) : null,
+    mdfPct: st > 0 && callBB > 0 && live.length === 1 && p.committed === 0 ? pct(1 - callBB / potBB) : null
+  };
+  // villain
+  if (V) {
+    const w = G.trk.base[v], wa = exploit && G.trk.act[v] ? G.trk.act[v] : null;
+    cf.villain = { name: V.name, pos: V.pos, style: hide ? null : (PT.TYPES[V.type] || PT.TYPES.reg).label, stackBB: r1((V.stack + V.committed) / BB) };
+    if (st === 0) {
+      cf.villain.range = preRange(w, hero);
+      if (wa) { const ra = preRange(wa, hero); if (ra) cf.villain.widthActPct = ra.widthPct; }
+      cf.blockers = [preBlock(w, hero)].filter(Boolean);
+    } else {
+      const R = postRange(w, hero, board, st);
+      cf.villain.range = R ? { buckets: R.buckets } : null;
+      const tx = texture(board);
+      cf.board = { texture: tx ? tx.text : '', last: lastCardEffect(w, hero, board), outs: st < 3 ? outs(hero, board, w) : null };
+      cf.blockers = [flushBlocker(hero, board, tx), R && (R.block.valuePct >= 8 || R.block.bluffPct >= 8) ? `your cards remove ${R.block.valuePct}% of their hands that beat you and ${R.block.bluffPct}% of their draws and air` : null].filter(Boolean);
+    }
+    if (exploit && V.type && V.type !== 'reg') cf.villain.tend = tendencies(PT.TYPES[V.type] || {}, st);
+  }
+  // key options: best, the hero's choice, the tempting runner-up, and the best against the real styles
+  const rows = E.res.base, act = exploit ? E.res.act : null;
+  const okI = E.opts.map((x, i) => i).filter(i => !E.opts[i].custom || i === d.idx);
+  const best = d.best, chosen = d.idx;
+  const rest = okI.filter(i => i !== best && i !== chosen).sort((a, b) => rows[b].ev - rows[a].ev);
+  let ru = rest.length ? rest[0] : -1;
+  if (ru >= 0 && rest.length > 1 && E.opts[ru].kind === E.opts[best].kind && rows[ru].ev - rows[rest[1]].ev < 0.05 && E.opts[rest[1]].kind !== E.opts[best].kind) ru = rest[1];
+  let actBest = -1;
+  if (act) { actBest = okI.reduce((m, i) => (m < 0 || act[i].ev > act[m].ev ? i : m), -1); }
+  const one = (i, role) => {
+    const ox = E.opts[i], r = rows[i], x = { role, label: ox.label, ev: +r.ev.toFixed(2) };
+    if (act) x.evAct = +act[i].ev.toFixed(2);
+    if (r.freq != null && d.solve && d.solve.m !== 'Lookahead') x.freqPct = pct(r.freq);
+    if (ox.kind === 'raise' && ox.to) {
+      const risk = Math.min(ox.to, p.committed + p.stack) - p.committed;
+      x.riskBB = r1(risk / BB);
+      x.breakevenFoldPct = pct(risk / (risk + E.pot));
+      if ((r.pAllFold || 0) > 0 || (r.share || 0) > 0) { x.foldPct = pct(r.pAllFold || 0); x.eqWhenCalledPct = pct(r.share || 0); }
+    }
+    return x;
+  };
+  cf.opts = okI.map(i => ({ label: E.opts[i].label, ev: +rows[i].ev.toFixed(2), evAct: act ? +act[i].ev.toFixed(2) : null }));
+  cf.key = [one(best, 'best')];
+  if (chosen !== best) cf.key.push(one(chosen, 'chosen'));
+  if (ru >= 0) cf.key.push(one(ru, 'runnerUp'));
+  if (act && actBest >= 0 && actBest !== best && act[actBest].ev - act[best].ev >= 0.1) cf.key.push(Object.assign(one(actBest, 'exploitBest'), { gain: +(act[actBest].ev - act[best].ev).toFixed(2) }));
+  cf.verdict = { label: { best: 'Best line', inacc: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' }[d.v] || d.v, lossBB: +d.loss.toFixed(2) };
+  cf.method = d.solve ? d.solve.m : 'Lookahead';
+  // the hero's whole range from the solve (Ranges tab), where the solve gives it
+  if (d.hs && d.hs.k) {
+    const S0 = d.hs, k = S0.k, tot = new Float64Array(k); let all = 0;
+    for (let c = 0; c < 169; c++) { const m = S0.m[c]; if (!(m > 0)) continue; all += m; for (let a = 0; a < k; a++) tot[a] += m * S0.g[a * 169 + c]; }
+    if (all > 0) {
+      cf.heroRange = { mix: S0.labels.map((l, a) => ({ label: l, pct: Math.round(100 * tot[a] / all) })).filter(x => x.pct >= 1) };
+      cf.heroRange.agg = S0.labels.map((l, a) => ({ l, a })).filter(t => /^(Bet|Raise|All-in)/.test(t.l) && tot[t.a] / all >= 0.03).slice(0, 3).map(t => {
+        const cs = []; for (let c = 0; c < 169; c++) if (S0.m[c] > 0) cs.push([c, S0.m[c] * S0.g[t.a * 169 + c]]);
+        return { label: t.l, ex: cs.sort((x, y) => y[1] - x[1]).slice(0, 5).filter(x => x[1] > 0).map(x => PT.className(x[0])) };
+      });
+    }
+  }
+  // ICM
+  if (icm) {
+    const chipCall = callBB > 0 ? r1(d.eq * (potBB + callBB) - callBB) : null;
+    cf.icm = {
+      left: G.n, paid: G.prizes.filter(x => x > 0).length, bf: +E.BF.toFixed(2),
+      stacks: G.players.map(q => `${q.i === h ? 'Hero' : q.name} ${r1((q.stack + q.committed) / BB)}bb${q.folded ? ' (folded)' : ''}`).join(', '),
+      covers: V ? V.stack + V.committed >= p.stack + p.committed : false, chipCallEV: chipCall
+    };
+  }
+  return cf;
+}
+
+/* ---------- the prompt ---------- */
+const WORDS = { beginner: '100 to 145', intermediate: '135 to 185', advanced: '160 to 220' };
+const LENS = {
+  facing: {
+    beginner: '**What you beat:** in plain words, compare the hands they bet with that beat you to the ones you beat, say whether your outs are clean, and how acting first or last changes the next streets.',
+    intermediate: '**Range and realization:** use their range buckets, your outs, position and blockers to explain why your equity is worth more or less than it looks, and why the runner-up option fails.',
+    advanced: '**Mechanism:** analyse card removal on their value-to-bluff ratio, clean versus dirty outs, realization in or out of position over the next streets, MDF against how they really defend, and what the runner-up gives up.'
+  },
+  checked: {
+    beginner: '**What happens if you bet:** compare how your hand does against everything they hold with how it does against the hands that would call a bet, or say why a bluff can or cannot fold out enough.',
+    intermediate: '**Equity when called:** contrast your equity against their whole range with your equity against the hands that continue, or their fold rate against the break-even fold rate, and explain exactly why the runner-up size loses.',
+    advanced: '**Mechanism:** equity when called versus sizing (polar or linear), card removal on their continuing range, and why the runner-up size leaks value.'
+  },
+  preflop: {
+    beginner: '**Hand strength and position:** explain how wide their range is from that seat, whether you act first or last after the flop, and one core idea (taking away free cards, domination, or short-stack fold equity).',
+    intermediate: '**Range, blockers and stack depth:** connect their range width and make-up, your card removal, position and playability after the flop, and why the runner-up (for example a small raise at an awkward stack depth, or a flat call) loses.',
+    advanced: '**Mechanism:** card removal against their continuing range, stack-to-pot commitment and realization of the runner-up line, and the break-even fold rate against how often they fold.'
+  },
+  icm: {
+    beginner: '**Survival versus chips:** contrast the normal chip price with the tournament price using the stacks at the table (who covers you, who is short) and say in plain words what the bubble factor means.',
+    intermediate: '**Chip EV versus ICM:** contrast the raw chip pot odds and chip EV with the bubble-factor price, using the payouts and stacks, and say why the chip-EV play fails here.',
+    advanced: '**Mechanism:** the gap between chip EV and prize equity (bubble factor, raw versus ICM equity needed), what drives it in this stack distribution, and how it compresses calling and jamming ranges.'
+  }
+};
+function optLine(x, cf, label) {
+  const bits = [`${label || x.label}: ${x.ev >= 0 ? '+' : ''}${x.ev}bb${x.evAct != null ? ` (${x.evAct >= 0 ? '+' : ''}${x.evAct}bb vs this ${cf.villain && cf.villain.style ? cf.villain.style.toLowerCase() : 'table'})` : ''}`];
+  if (x.freqPct != null) bits.push(`solver plays it ${x.freqPct}% with this hand`);
+  if (x.riskBB != null) bits.push(`risks ${x.riskBB}bb, needs ${x.breakevenFoldPct}% folds to break even as a pure bluff`);
+  if (x.foldPct != null) bits.push(`they fold ${x.foldPct}%, hero equity when they continue ${x.eqWhenCalledPct}%`);
+  return bits.join('; ');
+}
+function factsBlock(cf) {
+  const s = cf.spot, L = [];
+  L.push(`Spot: ${s.fmt}, ${s.n}-handed${s.ante ? ', big-blind ante' : ''}, ${s.effBB}bb effective. ${STREET[cf.street]}${s.board ? ' ' + s.board : ''}. Pot ${s.potBB}bb${s.callBB > 0 ? `, ${s.callBB}bb to call` : ', no bet to face'}${s.sprAfter ? `, stack-to-pot after this ${s.sprAfter}` : ''}.`);
+  L.push(`Hero: ${s.heroPos} with ${s.cards}.${s.ipText ? ' ' + s.ipText + '.' : ''}${s.nWay > 2 ? ` ${s.nWay}-way pot.` : ''}`);
+  L.push(`Line: ${s.line || 'no action yet'}.${s.smallBets ? ' Note: ' + s.smallBets + '.' : ''}`);
+  if (cf.icm) L.push(`ICM: ${cf.icm.left} players left, ${cf.icm.paid} paid. Stacks: ${cf.icm.stacks}. ${cf.villain ? `${cf.villain.name} ${cf.icm.covers ? 'covers' : 'does not cover'} Hero.` : ''} Bubble factor ${cf.icm.bf}.${cf.rawOddsPct != null ? ` Raw chip pot odds ${cf.rawOddsPct}%, equity needed under ICM ${cf.needPct}%.` : ''}${cf.icm.chipCallEV != null ? ` In chips alone the call would be worth ${cf.icm.chipCallEV >= 0 ? '+' : ''}${cf.icm.chipCallEV}bb.` : ''}`);
+  const V = cf.villain;
+  if (V) {
+    L.push(`Opponent: ${V.name} (${V.pos}${V.style ? ', ' + V.style : ''}, ${V.stackBB}bb).${V.tend && V.tend.length ? ' Tendencies: ' + V.tend.join('; ') + '.' : ''}`);
+    const R = V.range;
+    if (R && cf.street === 0) L.push(`Their range here: about ${R.widthPct}% of hands${V.widthActPct != null ? ` (${V.widthActPct}% for this player's real style)` : ''}: ${R.buckets.map(b => `${b.name} ${b.pct}% (e.g. ${b.ex.join(', ')})`).join('; ')}.`);
+    else if (R) L.push(`Their range against your hand: ${R.buckets.map(b => `${b.name} ${b.pct}%${b.by ? ' [' + b.by.join(', ') + ']' : ''} (e.g. ${b.ex.join(', ')})`).join('; ')}.`);
+  }
+  L.push(`Hero equity against their whole range: ${cf.eqPct}%${cf.eqActPct != null ? ` (${cf.eqActPct}% against this player's real range)` : ''}.${cf.needPct != null && !cf.icm ? ` Equity needed to call: ${cf.needPct}%.` : ''}${cf.mdfPct != null ? ` Minimum defence frequency: ${cf.mdfPct}%.` : ''}`);
+  if (cf.board) {
+    const b = cf.board, bits = [];
+    if (b.texture) bits.push(`board ${b.texture}`);
+    if (b.last) bits.push(`the ${b.last.card} gave ${b.last.pct}% of their range a straight or better (e.g. ${b.last.ex.join(', ')})`);
+    if (b.outs) bits.push(`outs: ${b.outs.clean.length} clean${b.outs.clean.length ? ' (' + b.outs.clean.join(' ') + ')' : ''}${b.outs.dirty.length ? `, ${b.outs.dirty.length} dirty (${b.outs.dirty.slice(0, 4).join(', ')})` : ''}`);
+    if (bits.length) L.push(`Board: ${bits.join('; ')}.`);
+  }
+  if (cf.blockers && cf.blockers.length) L.push(`Blockers: ${cf.blockers.join('; ')}.`);
+  L.push(`All options, EV in bb vs balanced opponents${cf.mode === 'exploit' ? ' (and vs these opponents\' real styles)' : ''}, fold = 0: ${cf.opts.map(x => `${x.label} ${x.ev >= 0 ? '+' : ''}${x.ev}${x.evAct != null ? ` (${x.evAct >= 0 ? '+' : ''}${x.evAct})` : ''}`).join('; ')}.`);
+  const nm = { best: 'Best', chosen: `Hero's choice (${cf.verdict.label}, lost ${cf.verdict.lossBB}bb)`, runnerUp: 'Runner-up', exploitBest: 'Best against this player\'s real style' };
+  L.push('Key options:');
+  for (const x of cf.key) L.push(`- ${nm[x.role]}: ${optLine(x, cf)}${x.gain != null ? `; +${x.gain}bb over the balanced best` : ''}`);
+  if (cf.heroRange) L.push(`Solver's whole range (${cf.method}): ${cf.heroRange.mix.map(x => `${x.label} ${x.pct}%`).join(', ')}.${cf.heroRange.agg.length ? ' ' + cf.heroRange.agg.map(a => `${a.label} mostly with ${a.ex.join(', ')}`).join('; ') + '.' : ''}`);
+  return L.join('\n');
+}
+function coachPrompt(cf, level) {
+  const lvl = WORDS[level] ? level : 'intermediate', LV = lvl.toUpperCase();
+  const ru = cf.key.find(x => x.role === 'runnerUp'), lens = LENS[cf.arch][lvl], ex = cf.mode === 'exploit';
+  const first = lvl === 'advanced' ? '**Verdict and range:** judge the choice, and place this hand within the solver\'s whole range where it is given.' : '**Verdict:** say what was best and what the choice cost, in one or two sentences.';
+  const third = ex
+    ? `**${lvl === 'beginner' ? 'Against this player' : 'Exploit and takeaway'}:** start from the balanced play, name this player's leak from the tendencies given, say how it ${cf.key.some(x => x.role === 'exploitBest') ? 'changes the best play' : 'reinforces the play or changes what to do next'}, and end with one rule they can reuse.`
+    : `**${lvl === 'advanced' ? 'Equilibrium and next street' : 'Takeaway'}:** ${lvl === 'advanced' ? 'explain how this line protects the range and what comes next, then ' : ''}give one concrete rule for similar spots (never "follow the engine").`;
+  return [
+    `Explain this ${STREET[cf.street].toLowerCase()} decision to a${lvl === 'intermediate' || lvl === 'advanced' ? 'n' : ''} ${LV} player in ${WORDS[lvl]} words, as exactly three short paragraphs that start with these bold labels:`,
+    first,
+    lens + (ru && lvl !== 'beginner' ? ` Compare the best play, the hero's choice and the runner-up (${ru.label}) with the numbers given.` : ''),
+    third,
+    lvl === 'beginner' ? 'Use plain words; define the one key term you use. No other headings, no lists.' : lvl === 'advanced' ? 'Skip basic pot-odds arithmetic. No other headings, no lists.' : 'No other headings, no lists.',
+    'Use only these facts and numbers; do not invent statistics, ranges or frequencies.',
+    '',
+    factsBlock(cf)
+  ].join('\n');
+}
+/* Safe coach text for the page: escaped, then **bold** and `code`, paragraphs from blank lines */
+function coachHTML(text) {
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  return esc(text || '').split(/\n\s*\n/).map(p => p.trim()).filter(Boolean)
+    .map(p => '<p>' + p.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>') + '</p>').join('');
+}
+
+Object.assign(PT, { coachFeatures, coachPrompt, coachHTML, COACH_SYSTEM, coachParts: { preRange, postRange, texture, outs, flushBlocker, preBlock, lastCardEffect, tendencies, primaryOpp } });
+})(typeof window !== 'undefined' ? window : globalThis);

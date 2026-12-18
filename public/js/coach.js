@@ -165,7 +165,7 @@ function make(env) {
     }
     if (p === 'proxy') return readBody(await post(c.proxyUrl, { prompt, level: level || 'intermediate' }, {}, signal), onText, signal);
     const k = key(), headers = k ? { Authorization: 'Bearer ' + k } : {};
-    const body = { model: c.model, stream: true, temperature: 0.4, max_tokens: 700, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }] };
+    const body = { model: c.model, stream: true, temperature: 0.4, max_tokens: 700, messages: [{ role: 'system', content: (root.PT && root.PT.COACH_SYSTEM) || SYSTEM }, { role: 'user', content: prompt }] };
     return readBody(await post(joinUrl(c.baseUrl), body, headers, signal), onText, signal);
   }
 

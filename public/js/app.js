@@ -509,6 +509,7 @@ function applyDeep(job) {
   }
   const was = { loss: d.loss, v: d.v, best: d.opts[d.best].label }, hadHs = !!d.hs;
   Object.assign(d, gradeOf(Ed, g, d.solve));
+  coachFacts(d, job.G, job.h, Ed);
   // reading an opponent's range when the exact solve brings "Your strategy": stay on that range
   if (!hadHs && d.hs && GT.d === d && GT.tab === 'ranges' && RNG.sel === -1 && d.rng && d.rng.length) RNG.sel = d.rng[0].i;
   d.solve.deep = 'done';
@@ -599,6 +600,7 @@ function choose(ch) {
   const facts = spotFacts(h);
   const g = PT.grade(G, h, E, ch), chosen = E.opts[g.idx];
   const d = Object.assign(gradeOf(E, g), { street: G.street, hi, ctx: PT.decisionContext(G, h), facts, coach: '', cs: 'idle', rng: rangeSnap(h), rake: G.rake ? { pct: G.rake.pct, cap: G.rake.cap / BB } : null });
+  coachFacts(d, G, h, E);
   // the deep grade for this spot (before the move changes G: a custom size is solved again from here)
   const job = H.deep && H.deep.E === E ? H.deep : null;
   H.deep = null;
@@ -1203,14 +1205,21 @@ function paintCoach(d) {
   if (!box || !H || H.decisions[H.sel] !== d) return;
   if (!coach.ok) { box.innerHTML = `<span class="muted">${coachHint()}</span>`; return; }
   const busy = d.cs === 'loading';
-  box.innerHTML = `<button class="btn" id="cBtn" ${busy ? 'disabled' : ''}>${busy ? 'Coach is writing…' : d.coach ? 'Explain again' : 'Explain with ' + coachName()}</button><p id="cTxt"></p>`;
+  box.innerHTML = `<button class="btn" id="cBtn" ${busy ? 'disabled' : ''}>${busy ? 'Coach is writing…' : d.coach ? 'Explain again' : 'Explain with ' + coachName()}</button><div id="cTxt" class="ctxt"></div>`;
   const t = box.querySelector('#cTxt');
   if (d.cs === 'busy') t.textContent = 'The coach is busy. Try again in a minute.';
   else if (d.cs === 'error') t.textContent = d.cErr || 'The coach could not answer.';
-  else t.textContent = d.coach || '';
+  else t.innerHTML = PT.coachHTML ? PT.coachHTML(d.coach) : '';
   box.querySelector('#cBtn').onclick = () => explain(d);
 }
+/* The coach's precomputed facts for a decision (coach_features.js), taken while the hand still stands at that spot.
+   Not saved with the hand: a saved hand's explanation is kept as text. */
+function coachFacts(d, g, h, E) {
+  if (!PT.coachFeatures) return;
+  try { d.cf = PT.coachFeatures(g, h, E, d, { hideTypes: typesHidden() }); } catch (e) { console.error(e); d.cf = null; }
+}
 function coachPrompt(d) {
+  if (d.cf && PT.coachPrompt) return PT.coachPrompt(d.cf, S.level);
   const f = d.facts, lvl = S.level, hideT = typesHidden();
   const opts = d.opts.filter((o, i) => !o.custom || i === d.idx).map(o => `${o.label}: ${sgn(o.ev)}bb`).join('; ');
   return [
@@ -1241,7 +1250,7 @@ async function explain(d) {
   const prev = d.coach, gen = d.cgen || 0; // a deep regrade bumps d.cgen: this answer is then for a grade that is gone
   d.cs = 'loading'; d.coach = ''; paintCoach(d);
   try {
-    const r = await coach.fn(coachPrompt(d), { signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.textContent = text; } });
+    const r = await coach.fn(coachPrompt(d), { signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.innerHTML = PT.coachHTML(text); } });
     if (ctl.signal.aborted || (d.cgen || 0) !== gen) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     d.coach = r.text || d.coach; d.cs = 'done';
     const link = DREC.get(d);
