@@ -82,7 +82,10 @@ function make(env) {
     return j;
   }
   /* expired: the session ended on its own (401), so deletes still waiting are kept for this account's next sign-in */
+  /* Another tab signed in or out: the stored session is no longer this tab's */
+  const moved = () => { const x = read('pdt-acct', null); return (x && x.token || null) !== (A ? A.token : null); };
   function drop(expired) {
+    if (moved()) { A = null; OB = bare({}); T.clear(S.timer); auth(null); changed(); return; } // that tab's session and queue stay
     if (expired && A) { const pd = S.pendingDels ? S.pendingDels() : [], dels = Object.keys(OB).filter(id => OB[id] === 'del').concat(pd.filter(id => typeof id === 'string' && OB[id] !== 'del')); if (dels.length) write('pdt-leftdel', { uid: A.user.id, ids: dels.slice(0, 5000) }); }
     A = null; OB = bare({}); S.dropped = 0; S.full = false; S.lastErr = null; S.metaErr = {}; S.wait = 0; T.clear(S.timer); saveA(); saveOB(); auth(null); changed(); }
 
@@ -95,7 +98,8 @@ function make(env) {
     if (!prev || !prev.user || prev.user.id !== user.id) {
       OB = bare({});
       const left = read('pdt-leftdel', null); // deletes this account's last sign-out could not send
-      if (left && left.uid === user.id && Array.isArray(left.ids)) for (const id of left.ids) if (typeof id === 'string') { OB[id] = 'del'; bump(id); }
+      const pd = S.pendingDels ? S.pendingDels() : [], back = id => S.ready() && S.getDoc && S.getDoc(id) && !pd.includes(id); // undone or imported again since
+      if (left && left.uid === user.id && Array.isArray(left.ids)) for (const id of left.ids) if (typeof id === 'string' && !back(id)) { OB[id] = 'del'; bump(id); }
       ls.removeItem('pdt-leftdel'); saveOB();
     }
     const owner = read('pdt-owner', null), other = !!owner && owner !== user.id;
@@ -334,7 +338,7 @@ function make(env) {
   }
 
   if (A && Object.keys(OB).length) kick(2000); // a queue left from the last visit goes without waiting for a pull
-  return { queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
+  return { moved, queued, status, signUp, signIn, config, googleUrl, fromHash, needsUp, upDone, metaAll, signOut, addPasskey, erase, me, queue, queueAll, flush, pull, syncMeta, S, ApiError,
     get user() { return A ? A.user : null; }, get enabled() { return !!base; }, get signedIn() { return !!A; } };
 }
 

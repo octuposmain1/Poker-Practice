@@ -443,6 +443,23 @@ function dev(S, docs, ls = mem()) {
     const r = await c.pull(); r.commit(new Set());
     ok(r.dels.includes('o') && !r.dels.includes('n') && !c.queued('o') && c.queued('n'), '36 the stale save gives way to the delete; the newer one stays');
   }
+  /* 37 another tab signed in to another account: this tab's 401 leaves that tab's session and queue alone */
+  {
+    const S = server(), { c, ls } = dev(S, new Map());
+    c.queue('x', 'del');
+    ls.setItem('pdt-acct', JSON.stringify({ token: 'tokB', user: { id: 'u9', name: 'B' }, after: 0 })); ls.setItem('pdt-outbox', JSON.stringify({ y: 'set' }));
+    S.status401 = 'Bearer tok'; await c.flush().catch(() => {}); S.status401 = false;
+    ok(!c.signedIn && c.moved() && JSON.parse(ls.getItem('pdt-acct')).token === 'tokB' && JSON.parse(ls.getItem('pdt-outbox')).y === 'set' && !ls.getItem('pdt-leftdel'), '37 the other tab\'s session, queue and deletes stay');
+  }
+  /* 38 a delete left from the last sign-out is not sent if that hand is back on the device (undone or imported again) */
+  {
+    const S = server(), ls = mem(), ss = mem(); ss.setItem('pdt-gnonce', 'n'.repeat(43));
+    ls.setItem('pdt-leftdel', JSON.stringify({ uid: 'u2', ids: ['back', 'gone'] }));
+    const c = C.make({ fetch: S.fetch, ls, ss, base: 'https://api.test', setTimeout: () => 0, clearTimeout: () => {} });
+    c.S.getDoc = id => id === 'back' ? { id } : null;
+    await c.fromHash('#acct=abcdef');
+    ok(c.queued('gone') && !c.queued('back'), '38 only the hand still deleted is deleted');
+  }
   console.log(`${pass} passed, ${fail} failed (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
   process.exit(fail ? 1 : 0);
 })();

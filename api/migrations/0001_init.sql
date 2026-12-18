@@ -11,8 +11,9 @@ CREATE INDEX challenges_exp ON challenges(exp);
 CREATE INDEX challenges_user ON challenges(user);
 -- hands and runs; seq orders changes per user so a device pulls only what is new; del marks a delete
 -- stamp: which copy is newer (index.js stampOf); an older save never replaces a newer one
-CREATE TABLE docs (user TEXT NOT NULL, id TEXT NOT NULL, typ TEXT, t INTEGER, data TEXT, del INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, stamp TEXT, PRIMARY KEY (user, id));
+CREATE TABLE docs (user TEXT NOT NULL, id TEXT NOT NULL, typ TEXT, t INTEGER, data TEXT, del INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, stamp TEXT, roll INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user, id)); -- roll: a live unstarred hand, first to go when the account is full
 CREATE INDEX docs_seq ON docs(user, seq);
+CREATE INDEX docs_roll ON docs(user, roll, t);
 CREATE INDEX docs_del_seq ON docs(user, del, seq); -- live counts and tombstone pruning without reading the data
 CREATE TABLE counters (user TEXT PRIMARY KEY, seq INTEGER NOT NULL, pruned INTEGER NOT NULL DEFAULT 0); -- pruned: tombstones up to this seq are gone
 -- the Elo, ladder and Daily Cup ledgers, one versioned value each; clients merge on a version conflict

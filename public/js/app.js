@@ -688,6 +688,7 @@ function finishHand() {
     ds.forEach((d, k) => DREC.set(d, { rec, k }));
     H.rec = rec;
     if (play.kind === 'lesson') rec.les = play.les; // in memory, for a deep regrade of this hand (progress lives in the ladder ledger)
+    if (G.foreign) { FOREIGN.add(rec.id); store('pdt-foreign', [...FOREIGN]); } // dealt before an account switch: stays local
     saveHand(rec);
     if (rec.rated) eloPut(rec);
     ladHand(rec, ds);
@@ -1303,6 +1304,7 @@ function ladHand(rec, ds) {
   ladSave();
 }
 function ladRegrade(rec) {
+  if (isForeign(rec)) return;
   const now = Date.now();
   if (rec.les) PT.LADDER.lessonPut(LAD.L, rec.les, rec, now);
   PT.LADDER.qSync(LAD.L, rec, now);
@@ -1477,7 +1479,7 @@ async function metaRun(k, cur) {
   clearTimeout(CLM.t[k]); CLM.t[k] = 0; // this sync covers what a waiting one would send
   const L = LEDGER[k], before = L.get(), snap = JSON.stringify(before), uid = CLD.user && CLD.user.id;
   let v;
-  try { v = await CLD.syncMeta(k, before, L.merge, sameJ, cur); }
+  try { v = await CLD.syncMeta(k, JSON.parse(snap), L.merge, sameJ, cur); } // a copy: the merge never touches the live ledger
   catch (e) {
     // retried with backoff (30 s, doubling to 10 min); a ledger too big for the account waits until it changes
     if (CLD.signedIn && CLD.user.id === uid && e.code !== 'too_large' && e.code !== 'switched') { const ms = CLM.back[k] = Math.min(600000, (CLM.back[k] || 15000) * 2); clearTimeout(CLM.t[k]); CLM.t[k] = setTimeout(() => metaSync(k).catch(() => {}), ms); }
@@ -1487,8 +1489,10 @@ async function metaRun(k, cur) {
   if (!CLD.signedIn || CLD.user.id !== uid) return;
   dirtyMeta(k, false);
   // a hand or regrade changed the ledger while this was out (or a merge changed it in place): merge, store, send again
-  if (L.get() !== before || JSON.stringify(L.get()) !== snap) { L.set(L.merge(L.get(), v)); cloudMeta(k); return; }
-  if (JSON.stringify(v) !== snap) L.set(v);
+  if (L.get() !== before || JSON.stringify(L.get()) !== snap) { L.set(L.merge(L.get(), v)); cloudMeta(k); }
+  else if (JSON.stringify(v) !== snap) L.set(v);
+  else return;
+  if (!CLM.busy && typeof refreshView === 'function') refreshView(); // another device's progress, shown now
 }
 /* A ledger changed here: send it a few seconds later (one request for a burst of hands) */
 /* Ledgers changed here and not yet in the account: kept across reloads, so sign-out still sends them */
@@ -1580,7 +1584,8 @@ async function cloudPass() {
     if (same() && e.status !== 401) { clearTimeout(CLM.retry); CLM.retry = setTimeout(() => { if (same()) cloudSync(); }, 60000); } // and the pass is tried again
   } finally {
     CLM.busy = false;
-    if (typeof refreshView === 'function') refreshView(); if (typeof paintAcct === 'function') paintAcct();
+    if (typeof refreshView === 'function') refreshView();
+    if (typeof paintAcct === 'function') { const b = document.getElementById('acctBody'); paintAcct(!!(b && b.offsetParent && CLD.signedIn)); } // open: the account's counts again
     if (CLM.again) { CLM.again = false; const w = CLM.wait.splice(0); setTimeout(() => cloudSync().then(e => w.forEach(f => f(e))), 0); } // asked for while this one ran
     else if (CLM.wait.length) CLM.wait.splice(0).forEach(f => f(err));
   }
@@ -1599,6 +1604,7 @@ function wipeLocal() {
   HIST.list = []; RUNS.list = RUNS.list.filter(x => LIVE[x.id]);
   FOREIGN.clear(); for (const x of RUNS.list) FOREIGN.add(x.id); store('pdt-foreign', [...FOREIGN]); // what earlier switches kept is gone now
   if (typeof play !== 'undefined' && play && play.kind === 'daily') play.replay = true; // a Daily Cup spot open now counts as practice
+  if (typeof G !== 'undefined' && G && !G.over) G.foreign = true; // a hand being played now was the other account's
   dirtyMeta(null);
   CLM.seen = null;
   PENDING.clear(); PDEL.clear(); storePdel(); clearTimeout(pdelT);
@@ -1622,6 +1628,8 @@ CLD.S.onswitch = () => { if (HIST.ready) wipeLocal(); else CLM.wipe = true; };
 CLD.S.pendingDels = () => [...PDEL]; // deletes still in their undo window go with an expired session's
 CLD.S.onchange = () => { if (typeof paintAcct === 'function') paintAcct(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && HIST.ready && Date.now() - CLM.last > 60000) cloudSync(); });
+// another tab signed in, out, or to another account: this tab starts again from what that tab left
+window.addEventListener('storage', e => { if (e.key === null || e.key === 'pdt-owner' || (e.key === 'pdt-acct' && CLD.moved())) location.reload(); });
 window.addEventListener('online', () => { if (HIST.ready) cloudSync(); });
 /* A run copy from storage replaces the one in memory when it has played further or finished; a summary written
    elsewhere is taken on its own. Returns true when it changed the run in memory. */

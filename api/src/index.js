@@ -309,7 +309,8 @@ async function push(req, env, u) {
     if (!d || typeof d !== 'object' || Array.isArray(d) || d.id !== o.id) fail(400, 'ops');
     const s = JSON.stringify(d);
     if (bytes(s) > LIMITS.doc) fail(413, 'doc_too_large');
-    rows.push({ id: o.id, typ: typeof d.typ === 'string' ? d.typ.slice(0, 16) : null, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s, stamp: stampOf(d) });
+    const typ = typeof d.typ === 'string' ? d.typ.slice(0, 16) : null;
+    rows.push({ id: o.id, typ, t: Number.isFinite(d.t) ? Math.floor(d.t) : null, data: s, stamp: stampOf(d), roll: typ !== 'run' && !d.star ? 1 : 0 });
   }
   const adds = rows.filter(r => !r.del);
   let dels = rows.filter(r => r.del);
@@ -327,24 +328,32 @@ async function push(req, env, u) {
     if (n + adds.length > maxDocs(env)) {
       const la = await live(adds), ld = await live(dels);
       let over = n + adds.length - la.length - ld.length - maxDocs(env);
-      if (over > 0) { // full: the oldest unstarred hands roll off (Elo and the ladder keep their own ledgers), not sessions
-        const mine = new Set(rows.map(r => r.id));
-        const old = (await env.DB.prepare(`SELECT id FROM docs WHERE user = ? AND del = 0 AND (typ IS NULL OR typ != 'run') AND COALESCE(json_extract(data, '$.star'), 0) = 0 ORDER BY t LIMIT ?`)
-          .bind(u.user, over + mine.size).all()).results.map(r => r.id).filter(id => !mine.has(id)).slice(0, over);
-        for (const id of old) { rows.push({ id, del: 1 }); dels.push({ id, del: 1 }); }
-        over -= old.length;
+      let gone = 0;
+      if (over > 0) { // full: the oldest unstarred hands roll off (Elo and the ladder keep their own ledgers), not sessions.
+        // Oldest across the account and this batch: a new hand older than everything kept is skipped, never sent in
+        // to push a newer one out (uploads go newest first).
+        const mine = new Set(rows.map(r => r.id)), isLive = new Set(la);
+        const db = (await env.DB.prepare('SELECT id, t FROM docs WHERE user = ? AND roll = 1 ORDER BY t LIMIT ?')
+          .bind(u.user, over + mine.size).all()).results.filter(r => !mine.has(r.id)).map(r => ({ id: r.id, t: r.t || 0, db: 1 }));
+        const inc = adds.filter(r => r.roll && !isLive.has(r.id)).map(r => ({ id: r.id, t: r.t || 0 }));
+        const out = db.concat(inc).sort((x, y) => x.t - y.t).slice(0, over);
+        const skip = new Set(out.filter(x => !x.db).map(x => x.id));
+        rows = rows.filter(r => !skip.has(r.id));
+        for (const x of out) if (x.db) { rows.push({ id: x.id, del: 1 }); dels.push({ id: x.id, del: 1 }); gone++; }
+        over -= out.length;
       }
-      if (over > 0) return json({ error: 'account_full', live: la, room: Math.max(0, maxDocs(env) - n + ld.length) }, 413);
+      if (over > 0) return json({ error: 'account_full', live: la, room: Math.max(0, maxDocs(env) - n + ld.length + gone) }, 413);
+      if (!rows.length) return { ok: true, n: 0 };
     }
   }
   const st = [userGone(env, u.user), env.DB.prepare('INSERT INTO counters (user, seq) VALUES (?, 0) ON CONFLICT (user) DO NOTHING').bind(u.user)];
   // a save older than the account's copy (an offline edit sent late) leaves the newer one; a delete always lands and
   // keeps the stamp of what it deleted, so only a newer copy brings it back (a retried save of the deleted one does not)
   rows.forEach((r, i) => st.push(env.DB.prepare(
-    `INSERT INTO docs (user, id, typ, t, data, del, seq, stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7, ?8)
-     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq, stamp = ${r.del ? 'docs.stamp' : 'excluded.stamp'}
+    `INSERT INTO docs (user, id, typ, t, data, del, seq, stamp, roll) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM counters WHERE user = ?1) + ?7, ?8, ?9)
+     ON CONFLICT (user, id) DO UPDATE SET typ = excluded.typ, t = excluded.t, data = excluded.data, del = excluded.del, seq = excluded.seq, roll = excluded.roll, stamp = ${r.del ? 'docs.stamp' : 'excluded.stamp'}
      ${r.del ? '' : 'WHERE docs.stamp IS NULL OR excluded.stamp > docs.stamp OR (docs.del = 0 AND excluded.stamp = docs.stamp)'}`)
-    .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1, r.del ? null : r.stamp)));
+    .bind(u.user, r.id, r.del ? null : r.typ, r.del ? null : r.t, r.del ? null : r.data, r.del ? 1 : 0, i + 1, r.del ? null : r.stamp, r.del ? 0 : r.roll)));
   st.push(env.DB.prepare('UPDATE counters SET seq = seq + ? WHERE user = ?').bind(rows.length, u.user));
   if (adds.length) st.push(capOver(env, 'SELECT COUNT(*) FROM docs WHERE user = ? AND del = 0', u.user, maxDocs(env))); // another push took the room meanwhile
   await guarded(env, st, () => fail(503, 'busy')); // the device tries again and gets the full answer

@@ -173,10 +173,10 @@ async function rawToken(user) {
   for (let i = 0; i < 12; i++) await call('POST', '/api/docs', { ops: Array.from({ length: 50 }, (_, j) => ({ id: `c${i * 50 + j}`, data: { id: `c${i * 50 + j}`, t: j, star: 1 } })) }, C);
   let p1 = await call('GET', '/api/docs?after=0', undefined, C), p2 = await call('GET', '/api/docs?after=' + p1.j.next, undefined, C);
   ok(p1.j.docs.length === 500 && p1.j.more && p2.j.docs.length === 100 && !p2.j.more, '2 a pull comes in pages of 500');
-  const full = await call('POST', '/api/docs', { ops: [{ id: 'c999', data: { id: 'c999' } }] }, C);
+  const full = await call('POST', '/api/docs', { ops: [{ id: 'c999', data: { id: 'c999', star: 1 } }] }, C);
   ok(full.s === 413 && full.j.error === 'account_full', '2 an account full of starred hands refuses a new doc');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c1', data: { id: 'c1', t: 9, star: 1 } }] }, C)).s === 200, '2 but still takes an edit');
-  const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9, star: 1 } }, { id: 'c998', data: { id: 'c998' } }] }, C);
+  const mix = await call('POST', '/api/docs', { ops: [{ id: 'c3', data: { id: 'c3', t: 9, star: 1 } }, { id: 'c998', data: { id: 'c998', star: 1 } }] }, C);
   ok(mix.s === 413 && JSON.stringify(mix.j.live) === '["c3"]' && mix.j.room === 0, '2 a refused batch names its edits (live) and the room left');
   ok((await call('POST', '/api/docs', { ops: [{ id: 'c2', del: 1 }, { id: 'c999', data: { id: 'c999' } }] }, C)).s === 200, '2 and a delete makes room in the same batch');
   // a full account of ordinary hands makes room: the oldest unstarred hands roll off, sessions and starred ones stay
@@ -186,6 +186,10 @@ async function rawToken(user) {
   const gl = (await call('GET', '/api/docs?after=0', undefined, G)).j.docs;
   const gAll = gl.concat((await call('GET', '/api/docs?after=' + (await call('GET', '/api/docs?after=0', undefined, G)).j.next, undefined, G)).j.docs);
   ok(roll.s === 200 && (await call('GET', '/api/me', undefined, G)).j.docs === 600 && gAll.some(d => d.id === 'g2' && d.del) && gAll.some(d => d.id === 'g0' && !d.del) && gAll.some(d => d.id === 'g1' && !d.del), '2 a full account rolls off its oldest unstarred hand, keeping starred hands and sessions');
+  const older = await call('POST', '/api/docs', { ops: [{ id: 'gold', data: { id: 'gold', t: 5 } }, { id: 'gnew2', data: { id: 'gnew2', t: 99998 } }] }, G);
+  ok(older.s === 200 && (await call('GET', '/api/me', undefined, G)).j.docs === 600, '2 a full account takes a batch whose own oldest hand is the one to go');
+  const gIds = []; for (let a = 0, more = true; more;) { const pg = (await call('GET', '/api/docs?after=' + a + (a ? '&scan=1' : ''), undefined, G)).j; gIds.push(...pg.docs); a = pg.next; more = pg.more; }
+  ok(!gIds.some(d => d.id === 'gold') && gIds.some(d => d.id === 'gnew2' && !d.del) && gIds.some(d => d.id === 'g4' && !d.del), '2 a new hand older than every kept one is skipped, not let in to push a newer one out');
   // past MAX_TOMBS (3 here) the oldest go, and a device that missed them starts over
   const D = await rawToken('uD');
   await call('POST', '/api/docs', { ops: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(id => ({ id, data: { id } })) }, D);
