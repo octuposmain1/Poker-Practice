@@ -134,6 +134,8 @@ const PF = {
   airShareF: 0.25, air3Ref: 0.22, air3Exp: 2 / 3, air3Max: 0.5,
   // a hero jam over a raise carries no more air than it takes for the callers to stop a pure bluff with airEq equity
   airEq: 0.33,
+  // the most air a deep open- or iso-jam (no raise yet) may carry, as a share of its range, for the same rule
+  airOpenMax: 0.5,
   // preflop, the hero's answer to a re-raise may be a jam (not only fold or call)
   reJam: 1,
   // heads-up against a bet, the share of the minimum defence frequency a player keeps at least, by street

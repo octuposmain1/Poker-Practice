@@ -402,6 +402,26 @@ averages over runouts. This section measures both against the exact equity again
 - **What it means for grades:** multiway flop and turn grades no longer see the hero 4 to 6 points weaker than it is.
   On the river nothing changes.
 
+### Preflop
+
+Preflop the lookahead also took the product of heads-up equities until December 2026, and there it was far off: T5s
+in the CO against three limpers and three players still to act read about 1% (it has about 13%). It now uses
+`preMultiEquity` (evaluate.js): nobody calling and exactly one caller are exact (the preflop equity table), and two or
+more callers come from up to 4,000 deals, each drawing the set of callers given that two or more call, a hand for
+each from its calling range among the cards not out (redrawn together when two share a card; folders' cards stay in the
+deck), and a board. Sampling noise is about half a point of equity at 4,000 deals; against an independent sampler it
+agrees within 0.4 points. Each contested
+pot is weighted by its size, so a share of a big multiway pot is not averaged as if every pot were the same. The
+deals use their own seeded generator, so a grade is reproducible and the game's random stream is untouched.
+`tests/t_fixes.js` section 5 checks it against an independent sampler (12.7% against 12.8% on that spot).
+
+The same spot exposed the read of a deep hero jam with no raise before it: a fixed air share that shrinks with the
+players left made each of six fold 99.1%, 95% together, so any bluff showed a profit (T5s jamming 107bb into 4.5bb
+graded +0.9bb). Deep (over 25bb) cash jams now carry the air it takes for the players left to stop a pure bluff with
+`PF.airEq` equity from profiting (`enoughAir`, as over a raise; at most `PF.airOpenMax` of the range), and the hero's
+jam over a re-raise is read the same way. On the spot: fold-all 88%, the jam −2.5bb, fold best; AA still jams for
++11bb.
+
 ## 7. The preflop lookahead against the solved push/fold game
 
 Most preflop grades come from the one-step lookahead. Its accuracy can be measured where an exact answer exists: in
