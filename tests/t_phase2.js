@@ -457,7 +457,7 @@ if (want(5)) {
   const cssExt = [...html.matchAll(/url\(\s*["']?(https?:)?\/\//gi)].length + [...html.matchAll(/@import/gi)].length;
   ok(ext.length === 0 && cssExt === 0 && !/fonts\.googleapis|fonts\.gstatic/.test(html), `5 index.html loads nothing from another origin (external src/href ${ext.length}, CSS url/@import ${cssExt})`);
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
-  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/elo.js', 'js/pools.js', 'js/ladder.js', 'js/daily.js', 'js/cloud.js', 'js/storage.js', 'js/coach_prompt.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
+  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/elo.js', 'js/pools.js', 'js/ladder.js', 'js/daily.js', 'js/coach_features.js', 'js/cloud.js', 'js/storage.js', 'js/coach_prompt.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
   ok(JSON.stringify(scripts) === JSON.stringify(want5) && scripts.every(s => fs.existsSync(path.join(PUB, s))), `5 script order: ${scripts.join(' → ')}`);
   const wk = fs.readFileSync(path.join(JS, 'worker.js'), 'utf8'), imp = (wk.match(/importScripts\(([^)]*)\)/) || [])[1] || '';
   ok(imp.split(',').map(s => s.trim().replace(/'/g, '')).every(f => fs.existsSync(path.join(JS, f))), `5 worker importScripts files exist (${imp})`);
@@ -469,7 +469,7 @@ if (want(5)) {
   const all = vc.headers.find(h => h.source === '/(.*)'), wasm = vc.headers.find(h => /wasm/.test(h.source));
   const kv = h => Object.fromEntries(h.headers.map(x => [x.key, x.value]));
   ok(vc.outputDirectory === 'public' && all && kv(all)['Cross-Origin-Opener-Policy'] === 'same-origin' && kv(all)['Cross-Origin-Embedder-Policy'] === 'require-corp' && kv(all)['Cross-Origin-Resource-Policy'] === 'same-origin' && wasm && kv(wasm)['Content-Type'] === 'application/wasm', '5 vercel.json: output public/, isolation headers on every route, wasm content type');
-  const src = ['public/js/coach.js', 'public/js/app.js', 'public/js/views.js', 'public/index.html', 'examples/coach-proxy.js', 'server.js'].map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+  const src = ['public/js/coach.js', 'public/js/coach_features.js', 'public/js/app.js', 'public/js/views.js', 'public/index.html', 'examples/coach-proxy.js', 'server.js'].map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   ok(!/\bsk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{20,}|api[_-]?key\s*[:=]\s*["'][A-Za-z0-9]{12,}/i.test(src), '5 no API key written into the page, coach or proxy source');
   const app = fs.readFileSync(path.join(JS, 'app.js'), 'utf8'), views = fs.readFileSync(path.join(JS, 'views.js'), 'utf8');
   ok(!/PT\.evaluate\(/.test(app) && /SOLVER\.evaluate\(/.test(app) && /SOLVER\.custom\(/.test(app), '5 the page evaluates through SOLVER (no direct PT.evaluate on the main thread)');
