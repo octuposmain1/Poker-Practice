@@ -246,6 +246,42 @@ console.log('== 5 deep preflop jams and multiway preflop equity ==');
   }
   const ref = sum / n;
   ok(Math.abs(got - ref) < 0.015, `preMultiEquity, T5s against the six players left: ${(100 * got).toFixed(2)}% against an independent sampler's ${(100 * ref).toFixed(2)}% (${N} deals)`);
+  // callers that may fold, each adding chips: the pot-weighted equity against an independent sampler that draws who is in (each with its own chance q), then the callers' hands together (card removal among them), and a board
+  {
+    const qs = [0.7, 0.35, 0.5, 0.25, 0.6, 0.15], cs = [300, 900, 200, 1500, 400, 2500], pot0 = 450;
+    const op = opps.map((o, i) => Object.assign({}, o, { q: qs[i], c: cs[i] }));
+    const g2 = PT.preMultiEquity(hero, op, pot0);
+    let st2 = 777; const r2 = () => { st2 = (Math.imul(st2, 1103515245) + 12345) >>> 0; return st2 / 4294967296; };
+    // a caller's hand is drawn among the combos the hero's cards leave (q is the share of those that call)
+    const combos2 = combos.map(c => { const l = c.l.filter(([k]) => ![hero[0], hero[1]].some(x => PT.CA[k] === x || PT.CB[k] === x)); let t = 0; return { l, cum: l.map(x => (t += x[1])), t }; });
+    const used2 = new Uint8Array(52); let wEq = 0, wPot = 0, none = 0, tot = 0;
+    // who is in is drawn by q (each caller's own chance, as combine() takes them); then the callers' hands together, redrawn as a whole whenever two share a card
+    while (tot < 60000) {
+      const S = []; for (let i = 0; i < op.length; i++) if (r2() < qs[i]) S.push(i);
+      tot++;
+      if (!S.length) { none++; continue; }
+      let hs = null, pot = pot0;
+      for (let at = 0; at < 500 && !hs; at++) {
+        used2.fill(0); used2[hero[0]] = used2[hero[1]] = 1;
+        const h = []; let okH = true;
+        for (const i of S) {
+          const c = combos2[i], r = r2() * c.t; let lo = 0, hi = c.cum.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (c.cum[m] > r) hi = m; else lo = m + 1; }
+          const k = c.l[lo][0], x = PT.CA[k], y = PT.CB[k];
+          if (used2[x] || used2[y]) { okH = false; break; }
+          used2[x] = used2[y] = 1; h.push([x, y]);
+        }
+        if (okH) hs = h;
+      }
+      if (!hs) { tot--; continue; }
+      for (const i of S) pot += cs[i];
+      const bd = []; while (bd.length < 5) { const c = (r2() * 52) | 0; if (!used2[c]) { used2[c] = 1; bd.push(c); } }
+      const me = PT.eval2b(hero[0], hero[1], bd); let ties = 0, lost = false;
+      for (const [x, y] of hs) { const v = PT.eval2b(x, y, bd); if (v > me) { lost = true; break; } if (v === me) ties++; }
+      wEq += lost ? 0 : pot / (ties + 1); wPot += pot;
+    }
+    const P0 = none / tot, ref2 = P0 + (1 - P0) * wEq / wPot;
+    ok(Math.abs(g2 - ref2) < 0.012, `preMultiEquity with callers who may fold and add chips: ${(100 * g2).toFixed(2)}% against an independent sampler's ${(100 * ref2).toFixed(2)}% (60000 deals)`);
+  }
   // heads-up, and with at most one opponent able to be in, it is exact
   const one = PT.preMultiEquity(hero, [opps[0]]), mix = PT.preMultiEquity(hero, [Object.assign({}, opps[0], { q: 0.3 }), Object.assign({}, opps[1], { q: 0 })]);
   ok(Math.abs(one - opps[0].e) < 1e-12 && Math.abs(mix - (0.7 + 0.3 * opps[0].e)) < 1e-12, `one opponent: the exact heads-up equity (${(100 * one).toFixed(2)}%), and 0.7 + 0.3·e when only one may call`);

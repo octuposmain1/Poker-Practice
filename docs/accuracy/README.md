@@ -408,7 +408,9 @@ Preflop the lookahead also took the product of heads-up equities until December 
 in the CO against three limpers and three players still to act read about 1% (it has about 13%). It now uses
 `preMultiEquity` (evaluate.js): nobody calling and exactly one caller are exact (the preflop equity table), and two or
 more callers come from up to 4,000 deals, each drawing the set of callers given that two or more call, a hand for
-each from its calling range among the cards not out (folders' cards stay in the deck), and a board. Each contested
+each from its calling range among the cards not out (redrawn together when two share a card; folders' cards stay in the
+deck), and a board. Sampling noise is about half a point of equity at 4,000 deals; against an independent sampler it
+agrees within 0.4 points. Each contested
 pot is weighted by its size, so a share of a big multiway pot is not averaged as if every pot were the same. The
 deals use their own seeded generator, so a grade is reproducible and the game's random stream is untouched.
 `tests/t_fixes.js` section 5 checks it against an independent sampler (12.7% against 12.8% on that spot).

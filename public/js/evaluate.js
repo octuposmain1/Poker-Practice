@@ -237,20 +237,29 @@ function preMultiEquity(hero, opps, potNow, nDeals) {
         const q = live[j].q, pin = q * tail[(j + 1) * 3 + Math.max(0, need - 1)] / tail[j * 3 + need];
         if (rnd() < pin) { inS.push(j); need = Math.max(0, need - 1); }
       }
-      used.fill(0); used[h0] = used[h1] = 1;
-      let ok = true, pot = pot0;
+      /* the callers' hands together: redrawn as a whole when two share a card (the exact conditional given the set).
+         Tight calling ranges (a few aces and kings for six players) rarely fit at once, so after a few tries each hand
+         is redrawn on its own against the cards already out, which is nearly as good and always ends */
+      let ok = false, pot = pot0;
       const ha = [], hb = [];
-      for (const j of inS) {
-        const T = tabs[j]; let got = false;
-        for (let tries = 0; tries < 60 && !got; tries++) {
-          const r = rnd() * T.t; let lo = 0, hi = 168; while (lo < hi) { const mid = (lo + hi) >> 1; if (T.cum[mid] > r) hi = mid; else lo = mid + 1; }
-          const L = CLS_COMBOS[lo], x = L[(rnd() * L.length) | 0], a = PT.CA[x], b = PT.CB[x];
-          if (used[a] || used[b]) continue;
-          used[a] = used[b] = 1; ha.push(a); hb.push(b); got = true;
+      for (let at = 0; at < 14 && !ok; at++) {
+        const seq = at >= 6;
+        used.fill(0); used[h0] = used[h1] = 1; ha.length = hb.length = 0;
+        let fit = true;
+        for (const j of inS) {
+          const T = tabs[j];
+          let got = false;
+          for (let tries = 0; tries < (seq ? 30 : 1) && !got; tries++) {
+            const r = rnd() * T.t; let lo = 0, hi = 168; while (lo < hi) { const mid = (lo + hi) >> 1; if (T.cum[mid] > r) hi = mid; else lo = mid + 1; }
+            const L = CLS_COMBOS[lo], x = L[(rnd() * L.length) | 0], a = PT.CA[x], b = PT.CB[x];
+            if (used[a] || used[b]) continue;
+            used[a] = used[b] = 1; ha.push(a); hb.push(b); got = true;
+          }
+          if (!got) { fit = false; break; }
         }
-        if (!got) { ok = false; break; }
-        pot += cOf(live[j]);
+        ok = fit;
       }
+      if (ok) for (const j of inS) pot += cOf(live[j]);
       if (!ok) continue;
       for (let c = 0; c < 5; c++) { let x; do { x = (rnd() * 52) | 0; } while (used[x]); used[x] = 1; board[c] = x; }
       const hs = PT.eval2b(h0, h1, board);
@@ -458,8 +467,9 @@ function jamOverRaise(c, h, q, Y, potNow, A, rw, ctx) {
      with the fixed share a limp-reraiser folded so often that T5s jamming 100bb over it read as +14bb. Deep (over
      25bb) and in chip EV only, like the open-jam rule. */
   if (eff > 25 && !c.prizes) {
-    const eB = PT.PF.airEq, fStar = Math.max(0, (heroAdd - eB * potJ) / (pot2 + heroAdd - eB * potJ));
-    if (1 - pc < fStar - 1e-9 || !(fStar < 1)) { /* folds little enough already */ }
+    const eB = PT.PF.airEq, fStar = (heroAdd - eB * potJ) / (pot2 + heroAdd - eB * potJ);
+    // already folding no more than a pure bluff needs, or a bluff that profits even when always called (f* <= 0), or never does (f* >= 1): no extra air
+    if (1 - pc <= fStar + 1e-9 || !(fStar > 0 && fStar < 1)) { /* nothing to add */ }
     else {
       const capT = PT.airTau(wh, val, PT.PF.airOpenMax);
       if (capT > tau0 && 1 - callShare(capT) > fStar) pc = callShare(capT);
