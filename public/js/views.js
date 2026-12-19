@@ -943,7 +943,7 @@ async function importBackup(file) {
     else same++;
   }
   HIST.list = [...hById.values()].sort((a, b) => b.t - a.t);
-  if (HIST.list.length > HIST_MAX) HIST.list.length = HIST_MAX;
+  trimHist();
   let rAdd = 0, rUpd = 0;
   const rById = new Map(RUNS.list.map(x => [x.id, x]));
   for (const x of runsIn) {
@@ -1109,6 +1109,113 @@ const tableRO = new ResizeObserver(() => {
 tableRO.observe($('#tw'));
 syncBar(); fillPick();
 PT.initStrategy();
+/* ---------- Account (Settings): passkeys and Google, ADR-015 ---------- */
+const ACC = { cfg: null, cfgP: null, sure: false, busy: false, info: null };
+const ACCERR = Object.assign(Object.create(null), { busy: 'The account server is busy. It will retry.', storage: 'This browser could not clear the other account\'s history. Reload the page to try again.', dropped: 'The account refused a hand or session (too large or damaged). It stays on this device only.', network: 'Could not reach the account server. Check your connection and try again.', origin: 'This site is not allowed to use the account server.',
+  name: 'Enter a name first.', passkey: 'The passkey could not be checked. Try again.', unknown_passkey: 'That passkey does not belong to an account here. Create an account instead.',
+  passkey_exists: 'That passkey is already on an account.', too_many_passkeys: 'This account already has 10 passkeys.', cancelled: 'Google sign-in was cancelled.',
+  google: 'Google sign-in did not work. Try again.', google_taken: 'That Google account already belongs to another account.', google_off: 'Google sign-in is not set up on this server.',
+  challenge: 'The sign-in took too long. Try again.', grant: 'The sign-in took too long. Try again.',
+  switched: 'You signed in to another account meanwhile.', conflict: 'Your progress changed on another device at the same moment. Try again.', too_large: 'This ledger is too big to sync.',
+  full: 'Your account is full of starred hands and sessions. Unstar or delete some to sync new ones.', auth: 'Your session has ended. Sign in again.', server: 'The account server had a problem. Try again later.', 'http_500': 'The account server had a problem. Try again later.',
+  nonce: 'That sign-in link was started in another tab or browser. Start again here.', billing: 'The payment service did not answer. Try again in a minute.', billing_off: 'Payments are not set up on this server.', already_pro: 'You already have Pro.', paused: 'Your subscription is paused. Resume it from Manage subscription.', no_billing: 'There is no subscription on this account yet.' }); // no prototype: a code like toString finds nothing
+const accMsg = e => e && e.name === 'NotAllowedError' ? 'The passkey prompt was closed.' : ACCERR[e && (e.code || e.message)] || ACCERR[e] || 'Something went wrong. Try again.';
+function paintAcct(fresh) {
+  const box = $('#sAcct'), el = $('#acctBody');
+  if (!box || !el) return;
+  box.hidden = !CLD.enabled;
+  if (!CLD.enabled) return;
+  if (!ACC.cfgP && !ACC.cfg) ACC.cfgP = CLD.config().then(c => { ACC.cfgP = null; if (c) { ACC.cfg = c; paintAcct(); } }); // offline: asked again next time
+  if (fresh) { ACC.sure = false; const uid = CLD.user && CLD.user.id; if (uid) CLD.me().then(r => { if (CLD.user && CLD.user.id === uid) { ACC.info = r; paintAcct(); } }).catch(() => {}); }
+  if (ACC.busy) return; // a sign-in is under way: its buttons stay disabled until it ends
+  const st = CLD.status(), g = ACC.cfg && ACC.cfg.google, pk = !!(window.PublicKeyCredential && navigator.credentials);
+  let h;
+  if (!st.signedIn) {
+    h = `<p class="muted">Sign in to keep your hands, Elo, ladder progress and Daily Cups on every device. Everything still works offline and syncs when you are back.</p>
+      <div class="acts">${pk ? '<button class="btn pri" id="aIn">Sign in with a passkey</button>' : ''}${g ? '<button class="btn" id="aG">Continue with Google</button>' : ''}</div>
+      ${pk ? `<p class="muted" style="margin-bottom:4px">New here? Make an account with a passkey (Face ID, fingerprint, Windows Hello or a security key).</p>
+      <div class="acts"><label class="fld">Your name<input type="text" id="aName" maxlength="40" autocomplete="nickname" placeholder="Shown only to you"></label><button class="btn" id="aUp" style="align-self:end">Create account</button></div>` : '<p class="muted">This browser has no passkey support.</p>'}`;
+  } else {
+    const i = ACC.info, why = st.error === 'network' ? ' (offline, will retry)' : st.error && ACCERR[st.error] ? ` (${ACCERR[st.error].replace(/\.$/, '')})` : '';
+    const sync = st.full ? `Your account is full (${i && i.limits ? i.limits.docs.toLocaleString() : '20,000'} hands and sessions). Starred hands and sessions are never removed to make room; unstar or delete some to sync new ones.` : st.pending ? `${st.pending.toLocaleString()} change${st.pending === 1 ? '' : 's'} waiting to sync${why}.`
+      : st.metaError ? `Your Elo, ladder or Daily Cup progress did not sync${why}. It will retry.` : st.error ? `Last sync did not finish${why}. It will retry.`
+      : st.dropped ? ACCERR.dropped : 'Everything is synced.';
+    h = `<p>Signed in as <b>${esc(st.user.name)}</b>.${i ? ` ${i.docs.toLocaleString()} hands and sessions in your account · ${i.passkeys} passkey${i.passkeys === 1 ? '' : 's'}${i.google ? ' · Google linked' : ''}.` : ''}</p>
+      <p class="muted">${sync}</p>${proHtml(i)}
+      <div class="acts"><button class="btn" id="aSync">Sync now</button>${pk ? '<button class="btn ghost" id="aAdd">Add a passkey</button>' : ''}${g && i && !i.google ? '<button class="btn ghost" id="aLink">Link Google</button>' : ''}<button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost danger" id="aDel">${ACC.sure ? 'Click again to delete the account' : 'Delete account'}</button></div>
+      ${ACC.sure ? `<p class="muted">This deletes the account and everything synced to it${i && i.user.plan === 'pro' ? ', and ends Pro now' : ''}. Hands on this device stay here.</p>` : ''}`;
+  }
+  const nm = $('#aName'), keep = nm ? { v: nm.value, f: document.activeElement === nm } : null; // a repaint keeps the name being typed
+  el.innerHTML = h;
+  if (keep && $('#aName')) { $('#aName').value = keep.v; if (keep.f) $('#aName').focus(); }
+  const run = async (fn, ok) => {
+    if (ACC.busy) return; ACC.busy = true; el.querySelectorAll('button').forEach(b => b.disabled = true);
+    try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); }
+    catch (e) { toast(accMsg(e)); }
+    finally { ACC.busy = false; paintAcct(true); }
+  };
+  const on = (id, f) => { const b = el.querySelector('#' + id); if (b) b.onclick = f; };
+  on('aIn', () => run(() => CLD.signIn(), u => `Signed in as ${u.name}. Syncing your history.`));
+  on('aUp', () => { const n = ($('#aName').value || '').trim(); if (!n) { toast(ACCERR.name); $('#aName').focus(); return; } run(() => CLD.signUp(n), u => `Account made. Welcome, ${u.name}.`); });
+  // off to Google: the buttons stay disabled until the page is left (or shown again from the back button)
+  const toGoogle = link => async () => {
+    if (ACC.busy) return; ACC.busy = true; el.querySelectorAll('button').forEach(b => b.disabled = true);
+    try { location.assign(await CLD.googleUrl(link)); } catch (e) { ACC.busy = false; toast(accMsg(e)); paintAcct(); }
+  };
+  on('aG', toGoogle(false));
+  on('aLink', toGoogle(true));
+  on('aAdd', () => run(() => CLD.addPasskey(), 'Passkey added.'));
+  // off to Stripe (Checkout or the billing portal); back with #pro=ok or #pro=cancel
+  const toStripe = (kind, body) => async () => {
+    if (ACC.busy) return; ACC.busy = true; el.querySelectorAll('button').forEach(b => b.disabled = true);
+    try { location.assign((await CLD.billing(kind, Object.assign({ ret: location.pathname }, body))).url); } catch (e) { ACC.busy = false; toast(accMsg(e)); paintAcct(); }
+  };
+  on('aProM', toStripe('checkout', { interval: 'month' }));
+  on('aProY', toStripe('checkout', { interval: 'year' }));
+  on('aPortal', toStripe('portal'));
+  on('aSync', () => run(async () => { const e = await cloudSync(); if (e) throw e; }, 'Synced.'));
+  on('aOut', () => run(() => CLD.signOut(), 'Signed out. Your history stays on this device.'));
+  on('aDel', () => { if (!ACC.sure) { ACC.sure = true; paintAcct(); return; } run(() => CLD.erase(), 'Account deleted.'); });
+}
+/* The Pro plan in the Account section (ADR-016): shown when the server takes payments */
+// back from Stripe or Google with the browser's Back button: the page comes from its cache with its buttons still off
+window.addEventListener('pageshow', e => { if (e.persisted && ACC.busy) { ACC.busy = false; paintAcct(); } });
+function proHtml(i) {
+  const c = ACC.cfg;
+  if (!c || !c.billing || !i) return '';
+  const d = c.coachDay || { free: 5, pro: 40 }, b = i.billing, day = t => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  if (i.user.plan === 'pro') {
+    const when = b && b.end ? (b.cancel ? ` Ends on ${day(b.end)}.` : ` Renews on ${day(b.end)}.`) : '';
+    const late = b && b.status === 'past_due' ? ' Your last payment did not go through; update your card to keep Pro.' : '';
+    return `<p><b>Pro</b>${c.coach && d.pro > 0 ? ` · ${d.pro} AI coach answers a day` : ''}.${when}${late}</p><div class="acts"><button class="btn ghost" id="aPortal">Manage subscription</button></div>`;
+  }
+  return `<p><b>Free plan</b>${c.coach && d.free > 0 ? ` · ${d.free} AI coach answers a day` : ''}.${!c.coach || d.pro <= d.free ? ' Pro supports the trainer.' : d.free > 0 ? ` Pro raises that to ${d.pro} a day and supports the trainer.` : ` Pro adds the AI coach (${d.pro} answers a day) and supports the trainer.`}</p>
+    <div class="acts"><button class="btn pri" id="aProM">Go Pro · ${esc(c.prices.month)}</button><button class="btn" id="aProY">${esc(c.prices.year)}</button>${b ? '<button class="btn ghost" id="aPortal">Billing history</button>' : ''}</div>`;
+}
+/* Back from Stripe: #pro=ok or #pro=cancel (the plan itself arrives by the webhook, a moment later) */
+function proHash() {
+  const m = /^#pro=(ok|cancel)$/.exec(location.hash);
+  if (!m || !CLD.enabled) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* the hash stays */ }
+  toast(m[1] === 'ok' ? 'Thanks for going Pro. Your plan updates in a few seconds.' : 'Checkout cancelled. Nothing was charged.');
+  if (m[1] === 'ok') [3000, 10000].forEach(ms => setTimeout(() => { ACC.info = null; paintAcct(true); }, ms));
+}
+proHash();
+window.addEventListener('hashchange', proHash);
+/* Back from Google: #acct=<grant> (sign in), #acct-link=<grant> (link) or #acct-err=<code> */
+async function acctHash() {
+  if (!/^#acct(-err|-link)?=/.test(location.hash) || !CLD.enabled) return false;
+  const h = location.hash;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* the hash stays */ }
+  const r = await CLD.fromHash(h);
+  if (!r) return false;
+  toast(r.kind === 'in' ? `Signed in as ${r.user.name}. Syncing your history.` : r.kind === 'linked' ? 'Google is now linked to your account.' : accMsg(r.code));
+  paintAcct(true);
+  return true;
+}
+acctHash();
+window.addEventListener('pageshow', e => { if (e.persisted && ACC.busy) { ACC.busy = false; paintAcct(); } });
+window.addEventListener('hashchange', acctHash);
 /* A shared Daily Cup link (#daily=YYYY-MM-DD, &s=N for a spot) opens that cup; a day still ahead opens today's */
 function openDailyLink() {
   const l = PT.DAILY.parseLink(location.hash);

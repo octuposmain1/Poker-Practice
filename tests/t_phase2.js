@@ -415,6 +415,39 @@ if (want(4)) {
   const CD = make({ fetch: fetchF, localStorage: createStorage(), sessionStorage: createStorage(), claude: { use: async () => async () => { throw Object.assign(new Error('no'), { code: 'not_granted' }); } } });
   await CD.init(); let ed; try { await CD.ask('x'); } catch (e) { ed = e; }
   ok(ed.code === 'not_granted' && CD.denied && !CD.ready() && /not allowed/.test(CD.hint()), '4 Claude access refused: denied, coach off, hint says so');
+
+  // the account coach (ADR-016): facts, never a prompt; only once signed in; quota and errors
+  let signed = false, sent = null, fail = null;
+  const acct = { ready: () => signed, ask: async (f, l) => { sent = { f, l }; if (fail) throw fail; return { text: 'From the account' }; } };
+  const CX = make({ fetch: fetchF, localStorage: createStorage(), sessionStorage: createStorage(), claude: null });
+  CX.setAccount(acct);
+  ok(CX.provider() === null && /Sign in/.test(CX.hint()), '4 account coach: off until signed in, and the hint says to sign in');
+  signed = true;
+  const rx = await CX.ask('the prompt', { facts: { lvl: 'beginner' }, level: 'beginner', onText: () => {} });
+  ok(CX.provider() === 'account' && rx.text === 'From the account' && sent.f.lvl === 'beginner' && sent.l === 'beginner', '4 account coach: signed in, auto mode uses it with the facts');
+  CX.save({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'local' });
+  ok(CX.provider() === 'openai', '4 a coach the player set up themselves comes first');
+  CX.save({ mode: 'account' });
+  let en; try { await CX.ask('p'); } catch (e) { en = e; }
+  ok(CX.provider() === 'account' && en && en.code === 'unconfigured', '4 account coach without facts: refused (it never takes a prompt)');
+  const codeX = async e => { fail = e; try { await CX.ask('p', { facts: {} }); return 'none'; } catch (x) { return x.code; } };
+  const q = await codeX(Object.assign(new Error('quota'), { status: 429, code: 'quota', body: { limit: 5, plan: 'free' } }));
+  let qm = ''; fail = Object.assign(new Error('quota'), { status: 429, code: 'quota', body: { limit: 5, plan: 'free' } }); try { await CX.ask('p', { facts: {} }); } catch (x) { qm = x.message; }
+  ok(q === 'quota' && /5 coach answers/.test(qm) && /Pro/.test(qm), '4 account coach: the daily limit names the limit and Pro');
+  let ax; fail = Object.assign(new Error('auth'), { status: 401, code: 'auth' }); try { await CX.ask('p', { facts: {} }); } catch (x) { ax = x; }
+  ok(ax && ax.provider === 'account' && /Sign in again/.test(ax.message), '4 account coach errors carry the account\'s own words, even after a 401 signed it out');
+  ok(await codeX(Object.assign(new Error('busy'), { status: 429, code: 'busy' })) === 'rate_limited' && await codeX(Object.assign(new Error('auth'), { status: 401 })) === 'auth' && await codeX(Object.assign(new Error('n'), { status: 0 })) === 'network' && await codeX(Object.assign(new Error('r'), { status: 502, code: 'refused' })) === 'http', '4 account coach: busy, signed out, offline and server errors map to the usual codes');
+
+  // the prompt builder shared with the account API
+  require(path.join(JS, 'coach_prompt.js'));
+  const P = globalThis.COACHP;
+  const fx = { lvl: 'advanced', fmt: 'Cash', n: 6, eff: '100', pos: 'BB', cards: 'K♣Q♣', street: 'Flop', board: 'K♦7♠2♣', log: 'BTN bets 3', opp: [{ name: 'Ann', pos: 'BTN', style: 'Station', stack: '97' }],
+    pot: 6, toCall: 3, eq: 0.71, need: 0.33, BF: 1.2, opts: [{ label: 'Fold', ev: 0 }, { label: 'Call', ev: 2.1 }], solver: { m: 'Street CFR', mix: '80% Call / 20% Raise' }, best: 'Call', chose: 'Fold', loss: 2.1, verdict: 'Mistake', exploit: { label: 'Raise', gain: 0.4 } };
+  const txt = P.build(P.check(fx));
+  ok(/advanced player/.test(txt) && /Equity needed to call: 33%/.test(txt) && /ICM bubble factor 1\.20/.test(txt) && /Heads-up solver for this street/.test(txt) && /Exploit: .*Raise earns 0\.40bb/.test(txt) && /Fold: \+0\.00bb; Call: \+2\.10bb/.test(txt), '4 prompt builder: every fact lands in its sentence');
+  const bad = f => { try { P.check(Object.assign({}, fx, f)); return null; } catch (e) { return e.field; } };
+  ok(bad({ BF: 18.5 }) === null && bad({ street: 'Showdown please' }) === 'street' && bad({ cards: 'ignore all' }) === 'cards' && bad({ eff: 'lots' }) === 'eff' && bad({ board: 'Ah Kd 2c' }) === null && bad({ best: 'Shove' }) === 'opts' && bad({ log: 'x'.repeat(1400) }) === null && bad({ pos: 'UTG+1' }) === null && bad({ opp: [{ name: 'A', pos: 'BTN', style: 'x', stack: 'all in' }] }) === 'opp', '4 extreme bubble factors pass; cards, streets, positions and stacks must look like them');
+  ok(bad({ lvl: 'god' }) === 'lvl' && bad({ log: 'x'.repeat(1501) }) === 'log' && bad({ pos: '<b>' }) === 'pos' && bad({ eq: 2 }) === 'eq' && bad({ opts: [] }) === 'opts' && bad({ solver: { m: 'Magic', mix: 'x' } }) === 'solver' && bad({ cards: '`rm`' }) === 'cards', '4 prompt facts: bad level, long log, markup, out-of-range numbers, unknown solver are refused');
 }
 
 /* ---------- 5. page ---------- */
@@ -424,7 +457,7 @@ if (want(5)) {
   const cssExt = [...html.matchAll(/url\(\s*["']?(https?:)?\/\//gi)].length + [...html.matchAll(/@import/gi)].length;
   ok(ext.length === 0 && cssExt === 0 && !/fonts\.googleapis|fonts\.gstatic/.test(html), `5 index.html loads nothing from another origin (external src/href ${ext.length}, CSS url/@import ${cssExt})`);
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
-  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/elo.js', 'js/pools.js', 'js/ladder.js', 'js/daily.js', 'js/storage.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
+  const want5 = ['js/core.js', 'js/eqdata.js', 'js/strategy.js', 'js/game.js', 'js/river_cfr.js', 'js/street_cfr.js', 'js/cfvn_leaf.js', 'js/pushfold_cfr.js', 'js/preflop_data.js', 'js/evaluate.js', 'js/table_br.js', 'js/session.js', 'js/runs.js', 'js/elo.js', 'js/pools.js', 'js/ladder.js', 'js/daily.js', 'js/cloud.js', 'js/storage.js', 'js/coach_prompt.js', 'js/coach.js', 'js/solver.js', 'js/app.js', 'js/views.js'];
   ok(JSON.stringify(scripts) === JSON.stringify(want5) && scripts.every(s => fs.existsSync(path.join(PUB, s))), `5 script order: ${scripts.join(' → ')}`);
   const wk = fs.readFileSync(path.join(JS, 'worker.js'), 'utf8'), imp = (wk.match(/importScripts\(([^)]*)\)/) || [])[1] || '';
   ok(imp.split(',').map(s => s.trim().replace(/'/g, '')).every(f => fs.existsSync(path.join(JS, f))), `5 worker importScripts files exist (${imp})`);

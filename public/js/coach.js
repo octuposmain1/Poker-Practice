@@ -4,6 +4,8 @@
      proxy   your own endpoint (default /api/coach): POST { prompt, level }, answers with text/event-stream
              (data: {"text":"<delta>"} … data: [DONE]), text/plain chunks, or JSON { text }. See examples/coach-proxy.js.
      openai  any OpenAI-compatible Chat Completions API: base URL + model + optional API key, streamed with SSE.
+     account the signed-in account's coach (api/, ADR-016): sends the decision's facts (opts.facts), never a prompt,
+             through the hook set with setAccount({ ready(), ask(facts, level) → { text } }), with a daily quota.
    Settings live in localStorage "pdt-coach". The API key is kept in sessionStorage (forgotten when the tab closes)
    unless "remember" is ticked, which moves it to localStorage. No key is ever built into the page.
    Errors carry a code: not_granted, auth, rate_limited, network (often CORS), http, bad_response, unconfigured.
@@ -12,7 +14,7 @@
 'use strict';
 const CFG_KEY = 'pdt-coach', KEY_KEY = 'pdt-coach-key';
 const DEF = { mode: 'auto', proxyUrl: '/api/coach', baseUrl: '', model: '', keyPersist: false };
-const MODES = ['auto', 'claude', 'proxy', 'openai', 'off'];
+const MODES = ['auto', 'claude', 'account', 'proxy', 'openai', 'off'];
 const SYSTEM = "You are a concise no-limit hold'em coach. Follow the user's format instructions exactly and use only the numbers they give.";
 
 function make(env) {
@@ -22,7 +24,8 @@ function make(env) {
   const ls = store('localStorage'), ss = store('sessionStorage');
   const get = (s, k) => { try { return s ? s.getItem(k) : null; } catch (e) { return null; } };
   const set = (s, k, v) => { try { if (s) { if (v == null || v === '') s.removeItem(k); else s.setItem(k, v); } } catch (e) { /* blocked */ } };
-  const C = { claudeFn: null, claudeTried: false, denied: false };
+  const C = { claudeFn: null, claudeTried: false, denied: false, acct: null };
+  const acctOn = () => { try { return !!(C.acct && C.acct.ready()); } catch (e) { return false; } };
 
   function cfg() {
     let c = {};
@@ -57,13 +60,15 @@ function make(env) {
     if (c.mode === 'claude') return C.claudeFn && !C.denied ? 'claude' : null;
     if (c.mode === 'proxy') return c.proxyUrl ? 'proxy' : null;
     if (c.mode === 'openai') return c.baseUrl && c.model ? 'openai' : null;
+    if (c.mode === 'account') return acctOn() ? 'account' : null;
     if (C.claudeFn && !C.denied) return 'claude';
     if (c.baseUrl && c.model) return 'openai';
     if (c.proxyUrl && c.proxyUrl !== DEF.proxyUrl) return 'proxy';
+    if (acctOn()) return 'account';
     return null;
   }
   const ready = () => !!provider();
-  function name() { const p = provider(); return p === 'claude' ? 'Claude' : 'the coach'; }
+  function name() { const p = provider(); return p === 'claude' ? 'Claude' : p === 'account' ? 'your account\'s coach' : 'the coach'; }
   /* Why the coach is off, for a muted hint */
   function hint() {
     const c = cfg();
@@ -72,6 +77,8 @@ function make(env) {
     if (c.mode === 'claude') return 'The AI coach is set to Claude, which works when this page is opened from its claude.ai link. Choose another coach in Settings.';
     if (c.mode === 'openai') return 'Add the API base URL and model for the AI coach in Settings.';
     if (c.mode === 'proxy') return 'Add the coach proxy URL in Settings.';
+    if (c.mode === 'account') return C.acct ? 'Sign in to your account in Settings to use its AI coach.' : 'This site has no account coach. Choose another coach in Settings.';
+    if (C.acct) return 'Sign in to your account in Settings to use the AI coach, or choose your own proxy or an OpenAI-compatible API there.';
     return 'The AI coach is not set up. Choose Claude, your own proxy or an OpenAI-compatible API in Settings.';
   }
   const err = (code, message, extra) => Object.assign(new Error(message), { code }, extra || {});
@@ -163,13 +170,32 @@ function make(env) {
       try { return await C.claudeFn(prompt, { signal, modelTier: 'default', onText }); }
       catch (e) { if (e && e.code === 'not_granted') C.denied = true; throw e; }
     }
+    if (p === 'account') {
+      if (!opts.facts) throw err('unconfigured', 'The account coach explains graded decisions only.');
+      let r;
+      const aerr = (code, message, extra) => err(code, message, Object.assign({ provider: 'account' }, extra)); // the account's own words, even once a 401 has signed it out
+      try { r = await C.acct.ask(opts.facts, level || 'intermediate', signal); }
+      catch (e) {
+        if (signal && signal.aborted) throw e;
+        const err = aerr, st = e && e.status;
+        if (st === 429 && e.code === 'quota') throw err('quota', e.body && e.body.limit === 0 ? 'The account coach is not offered on your plan.' : e.body && e.body.plan === 'pro' ? `You have used today's ${e.body.limit} coach answers. They reset at midnight UTC.` : `You have used today's ${(e.body && e.body.limit) || 'free'} coach answers. Pro raises the limit; see Settings → Account.`, { status: 429 });
+        if (st === 429 || st === 503) throw err('rate_limited', 'The coach is busy. Try again in a minute.', { status: st });
+        if (st === 401) throw err('auth', 'Your account session ended. Sign in again in Settings.', { status: 401 });
+        if (!st) throw err('network', 'Could not reach your account.');
+        throw err('http', 'The account coach could not answer (HTTP ' + st + ').', { status: st });
+      }
+      if (!r || typeof r.text !== 'string') throw err('bad_response', 'The account coach sent no text.');
+      if (onText) onText({ text: r.text });
+      return { text: r.text };
+    }
     if (p === 'proxy') return readBody(await post(c.proxyUrl, { prompt, level: level || 'intermediate' }, {}, signal), onText, signal);
     const k = key(), headers = k ? { Authorization: 'Bearer ' + k } : {};
     const body = { model: c.model, stream: true, temperature: 0.4, max_tokens: 700, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }] };
     return readBody(await post(joinUrl(c.baseUrl), body, headers, signal), onText, signal);
   }
 
-  return Object.assign(C, { cfg, save, key, init, provider, ready, name, hint, ask, sseParser, deltaOf, joinUrl, DEF, MODES, CFG_KEY, KEY_KEY });
+  const setAccount = a => { C.acct = a || null; };
+  return Object.assign(C, { setAccount, cfg, save, key, init, provider, ready, name, hint, ask, sseParser, deltaOf, joinUrl, DEF, MODES, CFG_KEY, KEY_KEY });
 }
 
 root.COACH = make();
