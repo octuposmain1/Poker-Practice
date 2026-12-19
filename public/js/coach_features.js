@@ -452,6 +452,7 @@ function factsBlock(cf) {
   if (cf.blockers && cf.blockers.length) L.push(`Blockers: ${cf.blockers.join('; ')}.`);
   L.push(`All options, EV in bb vs balanced opponents${cf.opts.some(x => x.evAct != null) ? ' (in brackets: vs their real styles)' : ''}, fold = 0: ${cf.opts.map(x => `${x.label} ${x.ev >= 0 ? '+' : ''}${x.ev}${x.evAct != null ? ` (${x.evAct >= 0 ? '+' : ''}${x.evAct})` : ''}`).join('; ')}.`);
   const nm = { best: 'Best', chosen: `Hero's choice (${cf.verdict.exploit ? `${cf.verdict.label} by balanced EV, lost ${cf.verdict.lossBB}bb, but the best play against their real styles, so credited as an exploit` : `${cf.verdict.label}, lost ${cf.verdict.lossBB}bb`})`, runnerUp: 'Runner-up', exploitBest: 'Best against their real styles' };
+  if (!cf.key.some(x => x.role === 'chosen')) L.push(`Hero's choice: ${cf.key[0].label} (${cf.verdict.label}, lost ${cf.verdict.lossBB}bb): the hero played the best line.`);
   L.push('Key options:');
   for (const x of cf.key) L.push(`- ${nm[x.role]}: ${optLine(x, cf)}${x.gain != null ? `; ${x.exploitBest ? 'also the best against their real styles, ' : ''}+${x.gain}bb over the balanced best there` : ''}`);
   if (cf.heroRange) L.push(`Solver's whole range (${cf.method}): ${cf.heroRange.mix.map(x => `${x.label} ${x.pct}%`).join(', ')}.${cf.heroRange.agg.length ? ' ' + cf.heroRange.agg.map(a => `${a.label} mostly with ${a.ex.join(', ')}`).join('; ') + '.' : ''}`);

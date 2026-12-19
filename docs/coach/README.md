@@ -14,7 +14,7 @@ The coach explains one graded decision. The model never estimates poker numbers 
 - Opponent range width and make-up: preflop hand families; postflop beats, ties, draws, weaker made hands and air, all measured against the hero's hand.
 - Best, chosen and runner-up options with EV. Bets and raises also carry the chips risked, capped at the effective stack. The bluff break-even fold rate is given in chip spots only. Fold % and equity when they continue are given where the engine's row has them; solved rows (CFR, preflop table) do not have them, and the prompt then doesn't ask for them.
 - Also: SPR, position from the postflop order, board texture, what the last card did, outs, flush and premium blockers, the solver's whole-range mix, and ICM state.
-  - Outs are cards that lift the hero's share of the range beaten by 20 points or more.
+  - Outs are cards that lift the hero's share of the range beaten by at least 10 points and 40% of the room left to gain.
   - The chip EV of a call is given only when the call closes the action all-in heads-up.
 - Modes:
   - Exploit: the main opponent is styled and has tendencies to name.

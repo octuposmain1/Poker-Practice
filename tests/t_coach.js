@@ -179,6 +179,8 @@ ok(/no flush possible/.test(P.texture(C('2s 5d 8c Jh Ks')).text) && /two-tone/.t
 const html = PT.coachHTML('**Call.** <script>x</script> & `MDF`\n\nSecond');
 ok(html === '<p><b>Call.</b> &lt;script&gt;x&lt;/script&gt; &amp; <code>MDF</code></p><p>Second</p>', '9 coachHTML escapes HTML, keeps bold/code and paragraphs');
 ok(PT.coachHTML('') === '' && PT.coachHTML(null) === '', '9 coachHTML of nothing is empty');
+const bestPl = spots.filter(s => !s.cf.key.some(x => x.role === 'chosen'));
+ok(bestPl.length > 0 && bestPl.every(s => s.prompts.every(t => /Hero's choice: .*played the best line/.test(t))), `10 prompts say the hero played the best line (${bestPl.length} spots)`);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

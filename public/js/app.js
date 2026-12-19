@@ -1250,7 +1250,7 @@ async function explain(d) {
   const prev = d.coach, gen = d.cgen || 0; // a deep regrade bumps d.cgen: this answer is then for a grade that is gone
   d.cs = 'loading'; d.coach = ''; paintCoach(d);
   try {
-    const r = await coach.fn(coachPrompt(d), { facts: coachFacts(d), signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.innerHTML = PT.coachHTML(text); } });
+    const r = await coach.fn(coachPrompt(d), { facts: coachFacts(d), signal: ctl.signal, onText: ({ text }) => { if (ctl.signal.aborted || (d.cgen || 0) !== gen) return; d.coach = text; const t = $('#cTxt'); if (t && H && H.decisions[H.sel] === d) t.innerHTML = PT.coachHTML ? PT.coachHTML(text) : ''; } });
     if (ctl.signal.aborted || (d.cgen || 0) !== gen) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     d.coach = r.text || d.coach; d.cs = 'done';
     const link = DREC.get(d);
